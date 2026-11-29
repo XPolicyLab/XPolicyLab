@@ -55,8 +55,8 @@ Define `class Model(ModelTemplate)` (`from XPolicyLab.model_template import Mode
 | `get_action_batch(env_idx_list=None)` | Batched chunks aligned with active env indices. |
 | `reset()` | Clear model state between episodes. |
 
-The standard deployment loop resets the policy once per episode and validates the
-complete action response before executing its first step. Synchronized batches
+The standard deployment loop validates the complete action response before
+executing its first step. Synchronized batches
 must contain one non-empty chunk per active environment with matching horizons;
 loops that already execute a common prefix or use explicit wait/end messages
 retain those protocols. Invalid predictions or inference errors abort the episode.

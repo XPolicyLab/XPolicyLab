@@ -201,6 +201,7 @@ class TestEnv:
         eval_module.eval_one_episode_batch(TASK_ENV=self, model_client=self.model_client)
 
     def reset(self):
+        self.model_client.call(func_name="reset")
         self.episode_step = 0
 
     def take_action(self, action):
@@ -268,7 +269,7 @@ if __name__ == "__main__":
         # Load XPolicyLab
         for idx in range(deploy_cfg["eval_episode_num"]):
             print(f"\033[94m🚀 Running Episode {idx}\033[0m")
-            test_env.reset()
+            test_env.reset() # reset model, robot, and environment
             if not eval_batch:
                 test_env.eval_one_episode()
             else:

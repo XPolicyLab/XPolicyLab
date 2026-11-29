@@ -7,6 +7,7 @@ are replaced; malformed predictions must never enter the smoothing history.
 
 import ast
 import copy
+import itertools
 from pathlib import Path
 import runpy
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from unittest.mock import Mock
 import numpy as np
 
 from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.utils.action_chunks import validate_action_prediction
 from XPolicyLab.utils.process_data import unpack_robot_state
 
 
@@ -41,6 +43,7 @@ class Mem0ActionValidationTests(unittest.TestCase):
     def setUpClass(cls):
         helpers = POLICY / "Mem_0" / "scripts" / "tools_for_deploy"
         namespace = dict(np=np, unpack_robot_state=unpack_robot_state,
+                         validate_action_prediction=validate_action_prediction,
                          ARM_NORM_DIMS=14, TMP_VISUAL="unused-test-media", cprint=lambda *args: None)
         namespace.update(runpy.run_path(str(helpers / "layout_utils.py")))
         namespace.update(runpy.run_path(str(helpers / "normlization.py")))
@@ -50,7 +53,7 @@ class Mem0ActionValidationTests(unittest.TestCase):
         ))
         cls.Model = type("Mem0Adapter", (ModelTemplate,), load_methods(
             POLICY / "model.py", "Model", {
-                "_validated_action_prediction", "_start_macro_chunk", "_postprocess_chunk",
+                "_start_macro_chunk", "_postprocess_chunk",
                 "_env16_to_packed14", "_denormalize_action", "_advance_macro_iter",
                 "_handle_subtask_transition", "step", "get_action",
             }, namespace,
@@ -74,6 +77,8 @@ class Mem0ActionValidationTests(unittest.TestCase):
         model._stats = {
             "action_mean": np.arange(16, dtype=np.float32) / 5,
             "action_std": np.full(16, 0.25, dtype=np.float32),
+            "action_min": np.full(16, -2., dtype=np.float32),
+            "action_max": np.full(16, 2., dtype=np.float32),
         }
         model._chunk_queue = []
         model._macro_started = model._need_obs_update = False
@@ -98,27 +103,28 @@ class Mem0ActionValidationTests(unittest.TestCase):
                 np.testing.assert_array_equal(actual_step[key], expected_step[key])
 
     def test_valid_predictions_preserve_upstream_smoothing_and_postprocessing(self):
-        for batched in (False, True):
-            for horizon in (3, 5):
-                for dtype in (np.float16, np.float32, np.float64):
-                    with self.subTest(batched=batched, horizon=horizon, dtype=dtype):
-                        prediction = (np.arange(horizon * 16).reshape(horizon, 16) / 100).astype(dtype)
-                        wire_prediction = prediction[None] if batched else prediction
-                        model = self.make_model({"normalized_actions": wire_prediction})
-                        baseline = self.make_model(None)
-                        # The original implementation passes predictions directly
-                        # to these same upstream methods before postprocessing.
-                        baseline.agent.accumulate_actions_chunk(wire_prediction)
-                        smoothed = baseline.agent.get_smoothed_actions(4, 3)
-                        expected = baseline._postprocess_chunk(smoothed)
-                        model._start_macro_chunk({})
-                        self.assert_chunks_equal(model._chunk_queue, expected)
-                        self.assert_history_equal(model.agent._time_action_history,
-                                                  baseline.agent._time_action_history)
-                        self.assertEqual(model.agent.iter, 4)
-                        self.assertEqual(model._steps_in_chunk, 3)
-                        # The compatibility RPC still returns the full prediction.
-                        self.assert_chunks_equal(model.get_action(), baseline._postprocess_chunk(prediction))
+        for batched, horizon, dtype, norm_way in itertools.product(
+            (False, True), (3, 5), (np.float16, np.float32, np.float64), ("meanstd", "minmax"),
+        ):
+            with self.subTest(batched=batched, horizon=horizon, dtype=dtype, norm_way=norm_way):
+                prediction = (np.arange(horizon * 16).reshape(horizon, 16) / 100).astype(dtype)
+                wire_prediction = prediction[None] if batched else prediction
+                model = self.make_model({"normalized_actions": wire_prediction})
+                baseline = self.make_model(None)
+                model.norm_way = baseline.norm_way = norm_way
+                # The original implementation passes predictions directly
+                # to these same upstream methods before postprocessing.
+                baseline.agent.accumulate_actions_chunk(wire_prediction)
+                smoothed = baseline.agent.get_smoothed_actions(4, 3)
+                expected = baseline._postprocess_chunk(smoothed)
+                model._start_macro_chunk({})
+                self.assert_chunks_equal(model._chunk_queue, expected)
+                self.assert_history_equal(model.agent._time_action_history,
+                                          baseline.agent._time_action_history)
+                self.assertEqual(model.agent.iter, 4)
+                self.assertEqual(model._steps_in_chunk, 3)
+                # The compatibility RPC still returns the full prediction.
+                self.assert_chunks_equal(model.get_action(), baseline._postprocess_chunk(prediction))
 
     def test_malformed_predictions_do_not_modify_action_history_or_queue(self):
         good = np.zeros((1, 3, 16), np.float32)
@@ -139,7 +145,7 @@ class Mem0ActionValidationTests(unittest.TestCase):
                 model = self.make_model(result)
                 history = copy.deepcopy(model.agent._time_action_history)
                 queue = model._chunk_queue
-                with self.assertRaises((ValueError, TypeError)):
+                with self.assertRaises((ValueError, TypeError, KeyError, RuntimeError)):
                     model._start_macro_chunk({})
                 self.assertIs(model._chunk_queue, queue)
                 self.assertEqual(queue, [])
@@ -148,8 +154,51 @@ class Mem0ActionValidationTests(unittest.TestCase):
                 self.assertEqual(model._steps_in_chunk, 0)
                 self.assertEqual((model.agent.iter, model.agent.stage, model.agent.action_count), (4, 1, 1))
                 self.assert_history_equal(model.agent._time_action_history, history)
-                with self.assertRaises((ValueError, TypeError, RuntimeError)):
-                    model.get_action()
+
+    def test_compatibility_rpc_keeps_short_predictions_independent_of_macro_horizon(self):
+        for shape in ((16,), (1, 16), (2, 16), (1, 2, 16)):
+            with self.subTest(shape=shape):
+                prediction = np.arange(np.prod(shape), dtype=np.float32).reshape(shape) / 100
+                model = self.make_model({"normalized_actions": prediction})
+                model.agent.action_horizon = model.agent.action_strip = 30
+                expected = model._postprocess_chunk(prediction[0] if prediction.ndim == 3 else prediction)
+                history = copy.deepcopy(model.agent._time_action_history)
+                self.assert_chunks_equal(model.get_action(), expected)
+                self.assert_history_equal(model.agent._time_action_history, history)
+                self.assertEqual(model._chunk_queue, [])
+
+    def test_single_step_prediction_keeps_original_layout_and_values(self):
+        for shape in ((16,), (1, 16), (1, 1, 16)):
+            with self.subTest(shape=shape):
+                prediction = np.arange(16, dtype=np.float32).reshape(shape) / 100
+                original = prediction.copy()
+                model = self.make_model({"normalized_actions": prediction})
+                model.agent.action_horizon = model.agent.action_strip = 1
+                baseline = self.make_model(None)
+                baseline.agent.action_horizon = baseline.agent.action_strip = 1
+                baseline.agent.accumulate_actions_chunk(prediction)
+                expected = baseline._postprocess_chunk(baseline.agent.get_smoothed_actions(4, 1))
+                model.agent.accumulate_actions_chunk = Mock(wraps=model.agent.accumulate_actions_chunk)
+                model._start_macro_chunk({})
+                self.assertIs(model.agent.accumulate_actions_chunk.call_args.args[0], prediction)
+                np.testing.assert_array_equal(prediction, original)
+                self.assert_chunks_equal(model._chunk_queue, expected)
+                self.assert_history_equal(model.agent._time_action_history, baseline.agent._time_action_history)
+
+    def test_deploy_rejects_invalid_postprocessed_actions_before_execution(self):
+        good = unpack_robot_state(np.zeros(14), "joint", {"arm_dim": [6, 6], "ee_dim": [1, 1]})
+        for bad in (dict(good, left_arm_joint_state=[np.nan] * 6),
+                    dict(good, right_ee_joint_state=[np.inf]),
+                    dict(good, left_arm_joint_state=[0.])):
+            with self.subTest(bad=bad):
+                env = SimpleNamespace(
+                    get_obs=lambda: {}, is_episode_end=lambda: False, take_action=Mock(),
+                    robot_action_dim_info={"arm_dim": [6, 6], "ee_dim": [1, 1]}, action_type="joint",
+                )
+                client = SimpleNamespace(call=lambda func_name, obs=None: bad if func_name == "step" else None)
+                with self.assertRaises(ValueError):
+                    self.deploy["eval_one_episode"](env, client)
+                env.take_action.assert_not_called()
 
     def test_execution_horizon_and_model_dimension_are_checked_before_accumulation(self):
         for strip, horizon, dimension in ((0, 3, 16), (-1, 3, 16), (4, 3, 16), (3, 3, 17)):

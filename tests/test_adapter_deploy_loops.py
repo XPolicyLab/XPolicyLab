@@ -242,7 +242,7 @@ class AdapterDeployTests(unittest.TestCase):
             self.loops["MoPA"]["eval_one_episode"](env, Client([good, bad]))
         self.assertEqual(env.steps, [])
 
-    def test_aha_debug_resets_the_model_once_per_episode(self):
+    def test_aha_debug_preserves_existing_reset_sequence(self):
         env = AhaDebugEnv.__new__(AhaDebugEnv)
         env.episode_step_limit = 1
         env.robot_action_dim_info = {"arm_dim": [1], "ee_dim": [1]}
@@ -251,7 +251,7 @@ class AdapterDeployTests(unittest.TestCase):
         for _ in range(2):
             env.reset()
             env.eval_one_episode()
-        self.assertEqual(env.model_client.calls, ["reset", "update_obs", "get_action"] * 2)
+        self.assertEqual(env.model_client.calls, ["reset", "reset", "update_obs", "get_action"] * 2)
 
     def test_chunk_boundary_checks_episode_end_only_once(self):
         for name in ("A1", "FastWAM", "OpenWAM", "X_WAM"):

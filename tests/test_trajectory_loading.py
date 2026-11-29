@@ -11,6 +11,21 @@ from XPolicyLab.utils.process_data import decode_image_bit, encode_image_bit, pa
 
 
 class TrajectoryLoadingTests(unittest.TestCase):
+    def test_text_metadata_is_not_classified_as_image_bits_by_field_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "metadata.hdf5"
+            with h5py.File(path, "w") as file:
+                for key in ("image", "color", "colors", "rgb", "instruction"):
+                    file[f"metadata/{key}"] = "a normal UTF-8 string 图片"
+                file["opaque"] = np.bytes_(b"\xff\xfe\x01")
+                file["count"] = 3
+                file["weights"] = np.array([0.5])
+            data = load_hdf5(path)
+        self.assertEqual(set(data["metadata"].values()), {"a normal UTF-8 string 图片"})
+        self.assertEqual(data["opaque"], b"\xff\xfe\x01")
+        self.assertIsInstance(data["count"], int)
+        self.assertEqual(data["weights"].shape, (1,))
+
     def test_single_frame_retains_time_and_field_axes(self):
         rgb = np.full((8, 12, 3), [220, 30, 10], np.uint8)
         with tempfile.TemporaryDirectory() as tmp:

@@ -9,8 +9,6 @@ def load_hdf5(path: str) -> dict:
         if isinstance(obj, h5py.Dataset):
             v = obj[()]
             if isinstance(v, (bytes, bytearray)):
-                if obj.name.rsplit("/", 1)[-1] in {"color", "colors", "rgb", "image"}:
-                    return bytes(v)
                 try:
                     return v.decode("utf-8")
                 except UnicodeDecodeError:

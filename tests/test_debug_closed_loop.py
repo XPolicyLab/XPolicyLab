@@ -158,7 +158,9 @@ class DebugClosedLoopTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(asyncio.to_thread(run_environment), timeout=30)
             finally:
                 await server.stop()
-            model.reset.assert_called_once_with()
+            # Preserve the existing debug client + deploy reset sequence;
+            # removing a reset can change a policy's episode-derived seed.
+            self.assertEqual(model.reset.call_count, 2)
             self.assertEqual(len(observations_seen), 40 if batch else 20)
             self.assertEqual(set(observations_seen), {0, 1} if batch else {0})
             self.assertIn("[TestEnv] Episode finished", output.getvalue())

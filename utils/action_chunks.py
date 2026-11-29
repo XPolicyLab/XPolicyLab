@@ -76,6 +76,30 @@ def validate_action_batch(chunks, num_envs, env=None, *, require_equal_horizon=T
     return min(map(len, chunks))
 
 
+def validate_action_prediction(actions, *, action_dim, min_steps=1, output_dtype=None):
+    """Check raw predictions before smoothing or padding can hide missing steps.
+
+    Accept one vector, a chunk, or a single-row batch without modifying the input.
+    The caller supplies the model's dimensions and the number of steps it will use.
+    """
+    array = np.asarray(actions)
+    if array.ndim == 1:
+        array = array.reshape(1, -1)
+    elif array.ndim == 3 and array.shape[0] == 1:
+        array = array[0]
+    validate_action_chunk(array)
+    if min_steps <= 0 or action_dim <= 0:
+        raise ValueError("Prediction dimensions and minimum horizon must be positive")
+    if array.shape[0] < min_steps or array.shape[1] != action_dim:
+        raise ValueError(
+            f"Expected at least {min_steps} predicted steps of width {action_dim}; got {array.shape}"
+        )
+    if output_dtype is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            if not np.isfinite(array.astype(output_dtype)).all():
+                raise ValueError(f"Predictions must be representable as finite {np.dtype(output_dtype)} values")
+
+
 def validate_robot_state_dict(state_dict: dict, robot_action_dim_info: dict, action_type: str = "joint") -> None:
     """
     Validate complete action fields, dimensions and finite numeric values.
