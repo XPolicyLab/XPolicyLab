@@ -4,14 +4,15 @@ Follows the XPolicyLab demo-policy lifecycle. Model history is episode-local;
 the policy runtime, not this loop, chooses the checkpoint-bound replanning length.
 """
 
+from XPolicyLab.utils.action_chunks import validate_action_batch, validate_action_chunk
+
 
 def eval_one_episode(TASK_ENV, model_client):
     model_client.call(func_name="reset")
     while not TASK_ENV.is_episode_end():
         model_client.call(func_name="update_obs", obs=TASK_ENV.get_obs())
         actions = model_client.call(func_name="get_action")
-        if not actions:
-            raise RuntimeError("PrismWAM returned an empty action chunk.")
+        validate_action_chunk(actions, TASK_ENV)
         for index, action in enumerate(actions):
             TASK_ENV.take_action(action)
             if TASK_ENV.is_episode_end() or index + 1 == len(actions):
@@ -30,11 +31,7 @@ def eval_one_episode_batch(TASK_ENV, model_client):
         )
         # XPolicyLab's RPC "obs" argument is the called method's positional arg.
         actions = model_client.call(func_name="get_action_batch", obs=indices)
-        if len(actions) != len(indices) or not actions or not actions[0]:
-            raise RuntimeError("PrismWAM returned an invalid batched action chunk.")
-        chunk_size = len(actions[0])
-        if any(len(chunk) != chunk_size for chunk in actions):
-            raise RuntimeError("Batched action chunks must have equal lengths.")
+        chunk_size = validate_action_batch(actions, len(indices), TASK_ENV)
         for step in range(chunk_size):
             TASK_ENV.take_action_batch([chunk[step] for chunk in actions], indices)
             if TASK_ENV.is_episode_end() or step + 1 == chunk_size:

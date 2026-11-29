@@ -74,7 +74,9 @@ def eval_one_episode_batch(TASK_ENV, model_client):
                 func_name="get_action_batch",
                 obs={**scope, "env_idx_list": env_idx_list},
             )
-            chunk_size = validate_action_batch(actions, len(env_idx_list), TASK_ENV)
+            chunk_size = validate_action_batch(
+                actions, len(env_idx_list), TASK_ENV, require_equal_horizon=False,
+            )
 
             for action_idx in range(chunk_size):
                 TASK_ENV.take_action_batch(

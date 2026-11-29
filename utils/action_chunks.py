@@ -52,8 +52,12 @@ def validate_action_chunk(actions, env=None):
         raise ValueError("Action chunk contains an invalid control step")
 
 
-def validate_action_batch(chunks, num_envs, env=None):
-    """Validate all chunk lengths before any environment advances. Return the horizon."""
+def validate_action_batch(chunks, num_envs, env=None, *, require_equal_horizon=True):
+    """Validate every chunk before execution and return the executable horizon.
+
+    Loops that already execute only a common prefix can opt out of equal lengths.
+    The entire response is still checked, including any unused suffix.
+    """
     if isinstance(chunks, np.ndarray):
         if (chunks.ndim != 3 or chunks.shape[0] != num_envs
                 or not all(chunks.shape) or chunks.dtype.kind not in "iuf"):
@@ -67,9 +71,9 @@ def validate_action_batch(chunks, num_envs, env=None):
     for chunk in chunks:
         validate_action_chunk(chunk, env)
     horizon = len(chunks[0])
-    if any(len(chunk) != horizon for chunk in chunks):
+    if require_equal_horizon and any(len(chunk) != horizon for chunk in chunks):
         raise ValueError("Batched action chunks must have the same length")
-    return horizon
+    return min(map(len, chunks))
 
 
 def validate_robot_state_dict(state_dict: dict, robot_action_dim_info: dict, action_type: str = "joint") -> None:

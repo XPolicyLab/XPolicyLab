@@ -55,6 +55,14 @@ Define `class Model(ModelTemplate)` (`from XPolicyLab.model_template import Mode
 | `get_action_batch(env_idx_list=None)` | Batched chunks aligned with active env indices. |
 | `reset()` | Clear model state between episodes. |
 
+The standard deployment loop resets the policy once per episode and validates the
+complete action response before executing its first step. Synchronized batches
+must contain one non-empty chunk per active environment with matching horizons;
+loops that already execute a common prefix or use explicit wait/end messages
+retain those protocols. Invalid predictions or inference errors abort the episode.
+This does not require model-state rollback or recovery by issuing a new inference
+request after a failure.
+
 Action dictionaries use the standard keys (`left_arm_joint_state`, `right_ee_joint_state`, `ee_pose`, ...) with dimensions taken from `get_robot_action_dim_info(env_cfg_type)` in `XPolicyLab.utils.process_data` — never hard-coded, and never through a private re-implementation of the lookup. `env_cfg/` lives in the parent workspace, outside this checkout, so an adapter that assembles that path itself gets it wrong. Observation and trajectory formats: README, [Standard Data Formats](README.md#-standard-data-formats).
 
 A new robot must be registered in **both** robot-info files, or training and evaluation will disagree about action dimensions:
@@ -86,8 +94,6 @@ The reason is that stored image bits come in **two byte formats**, and only thes
 `decode_image_bit` reads the marker and returns RGB for both, which is why callers never swap. Images are RGB end to end, and a `cv2.cvtColor(decode_image_bit(...), COLOR_BGR2RGB)` is always a bug: the decoded pixels are indistinguishable to the eye — only the marker in the encoded buffer tells the formats apart — so a caller-side swap is right on at most one of them and silently wrong on the other. That trap is easy to fall into — a PIL-based loader tested against fresh data looks perfect and then quietly corrupts older episodes.
 
 No channel conversion belongs in conversion, training, or eval code; only `utils/process_data.py`, which owns the format distinction, may convert. Two exceptions: medium adapters — `COLOR_RGB2BGR` immediately before `cv2.VideoWriter.write(...)` and `COLOR_BGR2RGB` immediately after `cv2.VideoCapture.read()` — and a deliberate RGB→BGR conversion for a checkpoint trained on BGR data, which must be opt-in through a documented `deploy.yml` key that defaults to RGB (see `policy/Dexora_1B`'s `input_color_order`).
-
-The reference deployment loop calls `reset()` on entry. For `get_action_batch(env_idx_list)`, return one non-empty chunk per requested environment in the order of `env_idx_list`. For example, after observations for `[7, 2, 9]`, a request for `[9, 7]` returns the chunks for 9 and 7 in that order. Chunks in a batch must have the same length so the loop can step the environments together. Adapters with an explicit wait or end-of-episode message handle it in their own deployment loop.
 
 ### `deploy.yml`
 

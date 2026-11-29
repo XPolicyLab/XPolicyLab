@@ -92,7 +92,7 @@ def _run_batch(client: WsModelClient, source: SyntheticMobile, limit: int, key_s
     while t < limit:
         client.call(func_name="update_obs_batch", obs=[source.obs(i) for i in envs])
         chunks = client.call(func_name="get_action_batch", obs=envs)
-        chunk_size = validate_action_batch(chunks, len(envs))
+        chunk_size = validate_action_batch(chunks, len(envs), require_equal_horizon=False)
         for step in range(chunk_size):
             for chunk in chunks:
                 _validate_action(chunk[step], key_style)

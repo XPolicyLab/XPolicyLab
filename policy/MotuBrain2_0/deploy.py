@@ -8,6 +8,10 @@ class _NativeStepEnv:
         self.env = env
         self.step = 0
 
+    def __getattr__(self, name):
+        # Preserve the environment's action schema and validation hooks.
+        return getattr(self.env, name)
+
     def is_episode_end(self):
         return self.env.is_episode_end()
 

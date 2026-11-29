@@ -20,7 +20,7 @@ CUSTOM_LOOPS = {
 }
 SINGLE_ONLY = {
     "CloudRobo_WM", "LingBot_VA", "ME_Dex_1_0", "Q0_Preview", "VPP2",
-    "WorldScape_Policy_2",
+    "WorldScape_Policy_2", "MotuBrain2_0",
 }
 
 
@@ -56,9 +56,11 @@ class Client:
     def __init__(self, *responses):
         self.responses = iter(responses)
         self.calls = []
+        self.observations = []
 
     def call(self, func_name, obs=None):
         self.calls.append(func_name)
+        self.observations.append(obs)
         if func_name in {"get_action", "get_action_batch", "step"}:
             # Unexpected re-poll fails immediately, even if the loop never advances.
             return next(self.responses)
@@ -88,7 +90,9 @@ class AdapterDeployTests(unittest.TestCase):
             ids = (0,) if name == "UniWAM" else (3, 7)
             cases = [[[] for _ in ids], [[action] for _ in range(len(ids) + 1)]]
             if len(ids) == 2:
-                cases.extend([[[action]], [[action, action], [action]], [[action], [action, action]]])
+                cases.append([[action]])
+                if name != "OpenDM":  # Its existing protocol executes the shortest prefix.
+                    cases.extend([[[action, action], [action]], [[action], [action, action]]])
             if name != "EgoVLA":  # An empty outer batch ends its episode.
                 cases.append([])
             for chunks in cases:
@@ -100,15 +104,14 @@ class AdapterDeployTests(unittest.TestCase):
 
     def test_no_active_envs_at_entry_or_after_first_step(self):
         for name, module in self.loops.items():
-            # Simate_beta and WorldLA have their own unchanged batch protocols.
-            if name in SINGLE_ONLY or name in {"Simate_beta", "WorldLA"}:
+            if name in SINGLE_ONLY:
                 continue
             for initial_ids in ([], [3]):
                 with self.subTest(policy=name, initial_ids=initial_ids):
                     env = Environment()
                     env.get_running_env_idx_list = lambda: [] if env.steps else initial_ids
                     env.get_obs_batch = Mock(wraps=env.get_obs_batch)
-                    horizon = 1 if name == "HWM_CogWAM" else 2
+                    horizon = {"HWM_CogWAM": 1, "WorldLA": 10}.get(name, 2)
                     client = Client([[{"step": step} for step in range(horizon)]])
                     module["eval_one_episode_batch"](env, client)
                     self.assertEqual(len(env.steps), len(initial_ids))
@@ -157,6 +160,72 @@ class AdapterDeployTests(unittest.TestCase):
                       chunks.astype(str)):
             with self.subTest(shape=array.shape, dtype=array.dtype), self.assertRaises(ValueError):
                 validate_action_batch(array, 2)
+
+    def test_all_standard_loops_validate_the_whole_response(self):
+        good = {"arm_joint_state": [0., 1.], "ee_joint_state": [0.]}
+        invalid = [dict(good, arm_joint_state=[0., np.nan]),
+                   dict(good, ee_joint_state=[np.inf]),
+                   dict(good, arm_joint_state=[1.]),
+                   dict(good, unexpected=[0.]), {"arm_joint_state": [0., 1.]}]
+        for name, module in self.loops.items():
+            for batch in (False, True):
+                if batch and name in SINGLE_ONLY:
+                    continue
+                horizon = {"HWM_CogWAM": 1, "WorldLA": 10}.get(name, 2)
+                for bad in invalid:
+                    with self.subTest(policy=name, batch=batch, bad=bad):
+                        env = Environment(ids=(0,) if name == "UniWAM" else (3, 7))
+                        env.robot_action_dim_info = {"arm_dim": [2], "ee_dim": [1]}
+                        env.action_type = "joint"
+                        chunk = [good] * (horizon - 1) + [bad]
+                        response = [[good] * horizon for _ in env.ids] if batch else chunk
+                        if batch:
+                            response[-1] = chunk
+                        loop = module["eval_one_episode_batch" if batch else "eval_one_episode"]
+                        with self.assertRaises((KeyError, ValueError)):
+                            loop(env, Client(response))
+                        self.assertEqual(env.steps, [])
+
+    def test_opendm_keeps_shortest_prefix_and_replans(self):
+        for lengths in ((1, 3), (3, 1)):
+            with self.subTest(lengths=lengths):
+                env = Environment()
+                chunks = [[{"env": i, "step": s} for s in range(n)]
+                          for i, n in zip(env.ids, lengths)]
+                next_action = {"env": 7, "step": 100}
+                client = Client(chunks, [[next_action]])
+                self.loops["OpenDM"]["eval_one_episode_batch"](env, client)
+                self.assertEqual(env.steps, [([3, 7], [c[0] for c in chunks]), ([7], [next_action])])
+                self.assertEqual(client.calls.count("get_action_batch"), 2)
+
+    def test_motubrain_clock_and_environment_validation_are_preserved(self):
+        env = Environment()
+        env.robot_action_dim_info = {"arm_dim": [2], "ee_dim": [1]}
+        env.action_type = "ee"
+        action = {"ee_pose": [0., 0., 0., 1., 0., 0., 0.], "ee_joint_state": [0.]}
+        client = Client([action, action])
+        self.loops["MotuBrain2_0"]["eval_one_episode"](env, client)
+        observed_steps = [obs["observation_step"] for method, obs in zip(client.calls, client.observations)
+                          if method == "update_obs"]
+        self.assertEqual(observed_steps, [0, 1])
+        self.assertEqual(env.steps, [action, action])
+        env = Environment()
+        env.validate_action_dict = Mock(side_effect=ValueError("native validation"))
+        with self.assertRaisesRegex(ValueError, "native validation"):
+            self.loops["MotuBrain2_0"]["eval_one_episode"](env, Client([action]))
+        self.assertEqual(env.steps, [])
+
+    def test_cogwam_overlay_rejects_nonfinite_actions_before_execution(self):
+        policy = POLICIES / "HWM_CogWAM"
+        overlay = policy / "CogWAM/cogwam/eval/xpolicy_overlay/XPolicyLab/policy/cogwam/deploy.py"
+        module = runpy.run_path(str(overlay))
+        for batch in (False, True):
+            env = Environment()
+            chunk = [{"arm_joint_state": [np.nan]}]
+            loop = module["eval_one_episode_batch" if batch else "eval_one_episode"]
+            with self.assertRaises(ValueError):
+                loop(env, Client([chunk, chunk] if batch else chunk))
+            self.assertEqual(env.steps, [])
 
     def test_mobile_chunk_uses_complete_native_fields(self):
         env = Environment()
@@ -262,13 +331,18 @@ class AdapterDeployTests(unittest.TestCase):
                 self.assertIs(result, ready)
                 self.assertEqual(env.get_obs_batch.call_count, 3)
 
-    def test_mobile_debug_clients_reject_ragged_replies(self):
+    def test_mobile_debug_clients_preserve_their_horizon_protocols(self):
         action = {"step": 0}
         ragged = [[action], [action, action]]
         with patch.object(sys, "path", [str(POLICIES / "MoPA"), *sys.path]):
             mopa = runpy.run_path(str(POLICIES / "MoPA/mobile_debug_client.py"))
-        with self.assertRaisesRegex(ValueError, "same length"):
-            mopa["_run_batch"](Client(ragged), Mock(batch_size=2), 1, "singular")
+        native = {mopa["_singular"](key): np.zeros(dim)
+                  for key, dim in mopa["mobile"].EXTENDED_ACTION_DIMS.items()}
+        for chunks in ([[native], [native, native]], [[native, native], [native]]):
+            self.assertEqual(mopa["_run_batch"](Client(chunks), Mock(batch_size=2), 1, "singular"), 1)
+        bad = dict(native, root_linear_velocity=[np.nan] * 3)
+        with self.assertRaises(ValueError):
+            mopa["_run_batch"](Client([[native], [native, bad]]), Mock(batch_size=2), 1, "singular")
 
         argv = ["debug_mobile_client.py", "--port", "1", "--eval_batch", "true", "--batch_size", "2"]
         with patch.object(sys, "path", list(sys.path)), patch.object(sys, "argv", argv):
