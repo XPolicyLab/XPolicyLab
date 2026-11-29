@@ -55,6 +55,19 @@ Define `class Model(ModelTemplate)` (`from XPolicyLab.model_template import Mode
 | `get_action_batch(env_idx_list=None)` | Batched chunks aligned with active env indices. |
 | `reset()` | Clear model state between episodes. |
 
+The standard deployment loop validates the complete action response before
+executing its first step. Synchronized batches
+must contain one non-empty chunk per active environment with matching horizons;
+loops that already execute a common prefix or use explicit wait/end messages
+retain those protocols. Invalid predictions or inference errors abort the episode.
+This does not require model-state rollback or recovery by issuing a new inference
+request after a failure.
+
+When robot dimensions are available, deployment validation reads `action_type`
+from `TASK_ENV.action_type` or `TASK_ENV.deploy_cfg["action_type"]`. If neither
+is set, it defaults to `joint` and prints a yellow warning once per process.
+Clients using end-effector pose actions must explicitly supply `ee`.
+
 Action dictionaries use the standard keys (`left_arm_joint_state`, `right_ee_joint_state`, `ee_pose`, ...) with dimensions taken from `get_robot_action_dim_info(env_cfg_type)` in `XPolicyLab.utils.process_data` — never hard-coded, and never through a private re-implementation of the lookup. `env_cfg/` lives in the parent workspace, outside this checkout, so an adapter that assembles that path itself gets it wrong. Observation and trajectory formats: README, [Standard Data Formats](README.md#-standard-data-formats).
 
 A new robot must be registered in **both** robot-info files, or training and evaluation will disagree about action dimensions:

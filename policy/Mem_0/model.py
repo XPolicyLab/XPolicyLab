@@ -25,6 +25,7 @@ from PIL import Image
 from termcolor import cprint
 
 from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.utils.action_chunks import validate_action_prediction
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     pack_robot_state,
@@ -280,6 +281,14 @@ class Model(ModelTemplate):
         if result is None or len(result) == 0:
             raise RuntimeError(self._error_msg("Empty actions from model; aborting eval."))
 
+        # A later deploy check cannot distinguish missing predictions from the
+        # smoother's valid-looking zero fallback. Check before accumulation.
+        if not 0 < self.agent.action_strip <= self.agent.action_horizon:
+            raise ValueError("Mem_0 action_strip must be positive and no greater than action_horizon")
+        validate_action_prediction(
+            result["normalized_actions"], action_dim=self.agent.executor.action_model.action_dim,
+            min_steps=self.agent.action_strip, output_dtype=np.float32,
+        )
         self.agent.accumulate_actions_chunk(result["normalized_actions"])
         smoothed = self.agent.get_smoothed_actions(self.agent.iter, self.agent.action_strip)
         steps_to_run = min(self.agent.action_strip, smoothed.shape[0])
