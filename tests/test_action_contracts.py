@@ -9,13 +9,14 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
 
 from XPolicyLab.policy.demo_policy import deploy
-from XPolicyLab.utils import process_data
+from XPolicyLab.utils import action_chunks, process_data
 from XPolicyLab.utils.debug_env_client import TestEnv, validate_robot_state_dict
 from XPolicyLab.policy.AHA_WAM import debug_env_client as aha_debug
 from XPolicyLab.policy.AHA_WAM.debug_env_client import (
@@ -30,6 +31,61 @@ DUAL = {"arm_dim": [6, 6], "ee_dim": [1, 1]}
 
 
 class ActionContractTests(unittest.TestCase):
+    def test_unspecified_action_type_warns_once_and_uses_joint(self):
+        env = SimpleNamespace(robot_action_dim_info=SINGLE, deploy_cfg={})
+        action = process_data.unpack_robot_state(np.zeros(7), "joint", SINGLE)
+        output = io.StringIO()
+        with patch.object(action_chunks, "_warned_default_action_type", False), \
+             contextlib.redirect_stderr(output):
+            action_chunks.validate_action_chunk([action], env)
+            action_chunks.validate_action_chunk([action], env)
+            action_chunks.validate_action_batch([[action], [action]], 2, env)
+            action_chunks.validate_action_batch(np.zeros((2, 1, 7)), 2, env)
+        self.assertEqual(output.getvalue().count("[WARN]"), 1)
+        self.assertIn("\033[93m", output.getvalue())
+        self.assertIn("defaulting to 'joint'", output.getvalue())
+        self.assertEqual(env.deploy_cfg, {})
+        self.assertFalse(hasattr(env, "action_type"))
+
+    def test_explicit_action_types_do_not_warn_or_change_actions(self):
+        for robot in (SINGLE, DUAL):
+            for action_type in ("joint", "ee"):
+                for source in ("attribute", "config"):
+                    with self.subTest(robot=robot, action_type=action_type, source=source):
+                        env = SimpleNamespace(robot_action_dim_info=robot, deploy_cfg={})
+                        if source == "attribute":
+                            env.action_type = action_type
+                        else:
+                            env.deploy_cfg["action_type"] = action_type
+                        width = sum(process_data.get_robot_state_schema(action_type, robot).values())
+                        values = np.arange(width, dtype=np.float32)
+                        action = process_data.unpack_robot_state(values, action_type, robot)
+                        output = io.StringIO()
+                        with patch.object(action_chunks, "_warned_default_action_type", False), \
+                             contextlib.redirect_stderr(output):
+                            action_chunks.validate_action_chunk([action], env)
+                            action_chunks.validate_action_batch([[action]], 1, env)
+                        self.assertEqual(output.getvalue(), "")
+                        np.testing.assert_array_equal(
+                            process_data.pack_robot_state({"state": action}, action_type, robot), values,
+                        )
+
+    def test_implicit_ee_is_rejected_with_an_actionable_default_warning(self):
+        # The chosen contract is explicit ee, including for clients whose
+        # native environment can infer control type from action keys.
+        env = SimpleNamespace(robot_action_dim_info=SINGLE, deploy_cfg={},
+                              get_action_type=lambda action: "ee")
+        action = process_data.unpack_robot_state(np.zeros(8), "ee", SINGLE)
+        output = io.StringIO()
+        with patch.object(action_chunks, "_warned_default_action_type", False), \
+             contextlib.redirect_stderr(output):
+            with self.assertRaises(KeyError):
+                action_chunks.validate_action_chunk([action], env)
+            env.deploy_cfg["action_type"] = "ee"
+            action_chunks.validate_action_chunk([action], env)
+        self.assertEqual(output.getvalue().count("[WARN]"), 1)
+        self.assertIn("action_type='ee'", output.getvalue())
+
     def test_single_arm_aliases_pack_identically_without_mutating_input(self):
         for source_type, suffix, shape in (("obs", "", (6,)), ("dataset", "s", (2, 6))):
             with self.subTest(source_type=source_type):

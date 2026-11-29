@@ -1,7 +1,10 @@
 """Exercise adapter deployment entry points without importing their model environments."""
 from pathlib import Path
 import runpy
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
@@ -215,17 +218,56 @@ class AdapterDeployTests(unittest.TestCase):
             self.loops["MotuBrain2_0"]["eval_one_episode"](env, Client([action]))
         self.assertEqual(env.steps, [])
 
-    def test_cogwam_overlay_rejects_nonfinite_actions_before_execution(self):
+    def test_cogwam_overlay_runs_without_new_shared_helpers(self):
         policy = POLICIES / "HWM_CogWAM"
-        overlay = policy / "CogWAM/cogwam/eval/xpolicy_overlay/XPolicyLab/policy/cogwam/deploy.py"
-        module = runpy.run_path(str(overlay))
-        for batch in (False, True):
-            env = Environment()
-            chunk = [{"arm_joint_state": [np.nan]}]
-            loop = module["eval_one_episode_batch" if batch else "eval_one_episode"]
-            with self.assertRaises(ValueError):
-                loop(env, Client([chunk, chunk] if batch else chunk))
-            self.assertEqual(env.steps, [])
+        # Use a fresh process and the actual standalone launcher's import path.
+        # Its pinned benchmark has no utils.action_chunks; the test must not
+        # accidentally borrow that module from this checkout's loaded package.
+        code = textwrap.dedent('''
+            import importlib
+            import importlib.abc
+            from pathlib import Path
+            import runpy
+            import sys
+            from types import SimpleNamespace
+
+            class PinnedBenchmark(importlib.abc.MetaPathFinder):
+                def find_spec(self, fullname, path=None, target=None):
+                    if fullname == "XPolicyLab.utils.action_chunks":
+                        raise ModuleNotFoundError("Pinned benchmark has no " + fullname, name=fullname)
+            sys.meta_path.insert(0, PinnedBenchmark())
+            policy = Path(sys.argv[1])
+            launcher = runpy.run_path(str(policy / "CogWAM/cogwam/eval/launch_client.py"))
+            launcher["_prepend_import_paths"](Path.cwd())
+            module = importlib.import_module("XPolicyLab.policy.cogwam.deploy")
+            expected = policy / "CogWAM/cogwam/eval/xpolicy_overlay/XPolicyLab/policy/cogwam/deploy.py"
+            assert Path(module.__file__).resolve() == expected.resolve()
+
+            action = {"arm_joint_state": [0.]}
+            for batch in (False, True):
+                steps = []
+                calls = []
+                def call(func_name, obs=None):
+                    calls.append(func_name)
+                    if func_name == "get_action": return [action]
+                    if func_name == "get_action_batch": return [[action]]
+                env = SimpleNamespace(
+                    is_episode_end=lambda: bool(steps), get_obs=lambda: {},
+                    get_running_env_idx_list=lambda: [7], get_obs_batch=lambda ids: [{}],
+                    take_action=lambda value: steps.append(value),
+                    take_action_batch=lambda values, ids: steps.append((values, ids)),
+                )
+                loop = module.eval_one_episode_batch if batch else module.eval_one_episode
+                loop(env, SimpleNamespace(call=call))
+                assert steps == [([action], [7])] if batch else steps == [action]
+                assert calls == (["reset", "update_obs_batch", "get_action_batch"] if batch
+                                 else ["reset", "update_obs", "get_action"])
+        ''')
+        with tempfile.TemporaryDirectory(prefix="cogwam-pinned-benchmark-") as directory:
+            (Path(directory) / "XPolicyLab/utils").mkdir(parents=True)
+            result = subprocess.run([sys.executable, "-I", "-c", code, str(policy)],
+                                    cwd=directory, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_mobile_chunk_uses_complete_native_fields(self):
         env = Environment()

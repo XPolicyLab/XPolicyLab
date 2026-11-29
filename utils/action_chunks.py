@@ -1,6 +1,11 @@
 """Structural checks for policy responses that are ready to execute."""
 
+import sys
+
 import numpy as np
+
+
+_warned_default_action_type = False
 
 
 def _schema_for_env(env):
@@ -11,7 +16,17 @@ def _schema_for_env(env):
     # These embodiments include base and body fields beyond arm/ee dimensions.
     if str(cfg.get("env_cfg_type", "")).lower() in {"m92uw", "mobile_m92uw", "mobile"}:
         return None
-    action_type = getattr(env, "action_type", None) or cfg.get("action_type") or "joint"
+    action_type = getattr(env, "action_type", None) or cfg.get("action_type")
+    if not action_type:
+        action_type = "joint"
+        global _warned_default_action_type
+        if not _warned_default_action_type:
+            print(
+                "\033[93m[WARN] action_type is not set; defaulting to 'joint'. "
+                "Set action_type='ee' explicitly for end-effector pose actions.\033[0m",
+                file=sys.stderr, flush=True,
+            )
+            _warned_default_action_type = True
     from XPolicyLab.utils.process_data import get_robot_state_schema
     return get_robot_state_schema(action_type, dims)
 
