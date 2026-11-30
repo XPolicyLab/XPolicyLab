@@ -1,6 +1,6 @@
 # PhysBrain-1.5-VLA-3B
 
-**Contributor:** DeepCybo | **Paper:** [PhysBrain 1.5 technical report](https://arxiv.org/abs/2609.14973) | **arXiv:** [2609.14973](https://arxiv.org/abs/2609.14973) | **Original code:** [PhysBrain-1.5-VLA-3B](https://github.com/DeepCybo-PhysAI/PhysBrain-1.5-VLA-3B)
+**Contributor:** DeepCybo | **Original code:** [PhysBrain-1.5-VLA-3B](https://github.com/DeepCybo-PhysAI/PhysBrain-1.5-VLA-3B)
 
 This eval-only adapter runs PhysBrain-1.5-VLA-3B on RoboDojo with the ARX X5 robot and joint actions. The bundled inference implementation is in `physbrain_vla/`.
 
