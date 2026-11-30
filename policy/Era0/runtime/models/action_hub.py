@@ -15,14 +15,13 @@
 # ------------------------------------------------------------------------------
 
 from __future__ import annotations
-from typing import Any, Callable, Iterable, Mapping, Tuple, Dict, Type
+from typing import Any, Iterable, Mapping, Tuple, Dict, Type
 import json
 import logging
 import os
 from pathlib import Path
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 logger = logging.getLogger(__name__)
 
@@ -99,13 +98,6 @@ class BaseActionSpace(nn.Module):
         """Default: return unchanged."""
         return action
 
-    def normalize_action_for_metric(
-        self,
-        action: torch.Tensor,
-        norm_key: Any | None = None,
-    ) -> torch.Tensor:
-        """Map raw actions into the space used for cross-sample error metrics."""
-        return action
 
     def to_diffusion_state(self, action: torch.Tensor, norm_key: Any | None = None) -> torch.Tensor:
         """
@@ -118,19 +110,6 @@ class BaseActionSpace(nn.Module):
 # =============================================================================
 # Utilities
 # =============================================================================
-def _ensure_indices_valid(D: int, idx: Iterable[int], name: str) -> None:
-    bad = [i for i in idx if i < 0 or i >= D]
-    if bad:
-        raise IndexError(f"{name} contains out-of-range indices {bad} for action dim D={D}")
-
-
-def _normalize_valid_mask(ref: torch.Tensor, valid_mask: torch.Tensor | None) -> torch.Tensor:
-    if valid_mask is None:
-        return torch.ones_like(ref, dtype=ref.dtype, device=ref.device)
-    mask = valid_mask.to(device=ref.device, dtype=ref.dtype)
-    if mask.shape != ref.shape:
-        raise ValueError(f"valid_mask shape mismatch: {mask.shape} vs {ref.shape}")
-    return (mask > 0).to(dtype=ref.dtype)
 
 
 # =============================================================================
@@ -384,16 +363,6 @@ class EE6DActionSpace(BaseActionSpace):
             and bool(self._regression_norm_stats_loaded.item())
         )
 
-    def validate_regression_normalization(self) -> None:
-        if not bool(self._regression_norm_requested.item()):
-            return
-        if self._target_mode != "action":
-            raise ValueError("EE6D regression normalization requires action_loss_mode=regression")
-        if not bool(self._regression_norm_stats_loaded.item()):
-            raise ValueError(
-                "EE6D regression normalization requires --action_norm_stats built by "
-                "tools/robodojo/build_ee6d_regression_norm_stats.py"
-            )
 
     def _normalize_regression(self, x: torch.Tensor, *, proprio: bool) -> torch.Tensor:
         if not self._regression_norm_active:
@@ -535,12 +504,6 @@ class EE6DPaddedActionSpace(EE6DActionSpace):
                 "official_ee6d_regression requires action_loss_mode=regression."
             )
 
-    def _active(self, value: torch.Tensor) -> torch.Tensor:
-        if value.shape[-1] < self.real_dim:
-            raise ValueError(
-                f"ee6d_padded expected at least {self.real_dim} channels, got {value.shape[-1]}"
-            )
-        return value[..., : self.real_dim]
 
     def preprocess(self, proprio, action, mode="train", norm_key: Any | None = None):
         """Prepare Hy's padded action condition without a second normalization.
@@ -1640,13 +1603,6 @@ class CrossEmbActionSpace(BaseActionSpace):
             high[..., self.gripper_idx] = float("inf")
         return torch.max(torch.min(x, high), low)
 
-    def _build_valid_mask(self, ref: torch.Tensor, valid_mask: torch.Tensor | None) -> torch.Tensor:
-        if valid_mask is None:
-            out = ref.new_zeros(ref.shape)
-            out[..., : self.base_dim] = 1.0
-            return out
-        out = self._pad_to_model_dim(valid_mask.to(dtype=ref.dtype))
-        return (out > 0).to(dtype=ref.dtype)
 
     def _apply_ee_equivalent_input_mask(self, x: torch.Tensor) -> torch.Tensor:
         x = self._pad_to_model_dim(x)
@@ -1705,16 +1661,6 @@ class CrossEmbActionSpace(BaseActionSpace):
                 action[..., self.gripper_idx] = torch.sigmoid(action[..., self.gripper_idx])
         return action
 
-    def normalize_action_for_metric(
-        self,
-        action: torch.Tensor,
-        norm_key: Any | None = None,
-    ) -> torch.Tensor:
-        action = self._pad_to_model_dim(action)
-        if self.ee_equivalent:
-            return action
-        action = self._apply_clip(action, norm_key=norm_key)
-        return self._normalize(action, norm_key=norm_key)
 
     def to_diffusion_state(self, action: torch.Tensor, norm_key: Any | None = None) -> torch.Tensor:
         # Keep iterative denoising in raw action space to avoid repeated normalization drift.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Dict, Mapping
+from typing import TYPE_CHECKING, Any, Dict
 
 import torch
 import torch.nn as nn
@@ -64,14 +64,6 @@ class VLMBackend(ABC):
         """Project backend-native action geometry into the policy width."""
         return nn.Identity()
 
-    def precompute_policy_visual(
-        self,
-        owner: "Era0",
-        pixel_values: torch.Tensor,
-        image_mask: torch.Tensor | None,
-    ) -> Any:
-        """Optionally cache backend-native visual features within one forward."""
-        return None
 
     @abstractmethod
     def has_lm_head(self, model: nn.Module) -> bool:
@@ -99,8 +91,6 @@ class VLMBackend(ABC):
         precomputed_features: Any,
     ) -> Dict[str, torch.Tensor]:
         """Return the semantic and auxiliary token streams consumed by Era0."""
-
-
 
 
     def validate_runtime(self, config: "Era0Config") -> None:

@@ -18,18 +18,7 @@ from typing import Any, Mapping
 # VLA action-path language token cap shared by every wide contract. Florence
 # keeps the narrower 50 (``processing_era0.DEFAULT_ACTION_LANGUAGE_MAX_LENGTH``)
 # because its checkpoints are baked at that value.
-WIDE_ACTION_LANGUAGE_MAX_LENGTH = 128
 
-ARCHITECTURE_PATHS = (
-    "legacy",
-    "vlm_kv_reader",
-    "vlm_fast_action_bridge",
-)
-ARCHITECTURE_PATH_ALIASES = {
-    "conditioned_reader": "vlm_kv_reader",
-    "matched_dual_stream": "vlm_fast_action_bridge",
-    "figure18_joint_mask": "legacy",
-}
 
 # action Q reads frozen VLM K/V (was conditioned_reader)
 VLM_KV_READER_VERSION = "era0_vlm_kv_reader_v1"
@@ -116,11 +105,6 @@ def normalize_architecture_version(config_or_mapping: Any) -> str:
     ).strip().lower()
 
 
-def canonicalize_architecture_path(path: str) -> str:
-    normalized = str(path or "").strip().lower()
-    return ARCHITECTURE_PATH_ALIASES.get(normalized, normalized)
-
-
 def canonicalize_architecture_version(version: str) -> str:
     """Map legacy family aliases to the current public names.
 
@@ -155,10 +139,6 @@ def canonicalize_semantic_anchor_policy(
             f"got {raw!r}."
         )
     return policy
-
-
-def is_full_only_semantic_anchor(raw: Any) -> bool:
-    return canonicalize_semantic_anchor_policy(raw) == "full_only"
 
 
 def is_vlm_kv_reader_version(version: str) -> bool:
@@ -313,15 +293,6 @@ def resolve_architecture_path(config_or_mapping: Any) -> dict[str, Any]:
         ),
         "condition_source_eval": EVAL_CONDITION_SOURCE,
     }
-
-
-def uses_prefix_kv(config_or_mapping: Any) -> bool:
-    """True when the expert consumes native VLM prefix K/V per layer."""
-    resolved = resolve_architecture_path(config_or_mapping)
-    return (
-        resolved["architecture_path"] == "vlm_fast_action_bridge"
-        and resolved["cache_topology"] == PREFIX_KV_CACHE_TOPOLOGY
-    )
 
 
 def _config_value(config_or_mapping: Any, key: str, default: Any) -> Any:

@@ -20,7 +20,7 @@ sys.path.insert(0, str(BENCH))
 from XPolicyLab.policy.Era0.checkpoint import resolve_assets
 from XPolicyLab.policy.Era0.asset_compat import adapter_path
 from XPolicyLab.policy.Era0.native_protocol import native_counts, default_tasks
-from XPolicyLab.policy.Era0.sdk_compat import describe as execution_spec, validate as validate_sdk
+from XPolicyLab.policy.Era0.sdk_compat import validate as validate_sdk
 
 
 def result_status(sdk_root, task, seed, expected, checkpoint_name, run_id):

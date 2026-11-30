@@ -1,8 +1,8 @@
 # Era0
 
-**Contributor:** RobotEra Team | **Paper:** Technical report planned by 2026-11-18 | **arXiv:** Not available | **Original code:** Inference runtime included in `runtime/`.
+**Contributor:** RobotEra Team | **Paper:** Technical report will be released soon. | **arXiv:** Not available | **Original code:** Inference runtime included in `runtime/`.
 
-Evaluation-only VLA policy for RoboDojo simulation, supporting `arx_x5`, Cartesian `ee` actions and batched environments.
+VLA policy for RoboDojo simulation, supporting `arx_x5`, Cartesian `ee` actions and batched environments.
 
 ## Installation
 
@@ -27,6 +27,21 @@ export ERA0_CHECKPOINT_PATH="$(pwd)/checkpoints/era0"
 ```
 
 Observations use the standard XPolicyLab schema: three RGB camera views (`cam_head`, `cam_left_wrist`, `cam_right_wrist`), a language instruction and robot state. Preserve the supplied configuration and normalization file.
+
+## Data Processing and Training
+
+Follow the [complete training guide](training/README.md) for official HDF5 download, LeRobot conversion, pretrained weights and fine-tuning.
+
+```bash
+python -m pip install -r training/requirements.txt
+hf download RoboDojo-Benchmark/RoboDojo --repo-type dataset \
+  --include 'data/RoboDojo/*/arx_x5/data/*.hdf5' --local-dir ./data/raw
+bash process_data.sh RoboDojo sft arx_x5 ee --run
+bash download_checkpoint.sh --pretrained
+bash train.sh RoboDojo sft arx_x5 ee 42 0,1,2,3,4,5,6,7 --dry-run
+```
+
+Pretrained model: [zlm898/Era0-5B-Pt-HistView](https://huggingface.co/zlm898/Era0-5B-Pt-HistView).
 
 ## Evaluation
 

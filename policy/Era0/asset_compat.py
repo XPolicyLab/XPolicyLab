@@ -2,7 +2,8 @@
 from pathlib import Path
 import json
 
-_ADAPTER_NAMES = ('era0_adapter.json', 'hy_xvla_adapter.json')
+ADAPTER_FILENAME = 'era0_adapter.json'
+_ADAPTER_NAMES = (ADAPTER_FILENAME, 'hy_xvla_adapter.json')
 
 def adapter_path(model):
     model = Path(model)
@@ -11,7 +12,14 @@ def adapter_path(model):
 
 def normalize_metadata(value):
     if isinstance(value, dict):
-        return {normalize_metadata(k): normalize_metadata(v) for k, v in value.items()}
+        result = {normalize_metadata(k): normalize_metadata(v) for k, v in value.items()}
+        if result.get('name') == 'era0_image_normalization':
+            result['name'] = 'imagenet_clip'
+        if result.get('action_mode') == 'era0' and result.get('max_action_dim') == 64:
+            result['action_mode'] = 'cross_emb'
+        if 'action_head_transfer' in result and 'cross_emb_action_transfer' not in result:
+            result['cross_emb_action_transfer'] = result['action_head_transfer']
+        return result
     if isinstance(value, list):
         return [normalize_metadata(v) for v in value]
     if isinstance(value, str):

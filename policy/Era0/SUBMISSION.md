@@ -2,11 +2,11 @@
 
 - Contributor: **RobotEra Team**; organization: **RobotEra**.
 - Contact: **Liming Zheng**, **liming.zheng@robotera.com**.
-- Model type: **VLA**; evaluation type: **simulation**; release scope: **evaluation only**.
-- Technical report: planned for public release by **2026-11-18**.
+- Model type: **VLA**; evaluation type: **simulation**; release scope: **training and evaluation**.
+- Technical report: planned for public release soon.
 - Model display name: **Era0**; policy directory: **Era0**.
 - Supported environment/action: **RoboDojo / arx_x5 / ee**.
-- Code: inference runtime and evaluation adapter included in this policy directory.
+- Code: inference runtime, official-data fine-tuning and evaluation adapter included in this policy directory.
 - Assets: [model repository](https://huggingface.co/roboterax/Era0-5B-RoboDojo). Matching inference assets are published; download the pinned revision with `bash download_checkpoint.sh`.
 
 ## Evaluation evidence

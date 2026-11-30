@@ -6,7 +6,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import logging
 import os
-from typing import Any, Dict, Mapping
+from typing import Any, Dict
 
 import torch
 import torch.nn as nn
@@ -30,9 +30,6 @@ QWEN_POLICY_CONTRACT_V4 = (
     "qwen35_224_letterbox_premerge196_semantic_pyramid_v4"
 )
 QWEN_POLICY_CONTRACT = QWEN_POLICY_CONTRACT_V4
-QWEN_POLICY_ACTION_INIT_CONTRACT = (
-    "random_from_florence_v113_architecture_v1"
-)
 QWEN_ACTION_CONTEXT_MODE_V2 = "readonly_cross_attention_v2"
 QWEN_POLICY_IMAGE_SIZE = (224, 224)
 QWEN_POLICY_PATCH_SIZE = 16
@@ -56,31 +53,6 @@ QWEN_POLICY_HISTORY_GRID = (
 )
 QWEN_POLICY_PRETRAIN_NUM_VIEWS = 3
 QWEN_POLICY_PRETRAIN_GEOMETRY_TOKENS = 588
-# Historical hard upper bound for an unpooled multi-frame ``image_grid_thw``
-# block. The current P3 packer does not emit such blocks: each history frame
-# is a separate T=1 4x4 block after DM05-style pooling. Keep the constant and
-# its direct RoPE regression test as a Transformers compatibility reference.
-#
-# ``Qwen3VLModel.get_rope_index`` advances its running text position by only
-# ``max(grid_h, grid_w) // spatial_merge_size`` per vision block, regardless
-# of T, while ``get_vision_position_ids`` lays the temporal axis out as
-# ``current_pos + 0 .. current_pos + T - 1``. So the block's largest temporal
-# position collides with the ``<vision_end>`` token once ``T == 8`` and
-# overruns the following text positions entirely at ``T >= 10``, silently
-# destroying RoPE monotonicity across the prompt. Verified empirically
-# against transformers 5.13.0:
-#
-#   T= 6 -> vision t 4..9,  vision_end t=11, next text 12  (ok)
-#   T= 8 -> vision t 4..11, vision_end t=11, next text 12  (collision)
-#   T=10 -> vision t 4..13, vision_end t=11, next text 12  (non-monotonic)
-#
-# 14 // 2 = 7 is therefore the largest T that keeps the whole packed
-# sequence strictly ordered.
-QWEN_POLICY_MAX_NATIVE_VIDEO_FRAMES = (
-    max(QWEN_POLICY_GEOMETRY_GRID) // QWEN_POLICY_SPATIAL_MERGE_SIZE
-)
-# Florence's landed mixed11 reference uses a 50-token action-path cap.
-QWEN_POLICY_ACTION_LANGUAGE_MAX_LENGTH = 50
 QWEN_TEMPORAL_EMBEDDING_CONTRACT = "fixed_sinusoidal_v1"
 QWEN_TEMPORAL_EMBEDDING_SPACETIME = "spacetime_mem_v1"
 QWEN_TEMPORAL_EMBEDDING_BASE = 10000.0
@@ -249,187 +221,6 @@ def validate_qwen_policy_vision_contract(config_or_dict) -> None:
         raise ValueError(
             "Qwen vision backbone is incompatible with the formal 224/49/196 "
             f"policy contract: {mismatches}."
-        )
-
-
-def validate_qwen_policy_checkpoint(
-    config_or_dict,
-    *,
-    require_trained: bool,
-) -> None:
-    backend = str(
-        _config_value(config_or_dict, "vlm_backend", "florence2")
-    ).strip().lower()
-    if backend != "qwen3_5":
-        return
-    action_context_mode = str(
-        _config_value(config_or_dict, "action_context_mode", "")
-    ).strip().lower()
-    if action_context_mode != QWEN_ACTION_CONTEXT_MODE_V2:
-        raise ValueError(
-            "Qwen policy requires action_context_mode="
-            f"{QWEN_ACTION_CONTEXT_MODE_V2!r}."
-        )
-    semantic_route = _config_value(
-        config_or_dict,
-        "action_context_semantic_route",
-        None,
-    )
-    if not isinstance(semantic_route, (list, tuple)) or not semantic_route:
-        raise ValueError(
-            "Qwen v5 policy requires an explicit "
-            "action_context_semantic_route."
-        )
-    depth = int(_config_value(config_or_dict, "depth", 0) or 0)
-    every_n = int(
-        _config_value(
-            config_or_dict,
-            "action_context_cross_attn_every_n_layers",
-            0,
-        )
-        or 0
-    )
-    semantic_layers = list(
-        _config_value(
-            config_or_dict,
-            "vlm_policy_semantic_layers",
-            None,
-        )
-        or []
-    )
-    if depth <= 0 or every_n <= 0 or not semantic_layers:
-        raise ValueError(
-            "Qwen v5 policy route validation requires depth, "
-            "action_context_cross_attn_every_n_layers, and "
-            "vlm_policy_semantic_layers."
-        )
-    expected_route_length = len(range(0, depth, every_n))
-    if len(semantic_route) != expected_route_length:
-        raise ValueError(
-            "Qwen v5 action_context_semantic_route needs "
-            f"{expected_route_length} entries, got {len(semantic_route)}."
-        )
-    if any(
-        int(index) < 0 or int(index) >= len(semantic_layers)
-        for index in semantic_route
-    ):
-        raise ValueError(
-            "Qwen v5 action_context_semantic_route contains an invalid "
-            f"depth index: route={semantic_route}, "
-            f"num_depths={len(semantic_layers)}."
-        )
-    if (
-        str(
-            _config_value(config_or_dict, "vlm_policy_contract", "")
-        ).strip().lower()
-        != QWEN_POLICY_CONTRACT
-    ):
-        raise ValueError(
-            "Qwen policy requires vlm_policy_contract="
-            f"{QWEN_POLICY_CONTRACT!r}."
-        )
-    if (
-        str(
-            _config_value(config_or_dict, "action_initialization_contract", "")
-        ).strip().lower()
-        != QWEN_POLICY_ACTION_INIT_CONTRACT
-    ):
-        raise ValueError(
-            "Qwen policy requires action_initialization_contract="
-            f"{QWEN_POLICY_ACTION_INIT_CONTRACT}."
-        )
-    validate_qwen_policy_vision_contract(config_or_dict)
-    action_language_max_length = int(
-        _config_value(config_or_dict, "action_language_max_length", 0) or 0
-    )
-    if action_language_max_length != QWEN_POLICY_ACTION_LANGUAGE_MAX_LENGTH:
-        raise ValueError(
-            "Qwen policy requires action_language_max_length="
-            f"{QWEN_POLICY_ACTION_LANGUAGE_MAX_LENGTH}, got "
-            f"{action_language_max_length}."
-        )
-    if require_trained and not bool(
-        _config_value(config_or_dict, "action_context_trained", False)
-    ):
-        raise ValueError(
-            "Qwen policy checkpoint contains untrained action-context modules."
-        )
-
-
-def _normalize_processor_hw(value) -> tuple[int, int] | None:
-    if isinstance(value, dict):
-        height = value.get("height")
-        width = value.get("width")
-        if height is not None and width is not None:
-            return int(height), int(width)
-        shortest = value.get("shortest_edge")
-        if shortest is not None:
-            return int(shortest), int(shortest)
-    height = getattr(value, "height", None)
-    width = getattr(value, "width", None)
-    if height is not None and width is not None:
-        return int(height), int(width)
-    shortest = getattr(value, "shortest_edge", None)
-    if shortest is not None:
-        return int(shortest), int(shortest)
-    if isinstance(value, int):
-        return int(value), int(value)
-    if isinstance(value, (list, tuple)) and len(value) >= 2:
-        return int(value[0]), int(value[1])
-    return None
-
-
-def validate_qwen_processor_contract(processor) -> None:
-    image_processor = getattr(processor, "image_processor", None)
-    if image_processor is None and hasattr(processor, "size"):
-        image_processor = processor
-    if image_processor is None:
-        raise ValueError("Qwen policy requires an image processor.")
-    expected = QWEN_POLICY_IMAGE_SIZE
-    actual_size = _normalize_processor_hw(
-        getattr(image_processor, "size", None)
-    )
-    if actual_size != expected:
-        raise ValueError(
-            "Qwen policy processor size must be 224x224 for the 49/196 "
-            f"contract, got {actual_size}."
-        )
-    crop_size = getattr(image_processor, "crop_size", None)
-    if crop_size is not None:
-        actual_crop = _normalize_processor_hw(crop_size)
-        if actual_crop != expected:
-            raise ValueError(
-                "Qwen policy processor crop_size must be 224x224 for the "
-                f"49/196 contract, got {actual_crop}."
-            )
-    resize_mode = str(
-        getattr(processor, "image_resize_mode", "")
-    ).strip().lower()
-    if resize_mode != "letterbox":
-        raise ValueError(
-            "Qwen policy processor must preserve aspect ratio with "
-            f"image_resize_mode=letterbox, got {resize_mode!r}."
-        )
-    pad_rgb = list(getattr(processor, "image_pad_rgb", []))
-    if pad_rgb != [128, 128, 128]:
-        raise ValueError(
-            "Qwen policy processor requires neutral letterbox padding "
-            f"[128, 128, 128], got {pad_rgb!r}."
-        )
-    actual_mean = tuple(
-        float(value)
-        for value in getattr(image_processor, "image_mean", ())
-    )
-    actual_std = tuple(
-        float(value)
-        for value in getattr(image_processor, "image_std", ())
-    )
-    if actual_mean != _IMAGENET_MEAN or actual_std != _IMAGENET_STD:
-        raise ValueError(
-            "Qwen Era0 uses canonical ImageNet-normalized tensors and "
-            "converts them to Qwen normalization inside the backend. "
-            f"Expected mean/std={_IMAGENET_MEAN}/{_IMAGENET_STD}, got "
-            f"{actual_mean}/{actual_std}."
         )
 
 
@@ -1098,52 +889,6 @@ class Qwen35Backend(VLMBackend):
                 dict(pending.kwargs),
             )
 
-    @staticmethod
-    def _pad_prefix_kv(
-        per_sample: list[dict[int, tuple[torch.Tensor, torch.Tensor]]],
-        *,
-        num_layers: int,
-        batch_size: int,
-        prefix_lens: list[int],
-        device,
-        dtype,
-        num_kv_heads: int,
-        head_dim: int,
-    ) -> tuple[list[tuple[torch.Tensor, torch.Tensor] | None], torch.Tensor]:
-        """Right-pad per-sample prefix K/V into one [B,Hkv,T,Dh] batch.
-
-        Returns one entry per *expert* layer; depths whose VLM layer published
-        no K/V stay ``None`` so the expert runs suffix self-attention there.
-        """
-        max_prefix = max(1, max(prefix_lens, default=0))
-        prefix_mask = torch.zeros(
-            (batch_size, max_prefix), device=device, dtype=torch.bool
-        )
-        for batch_index, length in enumerate(prefix_lens):
-            prefix_mask[batch_index, :length] = True
-        padded: list[tuple[torch.Tensor, torch.Tensor] | None] = [None] * num_layers
-        layer_keys = {
-            layer_idx
-            for sample in per_sample
-            if sample
-            for layer_idx in sample
-        }
-        for layer_idx in sorted(layer_keys):
-            key = torch.zeros(
-                (batch_size, num_kv_heads, max_prefix, head_dim),
-                device=device,
-                dtype=dtype,
-            )
-            value = torch.zeros_like(key)
-            for batch_index, sample in enumerate(per_sample):
-                if not sample or layer_idx not in sample:
-                    continue
-                sample_k, sample_v = sample[layer_idx]
-                length = int(sample_k.shape[-2])
-                key[batch_index, :, :length] = sample_k
-                value[batch_index, :, :length] = sample_v
-            padded[layer_idx] = (key, value)
-        return padded, prefix_mask
 
     def _capture_prefix_kv(
         self,
@@ -2132,26 +1877,6 @@ class Qwen35Backend(VLMBackend):
             frames_per_view_flat.view(batch_size, num_views),
         )
 
-    def precompute_policy_visual(
-        self,
-        owner,
-        pixel_values: torch.Tensor,
-        image_mask: torch.Tensor | None,
-    ) -> _QwenPolicyVisualCache:
-        keep_views = self._policy_keep_views(owner, pixel_values)
-        merged, detail, mask, frames_per_view = self._encode_valid_views(
-            owner,
-            pixel_values,
-            image_mask,
-            require_visual=True,
-            keep_per_frame_views=keep_views,
-        )
-        return _QwenPolicyVisualCache(
-            merged=merged,
-            detail=detail,
-            mask=mask,
-            frames_per_view=frames_per_view,
-        )
 
     def _resolve_policy_visual(
         self,
@@ -3164,22 +2889,6 @@ class Qwen35Backend(VLMBackend):
         from ..qwen_image_attention import policy_attention_mask
 
         return policy_attention_mask(owner, packed)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
     def describe(self, config, model):

@@ -16,23 +16,12 @@
 
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import logging
 import os
-import threading
-import traceback
-from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, Dict, Mapping
+from typing import Any, Dict
 
-import numpy as np
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from PIL import Image
 
 from transformers import PreTrainedModel
-from .action_norm_routing import resolve_action_norm_key
 from .action_conditioning import (
     apply_preprocessed_condition_masks,
     normalize_optional_mask,
@@ -134,50 +123,6 @@ def _prepare_generate_action_masks(
         name="action_valid_mask",
     )
     return proprio, proprio_valid_mask, action_valid_mask
-
-
-def _normalize_dorsal_history_valid_mask(
-    value: Any,
-    *,
-    num_frames: int,
-    num_payload_views: int,
-    num_model_views: int,
-) -> torch.Tensor:
-    """Map request-level history validity onto the model's padded view slots."""
-    if num_payload_views <= 0 or num_payload_views > num_model_views:
-        raise ValueError(
-            "Dorsal payload camera count must be within the model view capacity: "
-            f"got {num_payload_views}, capacity {num_model_views}."
-        )
-
-    mask_np = np.array(value, dtype=np.bool_, copy=True)
-    if mask_np.ndim == 1:
-        if mask_np.shape != (num_frames,):
-            raise ValueError(
-                "dorsal_history_valid [T] length must match the checkpoint "
-                f"history: expected {(num_frames,)}, got {mask_np.shape}."
-            )
-        mask_np = np.repeat(mask_np[:, None], num_payload_views, axis=1)
-    elif mask_np.ndim != 2:
-        raise ValueError(
-            "dorsal_history_valid must be [T] or [T,V], got "
-            f"{mask_np.shape}."
-        )
-
-    payload_shape = (num_frames, num_payload_views)
-    model_shape = (num_frames, num_model_views)
-    if mask_np.shape == model_shape:
-        return torch.from_numpy(mask_np)
-    if mask_np.shape != payload_shape:
-        raise ValueError(
-            "dorsal_history_valid must match the cameras present in the request "
-            f"or the padded model slots: expected {payload_shape} or "
-            f"{model_shape}, got {mask_np.shape}."
-        )
-
-    padded = np.zeros(model_shape, dtype=np.bool_)
-    padded[:, :num_payload_views] = mask_np
-    return torch.from_numpy(padded)
 
 
 class Era0(PreTrainedModel):
@@ -460,12 +405,6 @@ class Era0(PreTrainedModel):
             install_vlm_lora(model, model.config.vlm_lora)
         return loaded
 
-    def _sync_action_norm_bank_config(self) -> None:
-        """Keep config.action_norm_bank_count equal to the live buffer rows."""
-        bank_mean = getattr(getattr(self, "action_space", None), "_bank_mean", None)
-        if isinstance(bank_mean, torch.Tensor) and bank_mean.ndim == 2:
-            self.config.action_norm_bank_count = max(1, int(bank_mean.shape[0]))
-
 
     @property
     def dtype(self) -> torch.dtype:
@@ -490,61 +429,6 @@ class Era0(PreTrainedModel):
         if mode_norm not in {"regression", "flow_matching"}:
             mode_norm = "regression"
         return mode_norm
-
-    def set_action_loss_mode(self, mode: str) -> None:
-        self.action_loss_mode = self._normalize_action_loss_mode(mode)
-        if hasattr(self.action_space, "configure_target_mode"):
-            target_mode = "velocity" if self.action_loss_mode == "flow_matching" else "action"
-            self.action_space.configure_target_mode(target_mode)
-
-    def _has_vlm_decoder(self) -> bool:
-        backend = getattr(self, "_vlm_backend", None)
-        if backend is not None:
-            return backend.has_lm_head(self.vlm)
-        language_model = getattr(self.vlm, "language_model", None)
-        return bool(
-            language_model is not None
-            and hasattr(language_model, "model")
-            and hasattr(language_model.model, "decoder")
-            and hasattr(language_model, "lm_head")
-        )
-
-    def get_vlm_backend_state(self) -> Dict[str, Any]:
-        """Return the effective plugin contract for logs and deployment checks."""
-        return self._vlm_backend.describe(self.config, self.vlm)
-
-
-    @staticmethod
-    def _select_primary_view(
-        image_input: torch.Tensor,
-        image_mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        if image_input.dim() == 4:
-            return image_input
-        if image_input.dim() != 5:
-            raise ValueError(
-                f"image_input must be [B,C,H,W] or [B,V,C,H,W], got shape={tuple(image_input.shape)}"
-            )
-        batch_size, num_views = image_input.shape[:2]
-        if num_views <= 0:
-            raise ValueError("image_input has zero views.")
-        if image_mask is None:
-            return image_input[:, 0]
-        if image_mask.dim() != 2 or image_mask.shape[0] != batch_size:
-            raise ValueError(
-                f"image_mask must be [B,V], got shape={tuple(image_mask.shape)} for image_input={tuple(image_input.shape)}"
-            )
-        mask = image_mask.to(device=image_input.device, dtype=torch.bool)
-        if mask.shape[1] < num_views:
-            raise ValueError(
-                f"image_mask view dim ({mask.shape[1]}) must cover image_input views ({num_views})."
-            )
-        first_valid = torch.zeros(batch_size, dtype=torch.long, device=image_input.device)
-        has_valid = mask.any(dim=1)
-        if bool(has_valid.any()):
-            first_valid[has_valid] = torch.argmax(mask[has_valid].to(torch.int64), dim=1)
-        batch_idx = torch.arange(batch_size, device=image_input.device)
-        return image_input[batch_idx, first_valid]
 
 
     @staticmethod

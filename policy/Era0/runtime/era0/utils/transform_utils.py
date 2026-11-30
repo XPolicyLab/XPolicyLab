@@ -100,29 +100,6 @@ def poses_to_relative_matrices(pose_sequence):
     return np.concatenate([translation_3d, rotation_6d], axis=1)
 
 
-def dual_arm_poses_to_relative(dual_pose_sequence):
-    """Dual-arm 16-d PosQuat chunk -> 20-d RT-relative chunk.
-
-    Input  ``dual_pose_sequence``: (N, 16), see module docstring.
-    Output: (N, 20) RT-relative chunk, see module docstring.
-    """
-    num_poses = dual_pose_sequence.shape[0]
-
-    pose_seq_arm1 = dual_pose_sequence[:, 0:7]
-    gripper_seq_arm1 = dual_pose_sequence[:, 7]
-    pose_seq_arm2 = dual_pose_sequence[:, 8:15]
-    gripper_seq_arm2 = dual_pose_sequence[:, 15]
-
-    delta_arm1 = poses_to_relative_matrices(pose_seq_arm1).reshape(num_poses, 9)
-    delta_arm2 = poses_to_relative_matrices(pose_seq_arm2).reshape(num_poses, 9)
-    gripper_arm1 = gripper_seq_arm1.reshape(-1, 1)
-    gripper_arm2 = gripper_seq_arm2.reshape(-1, 1)
-
-    return np.concatenate(
-        [delta_arm1, gripper_arm1, delta_arm2, gripper_arm2], axis=1
-    )
-
-
 # ═══════════════════════════════════════════════════════════════════════════
 # UMI coordinate-frame transforms (to/from RoboTwin)
 # ═══════════════════════════════════════════════════════════════════════════

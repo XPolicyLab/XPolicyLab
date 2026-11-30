@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import gc
-import json
 import logging
 import math
 from collections import deque
@@ -31,7 +29,6 @@ _IMAGE_HISTORY_MASK_KEY = "observation.images.history_mask"
 _IMAGE_HISTORY_SIZE_KEY = "observation.images.history_size"
 _STATE_KEY = "observation.state"
 _ACTION_KEY = "action"
-_ADAPTER_MANIFEST = "era0_adapter.json"
 _EE6D_ACTION_DIM = 20
 _ERA0_ACTION_DIM = 32
 _CROSS_EMB_EE_INDICES = tuple(range(0, 10)) + tuple(range(30, 40))
@@ -44,13 +41,6 @@ _CROSS_EMB_ACTION_TRANSFER_MODES = frozenset(
 )
 _ACTION_LOSS_PROFILES = frozenset(
     {"era0_normalized_mse", "official_ee6d_regression"}
-)
-_ACTION_LOSS_COMPONENTS = (
-    "position_loss",
-    "rotate6D_loss",
-    "gripper_loss",
-    "regression_loss",
-    "flow_loss",
 )
 _QWEN_TIMESTAMP_CAMERA_NAMES = {
     0: "head",
@@ -987,7 +977,6 @@ class Era0Policy(nn.Module):
         return policy
 
 
-
     @staticmethod
     def _resolve_action_expert_depth(
         *,
@@ -1862,7 +1851,6 @@ class Era0Policy(nn.Module):
             else:
                 result["action"] = action[:, :, :_ERA0_ACTION_DIM]
         return result
-
 
 
     @torch.no_grad()

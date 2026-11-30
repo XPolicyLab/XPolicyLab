@@ -1,6 +1,6 @@
 # Official CLI simulator smoke test
 
-Verified on 2026-11-04 with the public Era0 model assets, the packaged adapter and RoboDojo's `scripts/robodojo.sh eval`. This limited seed-0 test checks the evaluation chain, not benchmark performance.
+Verified on 2026-11-30 with the public Era0 model assets, the packaged adapter and RoboDojo's `scripts/robodojo.sh eval`. This limited seed-0 test checks the evaluation chain, not benchmark performance.
 
 | Task | Episodes | Successes | Score | Camera videos |
 | --- | ---: | ---: | ---: | ---: |

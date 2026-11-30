@@ -23,14 +23,6 @@ def validate_image_attention(config) -> None:
         raise ValueError("bidirectional_image_blocks requires Qwen3.5 vlm_history_current_v1.")
 
 
-def validate_image_attention_resume(saved_config, requested_mode, *, allow_contract_migration=False) -> None:
-    if requested_mode is not None and str(requested_mode).strip().lower() != image_attention_mode(saved_config):
-        if (allow_contract_migration and image_attention_mode(saved_config) == BIDIRECTIONAL_IMAGE_BLOCKS
-                and str(requested_mode).strip().lower() == CURRENT_ONLY_IMAGE_BLOCKS):
-            return
-        raise ValueError("Cannot change qwen_image_attention_mode on resume; warm-start a new experiment.")
-
-
 def image_block_attention_mask(input_ids, padding_mask, *, image_token_id: int):
     """Causal visibility plus all pairs inside each contiguous image-token run.
 

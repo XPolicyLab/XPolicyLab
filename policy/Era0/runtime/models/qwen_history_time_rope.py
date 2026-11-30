@@ -49,15 +49,10 @@ def validate_config(config):
     config.qwen_history_time_rope = spec
 
 
+
 def phase(spec):
     return spec["max_phase"] * min(1., max(0.,
         (spec["completed_steps"] - spec["start_step"]) / spec["ramp_steps"]))
-
-
-def set_completed_steps(model, completed_steps):
-    spec = getattr(model.config, "qwen_history_time_rope", None)
-    if spec is not None:
-        spec["completed_steps"] = int(completed_steps)
 
 
 def coefficients(times, spec):

@@ -14,9 +14,7 @@
 import warnings
 """ Florence-2 configuration"""
 
-from typing import Optional
 
-from transformers import AutoConfig
 from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import logging
 
@@ -116,7 +114,6 @@ class Florence2VisionConfig(PretrainedConfig):
         self.image_feature_source = image_feature_source
 
         super().__init__(**kwargs)
-
 
 
 class Florence2LanguageConfig(PretrainedConfig):

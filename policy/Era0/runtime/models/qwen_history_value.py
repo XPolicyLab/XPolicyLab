@@ -19,7 +19,6 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 
-MODE = "vlm_history_value_v1"
 
 # Rotary base for the temporal branch. 10000 keeps roughly half of the host's
 # frequency pairs inside a usable angle for 8 slots while leaving the oldest

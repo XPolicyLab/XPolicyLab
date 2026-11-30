@@ -1,6 +1,6 @@
 # Era0 debug verification
 
-Verified on 2026-11-04 using the released model assets and the standard XPolicyLab websocket debug client. No simulator is required. Both runs used the unchanged debug client and the packaged model adapter, with its BF16 loading-order fix.
+Verified on 2026-11-30 using the released model assets and the standard XPolicyLab websocket debug client. No simulator is required. Both runs used the unchanged debug client and the packaged model adapter, with its BF16 loading-order fix.
 
 | Check | Result |
 | --- | --- |
@@ -34,6 +34,6 @@ Both successful logs end with:
 
 ## Clean installation verification
 
-On 2026-11-04 the corrected `install.sh` completed in a fresh Python 3.11 environment with system site packages disabled. Both CUDA extensions were built from source using CUDA 12.8 and GCC 11.4. The installer dependency/import checks passed, and FlashAttention and causal convolution matched PyTorch reference computations on an NVIDIA L20.
+On 2026-11-30 the corrected `install.sh` completed in a fresh Python 3.11 environment with system site packages disabled. Both CUDA extensions were built from source using CUDA 12.8 and GCC 11.4. The installer dependency/import checks passed, and FlashAttention and causal convolution matched PyTorch reference computations on an NVIDIA L20.
 
 Using that new environment and the released weights, the unchanged official debug client passed one round of 20 action steps with 10 environments for each of plain and encoded RGB observations. This verifies the policy environment; the separate RoboDojo/Isaac Sim environment was not reinstalled.

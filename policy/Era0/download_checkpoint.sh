@@ -10,18 +10,21 @@ import sys
 
 policy = Path(sys.argv[1])
 args = sys.argv[2:]
+pretrained = '--pretrained' in args
+args = [arg for arg in args if arg != '--pretrained']
 dry_run = '--dry-run' in args
 args = [arg for arg in args if arg != '--dry-run']
 if '--help' in args or '-h' in args:
-    print('Usage: bash download_checkpoint.sh [DESTINATION] [--dry-run]\n'
+    print('Usage: bash download_checkpoint.sh [--pretrained] [DESTINATION] [--dry-run]\n'
           '   or: bash download_checkpoint.sh HF_REPO_ID DESTINATION [REVISION] [--dry-run]')
     raise SystemExit(0)
 if len(args) > 3:
     raise SystemExit('Expected [DESTINATION] or HF_REPO_ID DESTINATION [REVISION]')
 release = json.loads((policy/'checkpoint_release.json').read_text())
-repo = args[0] if len(args) >= 2 else release['repo_id']
-destination = Path(args[1] if len(args) >= 2 else args[0] if args else policy/'checkpoints/era0').expanduser().resolve()
-revision = args[2] if len(args) == 3 else release['revision'] if repo == release['repo_id'] else None
+default_repo = 'zlm898/Era0-5B-Pt-HistView' if pretrained else release['repo_id']
+repo = args[0] if len(args) >= 2 else default_repo
+destination = Path(args[1] if len(args) >= 2 else args[0] if args else policy/('checkpoints/era0-pretrained' if pretrained else 'checkpoints/era0')).expanduser().resolve()
+revision = args[2] if len(args) == 3 else release['revision'] if not pretrained and repo == release['repo_id'] else None
 print(json.dumps(dict(repo_id=repo, revision=revision, local_dir=str(destination), dry_run=dry_run), indent=2), flush=True)
 if dry_run:
     raise SystemExit(0)

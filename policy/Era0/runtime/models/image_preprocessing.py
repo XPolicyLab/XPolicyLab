@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -101,18 +100,3 @@ def letterbox_image(
         [left, top, pad_w - left, pad_h - top],
         fill=fill,
     )
-
-
-@dataclass(frozen=True)
-class LetterboxResize:
-    size: tuple[int, int]
-    fill: tuple[int, int, int] = QWEN_POLICY_PAD_RGB
-    interpolation: InterpolationMode = InterpolationMode.BICUBIC
-
-    def __call__(self, image: Any) -> Image.Image:
-        return letterbox_image(
-            image,
-            size=self.size,
-            fill=self.fill,
-            interpolation=self.interpolation,
-        )

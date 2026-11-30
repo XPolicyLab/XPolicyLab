@@ -1,6 +1,5 @@
 """Resolve portable assets through the shared XPolicyLab checkpoint resolver."""
 from pathlib import Path
-import json
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from .asset_compat import adapter_path, read_metadata
 

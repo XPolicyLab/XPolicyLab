@@ -127,10 +127,15 @@ class Era0Processor(ProcessorMixin):
                 **component_kwargs,
             )
         vlm_backend = str(processor_dict.get("vlm_backend", "florence2")).strip().lower()
-        image_processor = AutoImageProcessor.from_pretrained(
-            pretrained_model_name_or_path,
-            **component_kwargs,
-        )
+        image_spec = processor_dict.get("image_processor", {})
+        if image_spec.get("image_processor_type") == "Era0ImageProcessor":
+            from transformers import CLIPImageProcessor
+            image_spec = dict(image_spec)
+            image_spec.pop("image_processor_type")
+            image_processor = CLIPImageProcessor(**image_spec)
+        else:
+            image_processor = AutoImageProcessor.from_pretrained(
+                pretrained_model_name_or_path, **component_kwargs)
         if vlm_backend == "qwen3_5":
             tokenizer = Qwen2TokenizerFast.from_pretrained(
                 pretrained_model_name_or_path,
@@ -643,97 +648,6 @@ class Era0Processor(ProcessorMixin):
             "image_hist_size": image_hist_size,
         }
 
-    def encode_image_sequence(
-        self,
-        image_sequences: Union[List[List[List]], List[List]],
-        **kwargs,
-    ) -> Dict[str, torch.Tensor]:
-        """
-        Preprocess one or more sets of temporal multi-view images.
-
-        Parameters
-        ----------
-        image_sequences : List or List[List[List]]
-            Single sample:
-              [[frame1_view1, frame2_view1, ...], [frame1_view2, ...], ...]
-            Batch:
-              [
-                [[...view1 frames...], [...view2 frames...]],
-                [[...view1 frames...]],
-              ]
-
-        Returns
-        -------
-        Dict[str, torch.Tensor]
-            {
-              "image_seq_input": tensor [B, T, V, C, H, W],
-              "image_mask_seq": tensor [B, T, V]
-            }
-        """
-        if not image_sequences:
-            return {
-                "image_seq_input": torch.empty((0, 0, self.num_views, 3, 0, 0), dtype=torch.float32),
-                "image_mask_seq": torch.empty((0, 0, self.num_views), dtype=torch.bool),
-            }
-
-        first = image_sequences[0]
-        if not isinstance(first, (list, tuple)) or (first and not isinstance(first[0], (list, tuple))):
-            image_sequences = [image_sequences]  # type: ignore[list-item]
-
-        encoded_samples: List[List[torch.Tensor]] = []
-        max_frames = 0
-        max_height = 0
-        max_width = 0
-        channels = 3
-
-        for sample_views in image_sequences:
-            sample_encoded: List[torch.Tensor] = []
-            for view_frames in list(sample_views)[: self.num_views]:
-                if not view_frames:
-                    continue
-                prepared, resize_kwargs = self._prepare_images(list(view_frames))
-                resize_kwargs = {**kwargs, **resize_kwargs}
-                processed = self.image_processor(
-                    prepared,
-                    return_tensors="pt",
-                    **resize_kwargs,
-                )["pixel_values"]
-                if processed.ndim != 4:
-                    raise ValueError(
-                        f"image sequence processor output must be [T, C, H, W], got {tuple(processed.shape)}"
-                    )
-                sample_encoded.append(processed)
-                max_frames = max(max_frames, int(processed.shape[0]))
-                channels = int(processed.shape[1])
-                max_height = max(max_height, int(processed.shape[2]))
-                max_width = max(max_width, int(processed.shape[3]))
-            encoded_samples.append(sample_encoded)
-
-        if max_frames <= 0:
-            return {
-                "image_seq_input": torch.empty((len(encoded_samples), 0, self.num_views, channels, max_height, max_width)),
-                "image_mask_seq": torch.zeros((len(encoded_samples), 0, self.num_views), dtype=torch.bool),
-            }
-
-        batch_inputs: List[torch.Tensor] = []
-        batch_masks: List[torch.Tensor] = []
-        for sample_encoded in encoded_samples:
-            sample_tensor = torch.zeros(
-                (self.num_views, max_frames, channels, max_height, max_width),
-                dtype=sample_encoded[0].dtype if sample_encoded else torch.float32,
-            )
-            sample_mask = torch.zeros((max_frames, self.num_views), dtype=torch.bool)
-            for view_idx, clip in enumerate(sample_encoded[: self.num_views]):
-                num_frames, _, height, width = clip.shape
-                sample_tensor[view_idx, :num_frames, :, :height, :width] = clip
-                sample_mask[:num_frames, view_idx] = True
-            batch_inputs.append(sample_tensor.permute(1, 0, 2, 3, 4))
-            batch_masks.append(sample_mask)
-
-        return {
-            "image_seq_input": torch.stack(batch_inputs, dim=0),
-            "image_mask_seq": torch.stack(batch_masks, dim=0),
-        }
 
     # ================== COMBINED CALL ==================
     def __call__(

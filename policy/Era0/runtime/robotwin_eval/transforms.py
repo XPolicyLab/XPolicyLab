@@ -21,7 +21,6 @@ live here:
 * ``get_norm_data``                    -- load action/state mean/std from a pickle.
 * ``pos_quat_to_pos_rotation_matrix``  -- 8d (xyz, quat_xyzw, gripper) -> 10d (xyz, 6d rotmat, gripper).
 * ``pos_rotation_matrix_to_pos_quat``  -- inverse of the above (used by the abs decoding head).
-* ``convert_pose``                     -- 16d dual-arm EE state (robotwin wxyz) -> normalized 20d (1, 20).
 * ``relative_to_dual_arm_poses``       -- decode the network's 20d RT-relative output back to 16d dual-arm PosQuat.
 
 The two private helpers ``_cross`` and ``_rotation_6d_to_matrix`` are
@@ -121,25 +120,6 @@ def pos_rotation_matrix_to_pos_quat(pos_rm: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # Dual-arm EE state encoding (16d -> normalized 20d)
 # ---------------------------------------------------------------------------
-def convert_pose(eepose16_wxyz: np.ndarray, qpos_mean: np.ndarray, qpos_std: np.ndarray) -> np.ndarray:
-    """Encode a 16-d dual-arm EE state for the network.
-
-    Input layout (RoboTwin convention, quaternion is wxyz):
-      [left_xyz(3), left_quat_wxyz(4), left_gripper(1),
-       right_xyz(3), right_quat_wxyz(4), right_gripper(1)]
-
-    Output: ``(1, 20)`` float, normalized by ``qpos_mean`` / ``qpos_std``.
-    """
-    e = eepose16_wxyz.copy()
-    # wxyz -> xyzw
-    e[3:7] = eepose16_wxyz[[4, 5, 6, 3]]
-    e[11:15] = eepose16_wxyz[[12, 13, 14, 11]]
-
-    left = pos_quat_to_pos_rotation_matrix(e[:3], e[3:7], e[7])
-    right = pos_quat_to_pos_rotation_matrix(e[8:11], e[11:15], e[15])
-    ee_prop = np.concatenate([left, right])
-    ee_prop = (ee_prop - qpos_mean) / qpos_std
-    return ee_prop[None, ...]
 
 
 # ---------------------------------------------------------------------------
@@ -207,11 +187,9 @@ def relative_to_dual_arm_poses(relative_output: np.ndarray, start_dual_pose_xyzw
     return np.concatenate([pose_arm1, grip_arm1, pose_arm2, grip_arm2], axis=1)
 
 
-
 __all__ = [
     "get_norm_data",
     "pos_quat_to_pos_rotation_matrix",
     "pos_rotation_matrix_to_pos_quat",
-    "convert_pose",
     "relative_to_dual_arm_poses",
 ]
