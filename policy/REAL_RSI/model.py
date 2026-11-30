@@ -122,6 +122,10 @@ class Model(ModelTemplate):
         if self.action_type != required_action:
             raise ValueError(f'Checkpoint requires action_type={required_action}, got {self.action_type}')
         self.engine = None
+        if route.get('engine') == 'astra_eef':
+            from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.model import Model as ClientSideModel
+            self.engine = ClientSideModel(model_cfg)
+            return
         if route.get('engine') == 'pyrua':
             from .pyrua_engine import PyruaEngine
             self.engine = PyruaEngine(model_cfg, self.task_name, root / route['program'])
@@ -146,6 +150,14 @@ class Model(ModelTemplate):
         self.reset()
 
     def _augment(self, obs):
+        if self.task_name == 'insert_key':
+            fields = ('arm_joint_state', 'ee_joint_state', 'ee_pose')
+            obs = {
+                'state': {f'{arm}_{field}': obs['state'][f'{arm}_{field}']
+                          for arm in ARMS for field in fields},
+                'vision': {name: {'color': obs['vision'][name]['color']}
+                           for name in ('cam_head', 'cam_left_wrist', 'cam_right_wrist')},
+            }
         state = obs['state']
         vision = {}
         for cam, data in obs.get('vision', {}).items():

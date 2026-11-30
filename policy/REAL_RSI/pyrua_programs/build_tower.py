@@ -4,17 +4,11 @@ import time
 import cv2
 
 T0 = time.time()
-TZ = 0.765
-HP = 0.038
-BT = 0.020
-PT = 0.014
-RH = 0.0375
+TZ, HP, BT, PT, RH = (TOWER_FIT[k] for k in ('table', 'pillar', 'board', 'plate', 'roof'))
 TX, TY = None, None
-TABLE_X = (-0.55, 0.55)
-TABLE_Y = (-0.40, 0.30)
+TABLE_X = TOWER_FIT['table_bounds']['x']
+TABLE_Y = TOWER_FIT['table_bounds']['y']
 BOARDS = []
-PX1 = 0.125
-PX2 = 0.08
 SPLIT_AREA = 1250
 L, R = 'left', 'right'
 OPEN, CLOSE, KEEP = robo.OPEN, robo.CLOSE, robo.KEEP
@@ -25,27 +19,6 @@ def f3(v):
 
 def say(*a):
     print('[%3.0fs s%d] ' % (time.time() - T0, STEP[0]) + ' '.join(str(v) for v in a))
-
-_ZX = [-0.45, -0.40, -0.35, -0.30, -0.25, -0.20, -0.15, -0.10, -0.05, 0.0, 0.05]
-_ZY = [-0.20, -0.15, -0.10, -0.05, 0.0]
-_ZT = [[.98, .98, .98, .98, .98, .98, .98, .97, .96, .94, .91],
-       [.97, .98, .98, .98, .98, .98, .97, .96, .94, .92, .88],
-       [.95, .96, .96, .96, .96, .96, .95, .94, .91, .88, .83],
-       [.92, .93, .94, .94, .94, .93, .92, .90, .86, .82, .78],
-       [.86, .88, .89, .89, .89, .88, .86, .83, .79, .77, .76]]
-
-def zmax(arm, x, y):
-    if arm == R:
-        x = -x
-    x = min(max(x, _ZX[0]), _ZX[-1])
-    y = min(max(y, _ZY[0]), _ZY[-1])
-    i = max(0, min(len(_ZX) - 2, int(np.searchsorted(_ZX, x) - 1)))
-    j = max(0, min(len(_ZY) - 2, int(np.searchsorted(_ZY, y) - 1)))
-    tx = (x - _ZX[i]) / (_ZX[i + 1] - _ZX[i])
-    ty = (y - _ZY[j]) / (_ZY[j + 1] - _ZY[j])
-    a = _ZT[j][i] * (1 - tx) + _ZT[j][i + 1] * tx
-    b = _ZT[j + 1][i] * (1 - tx) + _ZT[j + 1][i + 1] * tx
-    return a * (1 - ty) + b * ty
 
 def arm_state(arm):
     st = robo.state()
@@ -80,7 +53,6 @@ def grip(arm, cmd, opening=None):
 
 def mv_down(xyz, arm, gripper=KEEP, yaw=None, path='auto', tag='', floor=0.80):
     x, y, z = xyz
-    z = min(z, zmax(arm, x, y) - 0.005)
     tries = [z] + [z - dz for dz in (0.015, 0.03, 0.045) if z - dz >= floor]
     r = None
     for zz in tries:
@@ -147,7 +119,7 @@ def white_blobs(exclude=()):
                     continue
                 parts.append((float(sel[:, 0].mean()), float(sel[:, 1].mean()), int(len(sel)), True))
         for r, c, aa, sp in parts:
-            p = pix_to_z(KE, r, c, TZ + 0.02)
+            p = pix_to_z(KE, r, c, TZ + HP / 2)
             x, y = float(p[0]), float(p[1])
             if not (TABLE_X[0] <= x <= TABLE_X[1] and TABLE_Y[0] <= y <= TABLE_Y[1]):
                 continue
@@ -164,15 +136,51 @@ def white_blobs(exclude=()):
             merged.append(b)
     return merged
 
-def loc(prompt, cam='cam_head'):
-    try:
-        s = robo.locate(prompt, camera=cam)
-    except Exception as e:
-        say('locate error', prompt, cam, str(e)[:80])
-        return None
-    if not s.found or s.center_xyz is None:
-        return None
-    return s
+def loc(prompt, cam='cam_head', target=None):
+    from types import SimpleNamespace
+    rgb = robo.image(cam).astype(int)
+    r, g, b = rgb.transpose(2, 0, 1)
+    board = 'board' in prompt or 'plank' in prompt
+    if board:
+        mask = (r > 170) & (g > 160) & (r-b > 15) & (r-b < 70) & (r-g < 25)
+        height = BT
+    elif 'white' in prompt:
+        mask = (rgb.min(2) > 145) & (rgb.max(2)-rgb.min(2) < 20)
+        height = HP
+    elif 'green' in prompt:
+        mask = (g > r+12) & (g > b+25)
+        height = RH / 2
+    else:
+        mask = (r > 150) & (g > 110) & (r-g > 16) & (r-g < 60) & (g-b > 34)
+        height = PT
+    mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3,3), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    KE = cam_KE(cam)
+    candidates = []
+    for contour in contours:
+        if cv2.contourArea(contour) < 60:
+            continue
+        xy = np.float32([pix_to_z(KE, v, u, TZ + height)[:2] for u,v in contour[:,0]])
+        center, dims, angle = cv2.minAreaRect(xy)
+        length, width = max(dims), min(dims)
+        if width < 0.008 or length > 0.55 or (board and length < 2 * width):
+            continue
+        if not (TABLE_X[0] <= center[0] <= TABLE_X[1] and TABLE_Y[0] <= center[1] <= TABLE_Y[1]):
+            continue
+        yaw = (angle + (90 if dims[0] >= dims[1] else 0) + 90) % 180 - 90
+        obj = SimpleNamespace(center_xyz=(*center, TZ + height), grasp_yaw=yaw, views=1,
+                              length_m=length, width_m=width, score=None, note='RGB', camera=cam)
+        if target is not None:
+            rank = math.dist(center, target)
+        elif board:
+            rank = length if 'short' in prompt else -length
+        elif ASTRA_CAPS and cam == 'cam_head':
+            u,v = ASTRA_CAPS[int('green' in prompt)]
+            rank = -cv2.pointPolygonTest(contour, (float(u),float(v)), True)
+        else:
+            rank = -cv2.contourArea(contour)
+        candidates.append((rank, obj))
+    return min(candidates, key=lambda pair: pair[0])[1] if candidates else None
 
 def ang_diff(a, b, period=180.0):
     d = (a - b + period / 2.0) % period - period / 2.0
@@ -182,7 +190,7 @@ def side_ok(s, zhi):
     if s is None:
         return False
     x, y, z = s.center_xyz
-    return TABLE_X[0] <= x <= TABLE_X[1] and TABLE_Y[0] <= y <= TABLE_Y[1] and abs(x - TX) >= 0.17 and z < zhi
+    return TABLE_X[0] <= x <= TABLE_X[1] and TABLE_Y[0] <= y <= TABLE_Y[1] and z < zhi
 
 def find_side_obj(prompt, zhi, kind):
     s = loc(prompt)
@@ -214,7 +222,7 @@ def grasp(arm, x, y, top, yaw, prompt, gz, kind, lift_to, opening=None, width_ok
     if r is None or (not r.reached and r.steps_used == 0):
         return None
     if refine:
-        s = loc(prompt, 'cam_%s_wrist' % arm)
+        s = loc(prompt, 'cam_%s_wrist' % arm, target=(x,y))
         if s is not None:
             cx, cy = s.center_xyz[0], s.center_xyz[1]
             d = math.hypot(cx - x, cy - y)
@@ -238,6 +246,8 @@ def grasp(arm, x, y, top, yaw, prompt, gz, kind, lift_to, opening=None, width_ok
     yaw = near_yaw(yaw, arm)
     r = mv([x, y, gz], arm, pitch=90, yaw=yaw, path='line', tag=kind + '-descend')
     if not r.reached and r.steps_used == 0:
+        r = mv([x, y, gz], arm, pitch=90, yaw=yaw, path='auto', tag=kind + '-approach')
+    if not r.reached and r.steps_used == 0:
         return None
     g = grip(arm, CLOSE)
     w = g.width_m if g.width_m is not None else 0.0
@@ -246,13 +256,14 @@ def grasp(arm, x, y, top, yaw, prompt, gz, kind, lift_to, opening=None, width_ok
         grip(arm, OPEN)
         mv([x, y, top + 0.06], arm, gripper=OPEN, path='line', tag=kind + '-retreat')
         return None
-    lift = min(lift_to, zmax(arm, x, y) - 0.005)
-    mv([x, y, lift], arm, gripper=CLOSE, path='line', tag=kind + '-lift')
+    mv_down([x, y, lift_to], arm, gripper=CLOSE, path='line',
+            floor=top + 0.012, tag=kind + '-lift')
     st = arm_state(arm)
     say(kind, 'grasped', f3((x, y, gz)), 'yaw=%.1f w=%.3f open=%.2f' % (yaw, w, st.gripper))
     return {'x': x, 'y': y, 'yaw': yaw, 'w': w, 'gz': gz}
 
 def place(arm, x, y, gz, yaw, carry, kind, side_wp=None):
+    gz += min(0.009, 0.05 * max(0.0, gz - TZ))
     yaw = near_yaw(yaw, arm)
     if side_wp is not None:
         wx, wy = side_wp
@@ -261,8 +272,8 @@ def place(arm, x, y, gz, yaw, carry, kind, side_wp=None):
     r = mv_exact([x, y, gz], arm, gripper=CLOSE, yaw=yaw, path='line', tag=kind + '-lower')
     fin = r.final_xyz
     grip(arm, OPEN)
-    up = max(gz + 0.012, min(gz + 0.05, zmax(arm, x, y) - 0.003))
-    mv_exact([x, y, up], arm, gripper=OPEN, path='line', tag=kind + '-up')
+    mv_down([x, y, gz + 0.05], arm, gripper=OPEN, yaw=yaw, path='line',
+            floor=gz + 0.012, tag=kind + '-up')
     say(kind, 'placed', f3(fin), 'target', f3((x, y, gz)), 'blocked' if r.blocked else '')
     return fin
 
@@ -270,7 +281,7 @@ def lift_clear(arm, z):
     st = arm_state(arm)
     x, y, zc = st.tcp_pos
     if zc < z:
-        mv([x, y, min(z, zmax(arm, x, y) - 0.005)], arm, gripper=OPEN, path='line', tag='clear')
+        mv_down([x, y, z], arm, gripper=OPEN, path='line', floor=zc, tag='clear')
 
 def step_aside(arm, dx):
     st = arm_state(arm)
@@ -283,18 +294,10 @@ taken = []
 PILLARS = {L: [], R: []}
 
 def verify_blob(b):
-    try:
-        sp = robo.back_project(b['rc'][0], b['rc'][1], 'cam_head')
-    except Exception as e:
-        return None
-    if sp.surface != 'object':
-        return False
-    z = sp.xyz[2]
-    if not (0.770 <= z <= 0.812):
-        return False
-    if math.hypot(sp.xyz[0] - b['x'], sp.xyz[1] - b['y']) > 0.05:
-        return False
-    return True
+    arm = L if b['x'] < 0 else R
+    xy = (b['x'], b['y'])
+    obj = loc('white block', 'cam_%s_wrist' % arm, target=xy)
+    return obj is not None and math.dist(xy, obj.center_xyz[:2]) < 0.045
 
 def survey_pillars():
     blobs = white_blobs()
@@ -327,8 +330,10 @@ def next_pillars(side, target):
 
 def move_pillar(arm, tx, ty, support_top, carry, tag):
     prior = 0.0
+    retry = None
     for attempt in range(3):
-        cands = next_pillars(arm, (tx, ty))
+        cands = [retry] if retry is not None else next_pillars(arm, (tx, ty))
+        retry = None
         if not cands:
             say(tag, 'no pillar seen on the', arm)
             return False
@@ -351,6 +356,14 @@ def move_pillar(arm, tx, ty, support_top, carry, tag):
                   opening=0.8, width_ok=(0.03, 0.072), yaw_prior=None,
                   need_wrist=(c['ok'] is not True), max_shift=shift, accept=acc)
         if g is None:
+            if c['ok'] and attempt < 2:
+                home_arm(arm)
+                nearby = [b for b in white_blobs(exclude=placed + taken)
+                          if acc(b['x'], b['y']) and math.hypot(b['x']-c['x'], b['y']-c['y']) < 0.10
+                          and verify_blob(b)]
+                if nearby:
+                    retry = min(nearby, key=lambda b: math.hypot(b['x']-c['x'], b['y']-c['y']))
+                    retry['ok'] = True
             continue
         taken.append((g['x'], g['y']))
 
@@ -408,14 +421,16 @@ def run():
         return
     TX, TY = B0
     say('boards', f3(B0), f3(B7))
+    long_grip, short_grip = [(0.6 * width, 1.4 * width) for _, _, _, width in BOARDS]
+    PX1, PX2 = [length / 3 for _, _, length, _ in BOARDS]
     survey_pillars()
-    plate = find_side_obj('brown rectangular wooden block', 0.79, 'plate')
-    roof = find_side_obj('green triangular block', 0.80, 'roof')
+    plate = find_side_obj('brown rectangular wooden block', TZ + PT + 0.02, 'plate')
+    roof = find_side_obj('green triangular block', TZ + RH + 0.02, 'roof')
     say('plate', None if plate is None else f3(plate.center_xyz), None if plate is None else plate.grasp_yaw,
         'roof', None if roof is None else f3(roof.center_xyz), None if roof is None else roof.grasp_yaw)
 
     g = grasp(L, B0[0], B0[1], TZ + BT, 90.0, 'long wooden board', TZ + BT - 0.003, 'park', TZ + BT + 0.06,
-              opening=None, width_ok=(0.055, 0.08), yaw_prior=90.0, yaw_tol=10.0, max_shift=0.03)
+              opening=None, width_ok=long_grip, yaw_prior=90.0, yaw_tol=10.0, max_shift=0.03)
     P0 = [B7[0], B7[1]]
     if g is None:
         say('ABORT: long board not grasped')
@@ -431,13 +446,30 @@ def run():
 
     top1 = TZ + HP
     g = grasp(R, P0[0], P0[1], TZ + 2 * BT, 90.0, 'long wooden board', TZ + 2 * BT - 0.003, 'board0',
-              top1 + 0.06, opening=None, refine=False, width_ok=(0.055, 0.08))
+              top1 + 0.06, opening=None, refine=False, width_ok=long_grip)
     if g is None:
         say('ABORT: long board not grasped from the park')
         return
     off = g['gz'] - (TZ + BT)
     place(R, TX, TY, top1 + off + 0.003, 90.0, top1 + off + 0.035, 'board0')
     lift_clear(R, 0.88)
+
+    short = loc('short wooden board', target=B7)
+    if board_ok(short):
+        B7 = list(short.center_xyz[:2])
+    axis = np.asarray(B7) - [TX, TY]
+    distance = np.linalg.norm(axis)
+    if distance > 0:
+        staging = np.asarray(B7) + axis / distance * BOARDS[1][3]
+        if TABLE_X[0] < staging[0] < TABLE_X[1] and TABLE_Y[0] < staging[1] < TABLE_Y[1]:
+            parked = grasp(L, *B7, TZ + BT, 90.0, 'short wooden board',
+                           TZ + BT - 0.003, 'stage-short', TZ + BT + 0.05,
+                           width_ok=short_grip, refine=False)
+            if parked:
+                fin = place(L, *staging, parked['gz'] + 0.004, 90.0,
+                            TZ + BT + 0.05, 'stage-short')
+                B7 = list(fin[:2])
+                home_arm(L)
 
     top2 = top1 + BT
     move_pillar(R, TX + PX2, TY, top2, 0.885, 'mid-R')
@@ -446,7 +478,7 @@ def run():
 
     top3 = top2 + HP
     g = grasp(L, B7[0], B7[1], TZ + BT, 90.0, 'short wooden board', TZ + BT - 0.003, 'board7',
-              top3 + 0.05, opening=None, width_ok=(0.055, 0.08), yaw_prior=90.0, yaw_tol=10.0, max_shift=0.03)
+              top3 + 0.05, opening=None, width_ok=short_grip, yaw_prior=90.0, yaw_tol=10.0, max_shift=0.03)
     if g is None:
         say('ABORT: short board not grasped')
         return
@@ -458,7 +490,7 @@ def run():
     top4 = top3 + BT
     P3 = [B7T[0], B7T[1]]
     if plate is None:
-        plate = find_side_obj('brown rectangular wooden block', 0.79, 'plate')
+        plate = find_side_obj('brown rectangular wooden block', TZ + PT + 0.02, 'plate')
     if plate is None:
         say('ABORT: plate not found')
         return
@@ -474,7 +506,7 @@ def run():
     if g is None:
 
         home_arm(arm)
-        p2 = find_side_obj('brown rectangular wooden block', 0.79, 'plate')
+        p2 = find_side_obj('brown rectangular wooden block', TZ + PT + 0.02, 'plate')
         if p2 is not None:
             px, py = p2.center_xyz[0], p2.center_xyz[1]
             arm = L if px < 0 else R
@@ -494,7 +526,7 @@ def run():
 
     top5 = top4 + PT
     if roof is None:
-        roof = find_side_obj('green triangular block', 0.80, 'roof')
+        roof = find_side_obj('green triangular block', TZ + RH + 0.02, 'roof')
     if roof is None:
         say('ABORT: roof not found')
         return

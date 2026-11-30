@@ -5,7 +5,8 @@ import cv2
 import numpy as np
 
 T0 = time.time()
-TABLE = 0.765
+# Millimetre-rounded median of the three RGB stereo table fits in pan_fit.json.
+TABLE = 0.767
 BUDGET = 1000
 USED = [0]
 
@@ -157,7 +158,7 @@ def split_blob(sel, X, Y):
         out.append(m)
     return out
 
-def detect_objects(img, XY, excl, extra_mask=None, tag='', box=(-0.02, 0.44, -0.22, 0.12)):
+def detect_objects(img, XY, excl, extra_mask=None, tag='', *, box, palette=None):
     X, Y = XY
     roi = (X > box[0]) & (X < box[1]) & (Y > box[2]) & (Y < box[3])
     for (cx, cy, L, W, a_deg, m) in excl:
@@ -174,6 +175,17 @@ def detect_objects(img, XY, excl, extra_mask=None, tag='', box=(-0.02, 0.44, -0.
     da = lab[..., 1] - bg[..., 1]
     db = lab[..., 2] - bg[..., 2]
     diff = np.sqrt(dL * dL + da * da + db * db)
+    if palette is not None:
+        if palette:
+            matches = np.zeros(roi.shape, bool)
+            for colour in palette:
+                error = lab - colour
+                error[..., 0] *= 0.6
+                matches |= np.sum(error * error, axis=2) < 22 ** 2
+            roi &= matches
+        else:
+            hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+            roi &= (hsv[..., 1] > 38) & (hsv[..., 2] > 170)
     mask = (roi & (diff > 20)).astype(np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, 8)
@@ -182,6 +194,10 @@ def detect_objects(img, XY, excl, extra_mask=None, tag='', box=(-0.02, 0.44, -0.
         area = int(stats[i, cv2.CC_STAT_AREA])
         if area < 25:
             continue
+        if palette is not None:
+            w, h = stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]
+            if max(w, h) > min(w, h) * 2 or area < 0.48 * w * h:
+                continue
         sel = labels == i
         xs, ys = X[sel], Y[sel]
         ext = max(float(np.percentile(xs, 95) - np.percentile(xs, 5)), float(np.percentile(ys, 95) - np.percentile(ys, 5)))
@@ -200,7 +216,7 @@ def detect_objects(img, XY, excl, extra_mask=None, tag='', box=(-0.02, 0.44, -0.
             r, c = float(rr_.mean()), float(cc_.mean())
             p = pix2plane(KH, EH, r, c, TABLE + 0.012)
             objs.append({'xy': np.array([p[0], p[1]]), 'area': pa, 'ext': ext2, 'px': (int(r), int(c)),
-                         'diff': float(np.median(diff[sp]))})
+                         'diff': float(np.median(diff[sp])), 'colour': np.median(lab[sp], axis=0)})
 
     merged = []
     for o in sorted(objs, key=lambda o: -o['area']):
@@ -233,12 +249,34 @@ def top_grasp(arm, xy, zg, gline, tag=''):
         return g, pitch
     return None, None
 
-PAN_HALF = [(0.083453, -0.134298, 0.005487), (0.090325, -0.095927, 0.022864), (0.090325, -0.047964, 0.033839), (0.086398, -0.028778, 0.037497),
-            (0.073635, -0.009593, 0.040241), (0.060871, 0.004796, 0.041155), (0.049090, 0.019185, 0.042984), (0.029454, 0.028778, 0.043899)]
-PAN_TOP = PAN_HALF + [(-x, y, z) for (x, y, z) in reversed(PAN_HALF)]
-PAN_PTS = np.array(PAN_TOP + [(x, y, 0.0) for (x, y, z) in PAN_TOP], float)
-HANDLE_TOP = [(0.019636, 0.028778, 0.043899), (0.019636, 0.134298, 0.043899), (-0.019636, 0.134298, 0.043899), (-0.019636, 0.028778, 0.043899)]
-HANDLE_PTS = np.array(HANDLE_TOP + [(x, y, 0.032924) for (x, y, z) in HANDLE_TOP], float)
+# Wrist RGB stereo sections: axial distance, half width and rim height (mm).
+PROFILE = np.array([
+    [-134, 87, 2], [-125, 87, 5], [-115, 88, 8], [-106, 88, 8], [-96, 89, 8],
+    [-86, 89, 9], [-77, 90, 9], [-67, 92, 7], [-58, 92, 5], [-48, 90, 8],
+    [-38, 89, 16], [-29, 86, 21], [-19, 82, 13], [-10, 77, 12], [0, 70, 33],
+    [10, 63, 41], [19, 54, 41], [29, 41, 11], [38, 23, 46], [48, 19, 47],
+    [58, 19, 92], [67, 19, 87], [77, 20, 80], [86, 19, 46], [96, 19, 43],
+    [106, 19, 43], [115, 14, 43], [125, 8, 44], [134, 8, 44],
+], float) / 1000
+AXIAL, WIDTH, HEIGHT = PROFILE.T
+LIP = -AXIAL[0]
+PAN_HW = WIDTH[0]
+neck = np.flatnonzero(WIDTH <= 1.25 * np.median(WIDTH[AXIAL > LIP / 2]))[0]
+HANDLE_G = (AXIAL[neck] + AXIAL[-1]) / 2
+HANDLE_HEIGHT = float(np.median(HEIGHT[neck:]))
+
+def surface_points(start, stop, handle):
+    y, w, z = PROFILE[start:stop].T
+    z = np.full_like(y, HANDLE_HEIGHT) if handle else np.minimum(z, HANDLE_HEIGHT)
+    edge = np.column_stack([w, y, z])
+    top = np.concatenate([edge, edge * [-1, 1, 1]])
+    if handle:
+        return top
+    return np.concatenate([top, top * [1, 1, 0]])
+
+PAN_PTS = surface_points(0, neck + 1, False)
+HANDLE_PTS = surface_points(neck, None, True)
+
 def pan_axes(alpha):
     a = math.radians(alpha)
     m = np.array([math.cos(a), math.sin(a)])
@@ -281,6 +319,24 @@ def yellow_mask(img):
     hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
     return (hsv[..., 0] >= 18) & (hsv[..., 0] <= 40) & (hsv[..., 1] >= 35) & (hsv[..., 2] >= 120)
 
+def landmark_pose(landmarks, center_guess, observed):
+    mouth, handle = [pix2plane(KH, EH, v, u, z)[:2]
+                     for (u, v), z in zip(landmarks, (TABLE, TABLE + HANDLE_HEIGHT))]
+    mid = (mouth + handle) / 2
+    span = np.linalg.norm(mouth - handle)
+    if not (LIP < span < 3 * LIP and np.linalg.norm(mid - center_guess) < LIP):
+        return None
+    angle = ang(mouth - handle)
+    def support(heading, opposite):
+        region = heading & ~opposite
+        return np.count_nonzero(region & observed) / max(1, np.count_nonzero(region))
+
+    forward = silhouette(mid, angle, 0, 0, *observed.shape)
+    reverse = silhouette(mid, angle + 180, 0, 0, *observed.shape)
+    if support(forward, reverse) <= support(reverse, forward):
+        return None
+    return mid, angle
+
 def ref_colour(img, ref_px):
     lab = cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_RGB2LAB).astype(np.float32)
     r, c = int(ref_px[0]), int(ref_px[1])
@@ -313,7 +369,7 @@ def fit_dustpan(img, c_guess, a_guess, ignore=None, a_span=55.0, p_span=0.04, ta
         return inter / max(1.0, float((S | M).sum()))
 
     best = (-1.0, None, None)
-    a_lo, a_hi = max(-60.0, a_guess - a_span), min(60.0, a_guess + a_span)
+    a_lo, a_hi = a_guess - a_span, a_guess + a_span
     for a in np.arange(a_lo, a_hi + 0.1, 5.0):
         for dx in np.arange(-p_span, p_span + 1e-6, p_step):
             for dy in np.arange(-p_span, p_span + 1e-6, p_step):
@@ -333,7 +389,7 @@ def fit_dustpan(img, c_guess, a_guess, ignore=None, a_span=55.0, p_span=0.04, ta
                     s0, c, a = s, c2, a + da
                     improved = True
     P('  fit %s: centre %s mouth %.1f deg IoU %.3f (yellow px %d)' % (tag, fmt(c), a, s0, int(M.sum())))
-    return np.array(c), float(a), s0
+    return np.array(c), wrap(float(a)), s0
 
 def mvq(arm, xyz, g=0, pitch=None, yaw=None, roll=None, path='auto'):
     m = robo.move_to([float(v) for v in xyz], arm=arm, gripper=g, pitch=pitch, yaw=yaw, roll=roll, path=path)
@@ -350,19 +406,10 @@ def rect_mask(XY, cx, cy, L, W, a_deg, m):
     la = -dx * u[1] + dy * u[0]
     return (np.abs(al) < L / 2 + m) & (np.abs(la) < W / 2 + m)
 
-XMIN_Y = [-0.15, -0.10, -0.05, 0.0, 0.05, 0.10]
-XMIN_X = [-0.10, -0.05, 0.0, 0.10, 0.20, 0.40]
-
-def xmin(y):
-    return float(np.interp(y, XMIN_Y, XMIN_X)) + 0.008
-
 def compact(objs, maxext):
     return [o for o in objs if o['ext'] <= maxext]
 
-LIP = 0.134298
-HANDLE_G = 0.075
-PAN_HW = 0.08
-RBASE = np.array([0.30, -0.45])
+
 
 def mat2pyr(R):
     px = R[:, 0]
@@ -444,21 +491,31 @@ def main():
     pan = loc(['yellow dustpan', 'dustpan'])
     brush = loc(BRUSH_P)
     LRAISED = False
-    sl0 = robo.state().left
+    home = robo.state()
+    sl0 = home.left
+    left_home = np.asarray(home.left.tcp_pos[:2])
+    right_home = np.asarray(home.right.tcp_pos[:2])
+    mid_home = (left_home + right_home) / 2
+    across = right_home - left_home
+    span = max(np.linalg.norm(across), 1e-6)
+    across = across / span
+    forward = np.array([-across[1], across[0]])
     if brush is not None and brush.center_xyz is not None and (
-            brush.center_xyz[2] > 0.80 or math.hypot(brush.center_xyz[0] - sl0.tcp_pos[0], brush.center_xyz[1] - sl0.tcp_pos[1]) < 0.10):
+            brush.center_xyz[2] > TABLE + HANDLE_HEIGHT or math.hypot(brush.center_xyz[0] - sl0.tcp_pos[0], brush.center_xyz[1] - sl0.tcp_pos[1]) < 0.10):
 
         P('  brush measured under the parked left gripper %s: left arm raised, measured again' % fmt(brush.center_xyz))
-        for xyz, pt in (((-0.30, -0.40, 1.10), 0.0), ((-0.30, -0.36, 1.05), 30.0), ((-0.36, -0.30, 1.02), 60.0)):
+        for dz, pt in ((0.12, 0.0), (0.08, 30.0), (0.05, 60.0)):
+            xyz = (*left_home, sl0.tcp_pos[2] + dz)
             m = mvq('left', xyz, pitch=pt, yaw=0.0, roll=0.0)
             if m.path is not None and m.dist_to_target_m < 0.03:
                 LRAISED = True
                 break
         if LRAISED:
             b2 = loc(BRUSH_P)
-            if b2 is not None and b2.center_xyz is not None and b2.center_xyz[2] < 0.80:
+            if b2 is not None and b2.center_xyz is not None and b2.center_xyz[2] < TABLE + HANDLE_HEIGHT:
                 brush = b2
-    if pan is None or brush is None:
+    if (pan is None or brush is None or pan.long_axis_deg is None or brush.long_axis_deg is None
+            or brush.centroid is None or not brush.length_m or not brush.width_m):
         P('FAIL: dustpan or brush not found')
         return
     bc = np.array(brush.center_xyz[:2])
@@ -480,25 +537,35 @@ def main():
         votes += math.copysign(1.0, along)
     if votes < 0:
         ub = -ub
-    BL = float(np.clip(brush.length_m or 0.26, 0.18, 0.32))
-    BW = float(np.clip(brush.width_m or 0.06, 0.03, 0.08))
-    bh = 0.036
-    if brush.views >= 2 and brush.height_m is not None and not brush.note:
-        bh = float(np.clip(brush.height_m, 0.02, 0.06))
-    ZGB = TABLE + float(np.clip(bh / 2.0, 0.016, 0.024))
+    BL, BW = float(brush.length_m), float(brush.width_m)
+    bh = brush.height_m if brush.views >= 2 and brush.height_m else 2 * (brush.center_xyz[2] - TABLE)
+    ZGB = TABLE + float(np.clip(bh / 2, 0.012, BW / 2))
     P('brush: centre %s head %.0f L %.3f W %.3f h %.3f votes %.0f' % (fmt(bc), ang(ub), BL, BW, bh, votes))
 
     a_guess = float(pan.long_axis_deg)
-    if math.cos(math.radians(a_guess)) < 0:
-        a_guess = wrap(a_guess + 180.0)
-    a_guess = float(np.clip(a_guess, -60.0, 60.0))
+    center_guess = np.asarray(pan.center_xyz[:2])
+    if pan.centroid is not None:
+        body = pix2plane(KH, EH, *pan.centroid, TABLE + HANDLE_HEIGHT / 2)[:2]
+        if np.dot(body - center_guess, unit(a_guess)) < 0:
+            a_guess = wrap(a_guess + 180)
+    try:
+        landmarks = ASTRA_PAN_PIXELS
+    except NameError:
+        landmarks = None
     brush_px = rect_mask(XY, bc[0], bc[1], BL + 0.01, BW + 0.015, ang(ub), 0.015)
-    fitY = fit_dustpan(img0, pan.center_xyz[:2], a_guess, ignore=brush_px, tag='yellow')
+    if landmarks is not None:
+        pose = landmark_pose(landmarks, center_guess, yellow_mask(img0) & ~brush_px)
+        if pose is not None:
+            center_guess, a_guess = pose
+            P('Astra mouth/handle accepted', landmarks)
+        else:
+            P('Astra landmarks rejected by RGB localization')
+    fitY = fit_dustpan(img0, center_guess, a_guess, ignore=brush_px, tag='yellow')
     fitC = None
     REF = None
     if pan.centroid is not None:
         REF = ref_colour(img0, pan.centroid)
-        fitC = fit_dustpan(img0, pan.center_xyz[:2], a_guess, ignore=brush_px, tag='colour', ref=REF, thr=20.0)
+        fitC = fit_dustpan(img0, center_guess, a_guess, ignore=brush_px, tag='colour', ref=REF, thr=20.0)
     if fitY is not None and fitY[2] >= 0.75:
         pc, alpha = fitY[0], fitY[1]
         REF = None
@@ -508,10 +575,10 @@ def main():
         pc, alpha = fitY[0], fitY[1]
         REF = None
     else:
-        pc, alpha = np.array(pan.center_xyz[:2]), a_guess
+        pc, alpha = center_guess, a_guess
         REF = None
         P('  fits rejected; using locate')
-    pan_h = 0.046
+    pan_h = HANDLE_HEIGHT
     if pan.views >= 2 and pan.height_m is not None and 0.03 < pan.height_m < 0.07:
         pan_h = float(pan.height_m)
     P('dustpan %s mouth %.1f height %.3f' % (fmt(pc), alpha, pan_h))
@@ -526,9 +593,11 @@ def main():
 
     def in_pan_fp(q, m, c=None, a=None):
         lx, ly = pan_local(pc if c is None else c, alpha if a is None else a, q)
-        return (abs(lx) < 0.090325 + m and -LIP - m < ly < 0.028778 + m) or (abs(lx) < 0.019636 + m and 0.0 < ly < LIP + m)
+        return AXIAL[0] - m <= ly <= AXIAL[-1] + m and abs(lx) <= np.interp(ly, AXIAL, WIDTH) + m
 
-    ROI = (-0.12, 0.46, -0.27, 0.16)
+    anchors = np.array([left_home, right_home, bc, pc])
+    lo, hi = anchors.min(axis=0) - BL / 2, anchors.max(axis=0) + BL
+    ROI = (lo[0], hi[0], lo[1], hi[1])
 
     def sam_objects(msk, brush_rect, have):
         added = []
@@ -558,10 +627,18 @@ def main():
             P('  sam: + %s' % ' '.join('%s/%s' % (fmt(o['xy']), o['sam'][:8]) for o in added))
         return added
 
+    palette = []
+
     def perceive(tag, brush_rect=None, tool=None):
         img = robo.image('cam_head')
         msk = arm_mask(['left', 'right'], tool) | pan_px()
         ex = [brush_rect] if brush_rect is not None else []
+        visible = compact(detect_objects(img, XY, ex, pan_px(), tag + ' colours', box=ROI, palette=palette), 0.042)
+        if tag == 'start':
+            palette.extend(o['colour'] for o in visible)
+        if palette and visible:
+            visible.extend(sam_objects(msk, brush_rect, visible))
+            return [o for o in visible if not in_pan_fp(o['xy'], 0.0)]
         objs = compact(detect_objects(img, XY, ex, msk, tag, box=ROI), 0.08)
         sam = sam_objects(msk, brush_rect, [])
         if len(objs) > 8:
@@ -636,28 +713,47 @@ def main():
         go_home('left')
         return
     heldL = Held('left', tool_frame(ub))
-    lift('left', 0.06, g=robo.CLOSE)
+    sl = robo.state().left
+    for height in (TABLE + LIP + pan_h, TABLE + LIP, TABLE + pan_h + BW):
+        move = mvq('left', (*sl.tcp_pos[:2], height), g=robo.CLOSE, path='line')
+        if ok(move):
+            break
+    carry_z = robo.state().left.tcp_pos[2]
     g2 = grip('left', robo.CLOSE, tag='l check')
     P('broom picked up by the left arm %.3f behind its centre, holding %s; used %d' % (offL, g2.holding, USED[0]))
 
-    offR = 0.115 - offL
+    offR = BL * 0.46 - offL
     ZH = ZGB + 0.003
     cands = []
-    for hd, Cs in ((0.0, ((0.0, -0.25), (0.02, -0.21), (0.0, -0.29), (0.04, -0.17), (0.08, -0.25))),
-                   (90.0, ((0.0, -0.22), (0.05, -0.22), (-0.05, -0.22)))):
+    start = np.asarray(robo.state().left.tcp_pos[:2])
+    for hd in (ang(across), ang(forward)):
         h = unit(hd)
-        for k, C in enumerate(Cs):
-            C = np.array(C)
-            cands.append((lay_cost(C, h, objs0) + 0.5 * k + (0.0 if hd == 0.0 else 1.0), hd, C))
+        for k, offset in enumerate((0, -0.2, 0.2, -0.4, 0.4, 0.65)):
+            C = mid_home + offset * BL * forward
+            pL = C - offL * h
+            for via in (np.array([start[0], pL[1]]), np.array([pL[0], start[1]])):
+                cost = lay_cost(C, h, objs0) + 0.5 * k
+                for frac in np.linspace(0, 1, 7):
+                    before = start + frac * (via - start)
+                    after = via + frac * (pL - via)
+                    for tcp, direction in ((before, ub), (after, h)):
+                        for pos in (-BL / 2, 0.0, BL / 2):
+                            if in_pan_fp(tcp + (offL + pos) * direction, BW / 2 + 0.045):
+                                cost += 6
+                cands.append((cost, hd, C, via))
     cands.sort(key=lambda c: c[0])
     heldR = None
-    Cho = None
-    hho = None
-    for cost, hd, C in cands[:3]:
+    slipped = False
+    for cost, hd, C, waypoint in cands[:6]:
         h = unit(hd)
         pL = C - offL * h
         p_, y_, r_ = heldL.pyr(tool_frame(h))
-        m = mvq('left', (pL[0], pL[1], ZGB + 0.07), g=robo.CLOSE, pitch=p_, yaw=y_, roll=r_)
+        via = (*waypoint, carry_z)
+        if not ok(mvq('left', via, g=robo.CLOSE, path='line')):
+            continue
+        m = mvq('left', (*pL, carry_z), g=robo.CLOSE, pitch=p_, yaw=y_, roll=r_, path='line')
+        if not ok(m):
+            m = mvq('left', (*pL, ZH + 0.08), g=robo.CLOSE, pitch=p_, yaw=y_, roll=r_)
         if ok(m):
             m = mvq('left', (pL[0], pL[1], ZH), g=robo.CLOSE, path='line')
         if not ok(m):
@@ -692,7 +788,7 @@ def main():
                         nn = np.array([-hn[1], hn[0]])
                         al = (pts - pR[None]) @ hn
                         la = (pts - pR[None]) @ nn
-                        sel = (al > -0.02) & (al < 0.02) & (np.abs(la) < 0.10)
+                        sel = (al > -0.02) & (al < 0.02) & (np.abs(la) < BW / 2)
                         P('  wrist view: %d broom pixels, %d beside the grasp point' % (len(rr), int(sel.sum())))
                         if sel.sum() > 30:
                             off = float(np.median(la[sel]))
@@ -715,15 +811,16 @@ def main():
             grip('left', robo.OPEN, tag='l let go')
             lift('left', 0.07)
             g = grip('right', robo.CLOSE, tag='r check')
-            if g.holding:
-                heldR = Held('right', tool_frame(hl[:2]))
-                Cho, hho = np.array(robo.state().right.tcp_pos[:2]) - offR * hl[:2], hl[:2] / np.linalg.norm(hl[:2])
-                break
-            P('  the broom did not stay in the right gripper')
+            heldR = Held('right', tool_frame(hl[:2]))
+            slipped = not g.holding or (g.width_m or 0) <= 0.006
+            if slipped:
+                P('  broom slipped after the left gripper opened')
+                lift('right', 0.06)
+                go_home('right')
             break
         else:
             sr = robo.state().right
-            if sr.tcp_pos[2] < 0.86:
+            if sr.tcp_pos[2] < TABLE + 0.095:
                 lift('right', 0.05)
             go_home('right')
     if heldR is None:
@@ -736,50 +833,16 @@ def main():
         go_home('both')
         return
     go_home('left')
-    P('hand-over done: the right gripper holds the broom; used %d' % USED[0])
+    P('left gripper released the broom; used %d' % USED[0])
 
-    sr = robo.state().right
-    mv('right', (sr.tcp_pos[0], sr.tcp_pos[1], ZGB + 0.008), g=robo.CLOSE, path='line', tag='r seat')
-    grip('right', robo.OPEN, tag='r seat open')
-    lift('right', 0.08)
-    go_home('right')
-    nb = loc(BRUSH_P)
-    bc2, ub2 = Cho, hho
-    if nb is not None and nb.center_xyz is not None and nb.long_axis_deg is not None and \
-            np.linalg.norm(np.array(nb.center_xyz[:2]) - Cho) < 0.08 and 0.7 * BL < (nb.length_m or 0) < 1.3 * BL:
-        bc2 = np.array(nb.center_xyz[:2])
-        ub2 = unit(nb.long_axis_deg)
-        if np.dot(ub2, hho) < 0:
-            ub2 = -ub2
-        if abs(cross2(ub2, hho)) > 0.5:
-            ub2 = hho
-        BL = float(np.clip(nb.length_m, 0.18, 0.32))
-        BW = float(np.clip(nb.width_m or BW, 0.03, 0.08))
-        P('broom seated: centre %s head %.0f L %.3f W %.3f (expected %s %.0f)' % (fmt(bc2), ang(ub2), BL, BW, fmt(Cho), ang(hho)))
-    else:
-        P('broom seated: not measured again; expected %s %.0f used' % (fmt(Cho), ang(hho)))
-    GOFF = 0.20 * BL
-    heldR = None
-    for off in (GOFF, GOFF - 0.02, GOFF + 0.02):
-        g, gp = top_grasp('right', bc2 + off * ub2, ZGB, wrap(ang(ub2) + 90.0), 'r broom')
-        if g is not None and g.holding and g.width_m is not None and 0.006 < g.width_m < 0.09:
-            GOFF = off
-            heldR = Held('right', tool_frame(ub2))
-            P('broom gripped at the head: width %.3f pitch %.0f' % (g.width_m, gp))
-            break
-        grip('right', robo.OPEN, tag='r reopen')
-        lift('right', 0.07)
-    if heldR is None:
-        P('FAIL: the right arm could not grip the seated broom')
-        go_home('right')
-        return
-    AF = BL / 2 - GOFF
-    AH = BL / 2 + GOFF
+    AF = BL / 2 - offR
+    AH = BL / 2 + offR
     WB = BW / 2
     ZB = ZGB - TABLE
     CB = AF - 0.2 * BL
     TOOL = (heldR, AF + 0.01, AH + 0.01)
-    lift('right', 0.09, g=robo.CLOSE)
+    if not slipped:
+        lift('right', 0.09, g=robo.CLOSE)
 
     def bmove(xy, z, h, lean=0.0, path='auto'):
         p_, y_, r_ = heldR.pyr(tool_frame(h, lean))
@@ -790,19 +853,61 @@ def main():
         z = TABLE + clear + ZB * math.cos(t) + WB * math.sin(t)
         return max(z, TABLE + 0.004 + 0.013 * math.cos(t))
 
-    PARKS = ((0.42, -0.30, 0.92), (0.40, -0.27, 0.90), (0.36, -0.30, 0.90), (0.44, -0.24, 0.88))
+    park_z = TABLE + pan_h + BW + 0.035
+    park_xy = [right_home + BL * (dx * across + dy * forward)
+               for dx, dy in ((-0.15, 0.15), (0, 0.08), (0.18, 0))]
+    PARKS = [(*point, park_z) for point in park_xy]
 
     def park():
         sr = robo.state().right
-        if sr.tcp_pos[2] < 0.85:
-            lift('right', 0.87 - sr.tcp_pos[2], g=robo.CLOSE)
+        if sr.tcp_pos[2] < park_z:
+            lift('right', park_z - sr.tcp_pos[2], g=robo.CLOSE)
         for xyz in PARKS:
-            m = bmove(xyz[:2], xyz[2], np.array([-1.0, 0.0]))
+            m = mvq('right', xyz, g=robo.CLOSE, pitch=sr.pitch, yaw=sr.yaw, roll=sr.roll)
             if ok(m, 0.03):
                 return True
         P('  park pose not reached')
         return False
 
+    def check_broom():
+        nonlocal heldR, AF, AH, WB, CB, TOOL
+        check = grip('right', robo.CLOSE, tag='verify broom')
+        if check.holding and (check.width_m or 0) > 0.006:
+            return True
+        brush_now = loc(['scrub brush', 'brush', 'yellow broom'])
+        if brush_now is None or brush_now.long_axis_deg is None:
+            return False
+        center = np.asarray(brush_now.center_xyz[:2])
+        axis = unit(brush_now.long_axis_deg)
+        bristles = robo.segment('brush bristles', 'cam_head')
+        if bristles.found and bristles.centroid is not None:
+            end = pix2plane(KH, EH, *bristles.centroid, ZGB)[:2]
+        elif brush_now.centroid is not None:
+            end = pix2plane(KH, EH, *brush_now.centroid, ZGB)[:2]
+        else:
+            return False
+        if np.dot(end - center, axis) < 0:
+            axis = -axis
+        ends = sorted((-0.18 * BL, 0.18 * BL),
+                      key=lambda offset: -np.linalg.norm(center + offset * axis - right_home))
+        for offset in (ends[0], 0.0, ends[1]):
+            grasp, _ = top_grasp('right', center + offset * axis, ZGB, ang(axis) + 90, 'recover broom')
+            if grasp is not None and grasp.holding and 0.006 < (grasp.width_m or 0) < BW:
+                heldR = Held('right', tool_frame(axis))
+                AF, AH = BL / 2 - offset, BL / 2 + offset
+                WB = float(np.clip(brush_now.width_m or BW, 0.03, 0.08)) / 2
+                CB = AF - 0.2 * BL
+                TOOL = (heldR, AF + 0.01, AH + 0.01)
+                lift('right', 0.07, g=robo.CLOSE)
+                return True
+            grip('right', robo.OPEN, tag='recover open')
+            lift('right', 0.06)
+        return False
+
+    if slipped and not check_broom():
+        P('FAIL: visible broom could not be picked back up after hand-over')
+        go_home('right')
+        return
     park()
     P('broom in the right hand: AF %.3f AH %.3f WB %.3f ZB %.3f; used %d' % (AF, AH, WB, ZB, USED[0]))
 
@@ -814,15 +919,35 @@ def main():
             return np.array(f[0]), float(f[1])
         return np.array(c_pred), float(a_pred)
 
+    obs_pan = loc(['yellow dustpan', 'dustpan'])
+    if obs_pan is not None and obs_pan.centroid is not None and obs_pan.long_axis_deg is not None:
+        mid = np.asarray(obs_pan.center_xyz[:2])
+        heading = float(obs_pan.long_axis_deg)
+        body = pix2plane(KH, EH, *obs_pan.centroid, TABLE + HANDLE_HEIGHT / 2)[:2]
+        if np.dot(body - mid, unit(heading)) < 0:
+            heading = wrap(heading + 180)
+        img = robo.image('cam_head')
+        fit = fit_dustpan(img, mid, heading, ignore=arm_mask(['left', 'right'], TOOL),
+                          ref=REF, tag='before pan grasp')
+        if fit is not None and fit[2] >= (0.55 if REF is None else 0.45):
+            pc, alpha = fit[:2]
     objs = perceive('before the dustpan', None, TOOL)
     if not objs:
         objs = objs0
+    observed_lip = pc + LIP * unit(alpha)
+    goal = observed_lip
     if objs:
-        minx = min(o['xy'][0] for o in objs)
-        medy = float(np.median([o['xy'][1] for o in objs]))
-    else:
-        minx, medy = 0.08, -0.10
-    Lp_t = np.array([float(np.clip(minx - 0.07, -0.04, 0.10)), float(np.clip(medy, -0.16, -0.07))])
+        cluster = np.median([o['xy'] for o in objs], axis=0)
+        goal = cluster - LIP * across
+        reach = goal - mid_home
+        goal = mid_home + across * np.clip(reach @ across, 0, span / 4) + forward * np.clip(reach @ forward, 0, BL)
+    candidates = [goal + dx * across + dy * forward
+                  for dx in (0, -BW / 2, -BW) for dy in (0, -BW / 2)]
+    def placement_cost(lip):
+        center = lip - LIP * unit(0)
+        overlaps = sum(in_pan_fp(o['xy'], 0.025, center, 0.0) for o in objs)
+        return overlaps + np.linalg.norm(lip - goal)
+    Lp_t = min(candidates, key=placement_cost)
     lip_now = pan_pt(pc, alpha, 0.0, -LIP)[:2]
     P('dustpan lip now %s mouth %.0f; wanted lip %s mouth 0' % (fmt(lip_now), alpha, fmt(Lp_t)))
     HOLD = False
@@ -830,6 +955,14 @@ def main():
     hp = pan_pt(pc, alpha, 0.0, HANDLE_G)[:2]
     zgp = TABLE + pan_h - 0.008
     g, gp = top_grasp('left', hp, zgp, ang(ex), 'pan handle')
+    if g is None or not g.holding or g.width_m is None or g.width_m <= 0.008:
+        grip('left', robo.OPEN, tag='pan retry open')
+        lift('left', 0.055)
+        pc, alpha = refit('after missed grasp', pc, alpha)
+        ex, ey = pan_axes(alpha)
+        hp = pan_pt(pc, alpha, 0.0, (AXIAL[neck] + HANDLE_G) / 2)[:2]
+        g, gp = top_grasp('left', hp, zgp, ang(ex), 'pan retry')
+        lip_now = pan_pt(pc, alpha, 0.0, -LIP)[:2]
     if g is not None and g.holding and g.width_m is not None and g.width_m > 0.008:
         HOLD = True
         sl = robo.state().left
@@ -860,13 +993,41 @@ def main():
                 s2 = robo.state().left
                 mvq('left', (s2.tcp_pos[0], s2.tcp_pos[1], zgp + 0.001), g=robo.CLOSE, path='line')
             pc, alpha = refit('placed', pc, alpha)
+            for attempt in range(2):
+                lip = pc + LIP * unit(alpha)
+                if abs(alpha) < 18 and np.linalg.norm(lip - Lp_t) < 0.045:
+                    break
+                sl = robo.state().left
+                delta = float(np.clip(-alpha, -45.0, 45.0))
+                delta_xy = Lp_t - lip
+                shift = delta_xy * min(1.0, LIP / max(np.linalg.norm(delta_xy), 1e-6))
+                target = lip + shift + rot2(np.array(sl.tcp_pos[:2]) - lip, delta)
+                raised = lift('left', 0.035, g=robo.CLOSE)
+                if not ok(raised):
+                    break
+                z = robo.state().left.tcp_pos[2]
+                m = mvq('left', (*target, z), g=robo.CLOSE, pitch=sl.pitch,
+                        yaw=wrap(sl.yaw + delta), roll=sl.roll)
+                hand = robo.state().left
+                mvq('left', (*hand.tcp_pos[:2], zgp + 0.001), g=robo.CLOSE, path='line')
+                predicted = lip + shift - LIP * unit(alpha + delta)
+                if not ok(m):
+                    pc, alpha = refit('missed correction', pc, alpha)
+                    break
+                fit = fit_dustpan(robo.image('cam_head'), predicted, wrap(alpha + delta),
+                                  ignore=arm_mask(['left', 'right'], TOOL), a_span=65,
+                                  p_span=0.07, p_step=0.015, ref=REF, tag='corrected pan')
+                if fit is None or fit[2] < (0.55 if REF is None else 0.45):
+                    pc, alpha = refit('reacquire pan', pc, alpha)
+                    break
+                pc, alpha = fit[:2]
         g3 = grip('left', robo.CLOSE, tag='l hold pan')
         HOLD = bool(g3.holding)
     else:
         P('dustpan handle not grasped: it stays where it lies, not held')
         grip('left', robo.OPEN, tag='l open')
         sl = robo.state().left
-        if sl.tcp_pos[2] < 0.86:
+        if sl.tcp_pos[2] < TABLE + 0.095:
             lift('left', 0.06)
         go_home('left')
     ex, ey = pan_axes(alpha)
@@ -908,11 +1069,11 @@ def main():
                 done = k
             lift('right', 0.07, g=robo.CLOSE)
             P('  %s: lean %.0f legs %d/%d used %d' % (tag, lean, done, len(pts) - 1, USED[0]))
-            return True
+            return done == len(pts) - 1
         P('  %s: not reachable' % tag)
         return False
 
-    def gather(o, tag):
+    def gather(o, tag, reverse):
         F = Lp + 0.075 * mdir
         v = F - o
         dist = float(np.linalg.norm(v))
@@ -921,89 +1082,65 @@ def main():
         if abs(np.dot(h, mdir)) > 0.35:
             if np.dot(h, mdir) > 0:
                 h = -h
-        elif np.dot(h, o - RBASE) < 0:
+        elif np.dot(h, o - right_home) < 0:
+            h = -h
+        if reverse:
             h = -h
         back = WB + RO
         p0 = o - (back + 0.035) * d - CB * h
         p1 = F - back * d - CB * h
-        return stroke(tag, [p0, p1], h, [0.004, 0.004]), (o, d, dist, h)
+        return stroke(tag, [p0, p1], h, [0.004, 0.004])
 
-    def insert(lat, ahead, tag):
-        lat = float(np.clip(lat, -(PAN_HW - WB - 0.012), PAN_HW - WB - 0.012))
-        h = -mdir
-        base = Lp + lat * ex
-        p0 = base + (ahead + RO + 0.03 + AF) * mdir
-        p1 = base + (0.012 + AF) * mdir
-        p2 = base + (AF - 0.075) * mdir
-        return stroke(tag, [p0, p1, p2], h, [0.004, 0.004, 0.016])
+    def insert(o, tag):
+        ahead, lat = rel(o)
+        lane = PAN_HW - WB - RO
+        entry = Lp + np.clip(lat, -lane, lane) * ex
+        outward = o - entry
+        outward /= max(float(np.linalg.norm(outward)), 1e-6)
+        if ahead < RO:
+            outward = mdir
+        p0 = o + (RO + 0.02 + AF) * outward
+        p1 = entry + (RO + AF) * outward
+        p2 = entry + AF * outward - 0.075 * mdir
+        return stroke(tag, [p0, p1, p2], -outward, [0.004, 0.004, 0.010])
 
-    tried = []
-    last_n = None
-    stall = 0
-    for it in range(10):
+    attempts = []
+    for it in range(16):
         if left_budget() < END_RES + 60:
             P('budget: sweeping stops (%d left)' % left_budget())
             break
         park()
+        if not check_broom():
+            P('sweeping stopped: visible broom could not be recovered')
+            break
+        pc, alpha = refit('sweep lip %d' % it, pc, alpha)
+        ex, ey = pan_axes(alpha)
+        mdir = -ey
+        Lp = pc + LIP * mdir
         objs = perceive('round %d' % it, None, TOOL)
-        if not objs:
-            P('round %d: nothing left outside the dustpan' % it)
-            break
-        front, far = [], []
+        choices = []
         for o in objs:
-            a, l = rel(o['xy'])
-            o['a'], o['l'] = a, l
-            if -0.005 <= a <= 0.15 and abs(l) <= PAN_HW - 0.02:
-                front.append(o)
-            elif a < 0.03 and abs(l) < 0.16:
-                P('  %s lies beside / behind the mouth: left' % fmt(o['xy']))
-            elif any(np.linalg.norm(o['xy'] - t) < 0.03 for t in tried):
-                P('  %s did not move in a gather stroke: left' % fmt(o['xy']))
+            q = o['xy']
+            ahead, lat = rel(q)
+            previous = [mode for xy, mode in attempts if np.linalg.norm(q - xy) < 0.025]
+            direct = ahead >= -0.005 and abs(lat) < PAN_HW - WB + max(0, ahead) * 0.8
+            if direct and 'insert' not in previous:
+                mode = 'insert'
+            elif previous.count('gather') < 2:
+                mode = 'gather'
+            elif direct and previous.count('insert') < 2:
+                mode = 'insert'
             else:
-                far.append(o)
-        P('round %d: %d in front of the mouth, %d further away; %d actions left' % (it, len(front), len(far), left_budget()))
-        if far:
-            swept = []
-            far.sort(key=lambda o: -np.linalg.norm(o['xy'] - Lp))
-            for k, o in enumerate(far):
-                if left_budget() < END_RES + 50:
-                    break
-                q = o['xy']
-                skip = False
-                for (o2, d2, dist2, h2) in swept:
-                    w = q - o2
-                    al = float(np.dot(w, d2))
-                    la = abs(cross2(d2, w))
-                    if -0.05 < al < dist2 + 0.05 and la < 0.5 * BL:
-                        skip = True
-                if skip:
-                    continue
-                tried.append(np.array(q))
-                res, info = gather(q, 'gather%d.%d' % (it, k))
-                if res:
-                    swept.append(info)
-            if swept:
                 continue
-        if not front:
+            choices.append(((len(previous), mode != 'insert', np.linalg.norm(q - Lp)), q, mode, previous))
+        if not choices:
+            P('round %d: no remaining sweep target' % it)
             break
-        n = len(front)
-        stall = stall + 1 if (last_n is not None and n >= last_n) else 0
-        last_n = n
-        if stall >= 2:
-            P('round %d: the end-on strokes bring nothing more in: stop' % it)
-            break
-        groups = []
-        for o in sorted(front, key=lambda o: o['l']):
-            if groups and o['l'] - groups[-1][-1]['l'] < 0.03:
-                groups[-1].append(o)
-            else:
-                groups.append([o])
-        for k, gset in enumerate(groups):
-            if left_budget() < END_RES + 45:
-                break
-            lat = float(np.mean([o['l'] for o in gset]))
-            ahead = max(o['a'] for o in gset)
-            insert(lat, ahead, 'insert%d.%d' % (it, k))
+        _, q, mode, previous = min(choices, key=lambda choice: choice[0])
+        tag = mode + str(it)
+        completed = insert(q, tag) if mode == 'insert' else gather(q, tag, 'gather' in previous)
+        attempts.append((q.copy(), mode))
+        P('  %s at %s completed=%s' % (tag, fmt(q), completed))
 
     final = None
     try:
@@ -1015,8 +1152,8 @@ def main():
         P('  end look error', repr(e)[:80])
     hx = np.array([-1.0, 0.0])
     spots = []
-    for C in ((0.30, -0.27), (0.34, -0.23), (0.27, -0.30), (0.36, -0.28), (0.30, -0.20)):
-        C = np.array(C)
+    for dx, dy in ((0, 0), (0.15, 0), (-0.15, 0), (0, 0.15), (0, -0.15)):
+        C = right_home + BL * (dx * across + dy * forward)
         bcen = C + (AF - BL / 2) * hx
         spots.append((lay_cost(bcen, hx, final or []), C))
     spots.sort(key=lambda s: s[0])
@@ -1061,12 +1198,4 @@ try:
 except Done as e:
     P('episode over:', e, 'used', USED[0], '%.0f s' % (time.time() - T0))
 except BaseException as e:
-    ln = []
-    try:
-        tb = e.__traceback__
-        while tb is not None:
-            ln.append(tb.tb_lineno)
-            tb = tb.tb_next
-    except Exception:
-        pass
-    P('episode ended:', repr(e)[:200], 'lines', ln, 'used', USED[0])
+    P('episode ended:', repr(e)[:200], 'used', USED[0])

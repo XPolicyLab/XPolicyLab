@@ -3,6 +3,10 @@ from . import kinematics as kin
 
 def plan(hole, arm, current, joints, camera_relative):
     target = hole[:3, 3] + 0.02 * hole[:3, 1] + [0, 0, 0.05]
+    # Leave the tip above the donor fingertips in the image at insertion height.
+    pitch = np.deg2rad(-16)
+    tilt = np.array([[1, 0, 0], [0, np.cos(pitch), -np.sin(pitch)],
+                     [0, np.sin(pitch), np.cos(pitch)]])
     options = []
     for sign in [-1, 1]:
         for dist in [0.16]:
@@ -15,7 +19,7 @@ def plan(hole, arm, current, joints, camera_relative):
                 y /= np.linalg.norm(y)
                 x = np.cross(forward, y)
                 ct = np.eye(4)
-                ct[:3, :3] = np.column_stack([x, y, -forward])
+                ct[:3, :3] = np.column_stack([x, y, -forward]) @ tilt
                 ct[:3, 3] = eye
                 ee = ct @ np.linalg.inv(camera_relative)
                 if ee[2, 3] < 0.84:

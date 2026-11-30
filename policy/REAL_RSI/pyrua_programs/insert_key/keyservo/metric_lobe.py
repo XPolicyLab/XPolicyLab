@@ -19,7 +19,8 @@ def observe(rgb, ee, hole, cam, K):
         return (None, dict(accepted=False, reason='plane_roi_outside_camera'))
     plane = cv2.remap(rgb, uv[..., 0].astype('float32'), uv[..., 1].astype('float32'), cv2.INTER_LINEAR)
     gray = cv2.cvtColor(plane, cv2.COLOR_RGB2GRAY)
-    threshold, m = cv2.threshold(gray, 0, 1, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    threshold = 65
+    m = (gray < threshold).astype('uint8')
     n, l, st, ce = cv2.connectedComponentsWithStats(m)
     ids = [i for i in range(1, n) if 400 < st[i, 4] < 3500 and np.linalg.norm(ce[i] - [140, 140]) < 80 and (st[i, 0] > 0) and (st[i, 1] > 0) and (st[i, 0] + st[i, 2] < 281) and (st[i, 1] + st[i, 3] < 281)]
     if not ids:
@@ -47,8 +48,12 @@ def observe(rgb, ee, hole, cam, K):
     accepted = bool(abs(length - keymodel.KEYHOLE_LENGTH) < 0.0035 and abs(width - keymodel.KEYHOLE_WIDTH) < 0.0022 and (0.6 * keymodel.KEYHOLE_AREA < area < 1.4 * keymodel.KEYHOLE_AREA) and (keymodel.KEYHOLE_RATIO - 1.1 < ratio < keymodel.KEYHOLE_RATIO + 1.1) and (abs(angle) < 30))
     longitudinal = points @ direction
     transverse = points @ normal
+    # Resolve the PCA sign from the measured bulb/tail asymmetry.
+    low = transverse[longitudinal < 0]
+    high = transverse[longitudinal >= 0]
+    reverse = accepted and np.ptp(high) > 1.15 * np.ptp(low)
     offset = centroid + direction * (float(longitudinal.min()) + keymodel.LOBE_RADIUS) + normal * (float(transverse.min() + transverse.max()) / 2)
     point = np.r_[hole[:2, 3] + offset, hole[2, 3]]
     shift = float(np.linalg.norm(offset))
     accepted = accepted and shift < 0.02
-    return (point if accepted else None, dict(accepted=bool(accepted), world=point.tolist(), shift_m=shift, reason='complete_metric_lobe_extent' if accepted else 'geometry_reject', yaw_delta_deg=angle, length_m=length, width_m=width, area_m2=area, axis_ratio=ratio, threshold=threshold, direction=direction.tolist()))
+    return (point if accepted else None, dict(accepted=bool(accepted), reverse_axis=bool(reverse), world=point.tolist(), shift_m=shift, reason='complete_metric_lobe_extent' if accepted else 'geometry_reject', yaw_delta_deg=angle, length_m=length, width_m=width, area_m2=area, axis_ratio=ratio, threshold=threshold, direction=direction.tolist()))

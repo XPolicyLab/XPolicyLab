@@ -4,19 +4,18 @@ from scipy.optimize import linear_sum_assignment
 
 T0 = time.time()
 
-TABLE_Z = 0.765
-BASKET_W, BASKET_L, BASKET_H = 0.20, 0.30, 0.08
-BASKET_TOP = TABLE_Z + BASKET_H
+TABLE_Z = FIT['table']
+BASKET_W, BASKET_L, BASKET_TOP = FIT['width'], FIT['length'], FIT['rim_z']
 HAND_SPOTS = [(x, y) for y in (-0.20, -0.235, -0.165, -0.26) for x in (0.0, -0.03, 0.03, -0.06, 0.06)]
 PARK = {'left': (-0.30, -0.207, 1.20), 'right': (0.30, -0.207, 1.20)}
 HOVER_Z = 0.86
 CARRY_Z = 0.92
-BASES = {'left': (-0.30, -0.45), 'right': (0.30, -0.45)}
+HOME = {arm: robo.state().arm(arm).tcp_pos for arm in ('left', 'right')}
 
 R_Z = [0.785, 0.80, 0.83, 0.86, 0.89, 0.91, 0.93, 0.96]
 R_MAX = [0.514, 0.508, 0.497, 0.478, 0.456, 0.439, 0.416, 0.368]
 OBJ_MAX_H = 0.12
-REST = (slice(0, 85), slice(250, 400))
+
 
 def P(*a):
     print(*a)
@@ -129,8 +128,7 @@ def rise(arm, z=0.97):
     try:
         st = robo.state().arm(arm)
         p = st.tcp_pos
-        hx = -0.30 if arm == 'left' else 0.30
-        at_home = math.hypot(p[0] - hx, p[1] + 0.207) < 0.03 and abs(p[2] - 0.9215) < 0.03
+        at_home = np.linalg.norm(np.asarray(p) - HOME[arm]) < 0.03
         if p[2] < z - 0.02 and float(st.gripper) > 0.5 and not at_home:
             robo.move_to([float(p[0]), float(p[1]), float(z)], arm=arm, gripper=robo.OPEN, path='line')
     except Exception as e:
@@ -187,34 +185,44 @@ def find_baskets(img):
         rr2, cc2 = np.nonzero(labm == i)
         xy = on_plane(Kh, Eh, rr2, cc2, BASKET_TOP)
         y1 = float(np.percentile(xy[:, 1], 99.5))
-        if xy[:, 0].mean() < 0:
-            x0 = float(np.percentile(xy[:, 0], 0.5)); x1 = x0 + BASKET_W
-        else:
-            x1 = float(np.percentile(xy[:, 0], 99.5)); x0 = x1 - BASKET_W
+        rim = xy[xy[:, 1] >= y1 - 0.01, 0]
+        center = float(np.mean(np.percentile(rim, [2, 98])))
+        x0, x1 = center - BASKET_W / 2, center + BASKET_W / 2
         out.append((x0, x1, y1 - BASKET_L, y1))
     out.sort(key=lambda b: b[2] + b[3])
     return out
 
 _BK = find_baskets(I0)
-if not _BK:
+if len(_BK) != 2:
     raise RuntimeError('basket not found in the head image')
 B0X, B0Y = _BK[0][:2], _BK[0][2:]
 B0C = ((B0X[0] + B0X[1]) / 2.0, (B0Y[0] + B0Y[1]) / 2.0)
-B1X, B1Y = (_BK[1][:2], _BK[1][2:]) if len(_BK) > 1 else ((0.0, 0.0), (0.0, 0.0))
+B1X, B1Y = _BK[1][:2], _BK[1][2:]
 P('baskets: ours x %s y %s, demonstrator x %s y %s' % (r3(B0X), r3(B0Y), r3(B1X), r3(B1Y)))
 
-SLOTS = [(B0C[0], B0C[1] + d) for d in (-0.065, 0.065, 0.0, -0.035, 0.035)]
-FAR_M = box_mask(Kh, Eh, -0.46, 0.33, 0.02, 0.43, [TABLE_Z, TABLE_Z + 0.07])
+SLOTS = [(B0C[0], B0C[1] + BASKET_L * f) for f in (-0.22, 0.22, 0, -0.12, 0.12)]
+
+# Fit the support outline to wood pixels. The gap between the two observed
+# rims separates the demonstration and manipulation sides of the table.
+lab0 = cv2.cvtColor(I0.astype(np.uint8), cv2.COLOR_RGB2LAB).astype(int)
+wood = ((abs(lab0[..., 1]-145) < 11) & (abs(lab0[..., 2]-146) < 14)
+        & (lab0[..., 0] > 60) & (lab0[..., 0] < 185)).astype(np.uint8)
+contours, _ = cv2.findContours(wood, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+support = np.zeros_like(wood)
+cv2.fillConvexPoly(support, cv2.convexHull(max(contours, key=cv2.contourArea)), 1)
+rows, cols = np.indices(wood.shape)
+plane_y = on_plane(Kh, Eh, rows.ravel(), cols.ravel(), TABLE_Z + 0.015)[:, 1].reshape(wood.shape)
+split_y = (B0Y[1] + B1Y[0]) / 2
+FAR_M = support.astype(bool) & (plane_y >= split_y)
 B1_M = cv2.dilate(box_mask(Kh, Eh, B1X[0] - 0.01, B1X[1] + 0.01, B1Y[0] - 0.01, B1Y[1] + 0.01,
                            [TABLE_Z, BASKET_TOP + 0.02]).astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
 FAR_M &= ~B1_M
 B0_M = cv2.dilate(box_mask(Kh, Eh, B0X[0] - 0.01, B0X[1] + 0.01, B0Y[0] - 0.01, B0Y[1] + 0.01,
                            [TABLE_Z, BASKET_TOP + 0.02]).astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
-NEAR_M = box_mask(Kh, Eh, -0.40, 0.50, -0.34, 0.01, [TABLE_Z, TABLE_Z + 0.06]) & ~B0_M
+NEAR_M = support.astype(bool) & (plane_y < split_y) & ~B0_M
 B0_IN = box_mask(Kh, Eh, B0X[0] + 0.012, B0X[1] - 0.012, B0Y[0] + 0.012, B0Y[1] - 0.012, [TABLE_Z, BASKET_TOP - 0.01])
 
-SEARCH_M = [(box_mask(Kh, Eh, -0.58, 0.55, -0.36, 0.06, [TABLE_Z, TABLE_Z + 0.08])
-             | box_mask(Kh, Eh, -0.20, 0.20, -0.49, -0.34, [TABLE_Z, TABLE_Z + 0.08])) & ~B1_M]
+SEARCH_M = [support.astype(bool) & (plane_y < split_y) & ~B1_M]
 rr, cc = np.nonzero(FAR_M)
 FB = (int(rr.min()), int(rr.max()) + 1, int(cc.min()), int(cc.max()) + 1)
 P('far box', FB, 'far px', int(FAR_M.sum()), 'near px', int(NEAR_M.sum()))
@@ -261,10 +269,6 @@ def far_heights_step0(cap=64):
     m = (nw & FAR_M & (lab[..., 0] < 80)).astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     rr2, cc2 = np.nonzero(m)
-    if len(rr2):
-        xy = on_plane(Kh, Eh, rr2, cc2, TABLE_Z)
-        ok = xy[:, 1] <= 0.37
-        rr2, cc2 = rr2[ok], cc2[ok]
     pts = spread_points(rr2, cc2, cap) if len(rr2) else []
     for r, c in pts:
         try:
@@ -369,8 +373,38 @@ def retime(far):
             o['t'] = tw
             changed = True
     if changed:
-        far = sorted(far, key=lambda o: o['t'])
+        ordered = []
+        for obj in sorted(far, key=lambda o: o['t']):
+            # A returning arm can split the very same removal into two peaks.
+            if (ordered and obj['t'] - ordered[-1]['t'] < 6
+                    and math.dist(obj['rc'], ordered[-1]['rc']) < 15):
+                prev = ordered[-1]
+                prev['M'] |= obj['M']
+                rr, cc = np.nonzero(prev['M'])
+                prev['area'] = len(rr)
+                prev['rc'] = (float(rr.mean()), float(cc.mean()))
+                prev['xy'] = on_plane(Kh, Eh, [rr.mean()], [cc.mean()], TABLE_Z + 0.015)[0]
+            else:
+                ordered.append(obj)
+        far = ordered
     return far
+
+def resting_arm_pixels():
+    white = ((lab0[..., 0] > 165) & (abs(lab0[..., 1]-128) < 10)
+             & (abs(lab0[..., 2]-128) < 12)).astype(np.uint8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(white)
+    # The demonstrator extends into the scene from beyond the far table edge.
+    candidates = [i for i in range(1, len(stats)) if stats[i, 1] == 0]
+    if ARM_MARK and candidates:
+        x, y = map(float, ARM_MARK)
+        def distance(i):
+            rr, cc = np.nonzero(labels == i)
+            return ((rr-y)**2 + (cc-x)**2).min()
+        chosen = min(candidates, key=distance)
+    else:
+        chosen = max(candidates, key=lambda i: stats[i, cv2.CC_STAT_AREA])
+    return cv2.dilate((labels == chosen).astype(np.uint8), np.ones((9,9), np.uint8)).astype(bool)
+
 
 def watch_demo():
     r0, r1, c0, c1 = FB
@@ -380,6 +414,7 @@ def watch_demo():
     s0 = g.step if g.step is not None else 0
     k, ok, peak, n = 0, 0, 0, 0
     trace = []
+    rest_mask = resting_arm_pixels()
     prev_rest = None
     n_last = 0
     while True:
@@ -392,20 +427,20 @@ def watch_demo():
         d = np.abs(img[r0:r1, c0:c1] - ref).max(2)
         Tm[d < 20] = k
         FRAMES.append(img[r0:r1:2, c0:c1:2].astype(np.uint8))
-        rest_img = img[REST]
-        rest = int((np.abs(rest_img - I0[REST]).max(2) > 30).sum())
-        still = 0 if prev_rest is None else int((np.abs(rest_img - prev_rest).max(2) > 20).sum())
+        rest_img = img[rest_mask]
+        rest = int((np.abs(rest_img - I0[rest_mask]).max(-1) > 30).sum())
+        still = 0 if prev_rest is None else int((np.abs(rest_img - prev_rest).max(-1) > 20).sum())
         prev_rest = rest_img
         peak = max(peak, rest)
         if k % 10 == 0:
             trace.append('%d:%d' % (n, rest))
-        if n >= 340 and peak > 1000 and rest < max(250, 0.08 * peak) and still < 60:
+        if peak > 0.15 * len(rest_img) and rest < 0.09 * peak and still < 0.01 * len(rest_img):
             ok += 1
         else:
             ok = 0
         if ok >= 3:
             break
-        if n >= 640 or g.truncated:
+        if g.truncated or (g.step_limit and n >= g.step_limit // 2):
             P('  demo wait hit the cap')
             break
     for i in range(3):
@@ -643,6 +678,7 @@ def finish_blob(o, lab):
     o['xy'] = pts.mean(0)
     if len(rr2) >= 10:
         w, v = np.linalg.eigh(np.cov((pts - pts.mean(0)).T))
+        o['elongated'] = w[1] > 2 * w[0]
         o['long_deg'] = math.degrees(math.atan2(v[1, 1], v[0, 1]))
     else:
         o['long_deg'] = 0.0
@@ -690,9 +726,32 @@ def split_blob(o, lab):
         parts.append(finish_blob({'M': M}, lab))
     return parts
 
-def near_objects(IC):
+def near_objects(IC, expected):
     nw, lab = nonwood(IC)
     cands = [finish_blob(o, lab) for o in colour_components(nw)]
+    if len(cands) < expected:
+        # Opening the foreground erases narrow metal rims. Look for a closed
+        # rim in the original mask before trying to split a solid object.
+        raw = (nw & NEAR_M & ~B1_M).astype(np.uint8)
+        closed = cv2.morphologyEx(raw, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        contours, hierarchy = cv2.findContours(closed, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        rings = []
+        for i, contour in enumerate(contours):
+            hole = hierarchy[0, i, 2]
+            if hole < 0:
+                continue
+            area = cv2.contourArea(contour)
+            inside = cv2.contourArea(contours[hole])
+            if area < 120 or inside < 0.25 * area:
+                continue
+            filled = np.zeros(raw.shape, np.uint8)
+            cv2.drawContours(filled, [contour], 0, 1, -1)
+            mask = filled.astype(bool) & raw.astype(bool)
+            if mask.sum() < 80 or any(np.any(filled & o['M']) for o in cands):
+                continue
+            rings.append((inside / area, mask))
+        for _, mask in sorted(rings, key=lambda item: -item[0])[:expected - len(cands)]:
+            cands.append(finish_blob({'M': mask}, lab))
     P('near cands: ' + '; '.join('(%d,%d) a%d %s xy%s' % (o['rc'][0], o['rc'][1], o['area'], o['colour'],
                                                           r3(o['xy'])) for o in cands))
     return cands, lab
@@ -780,6 +839,12 @@ def pick(arm, obj, tries=3, need_sight=False):
             P('  nothing seen near %s after a failed grasp: search instead' % r3([x, y]))
             obj['xy'] = (x, y)
             return False
+        if est is not None and est[4] in ('small object', 'object on the table') and obj.get('elongated'):
+            # The generic wrist mask can cover just one end of a long object.
+            if est[5] > 0.02:
+                est = None
+            elif est[1] is not None and abs(norm_yaw(est[1] - yaw_head)) > 65:
+                est = (est[0], yaw_head, *est[2:])
         if est is not None:
             obj['stale'] = False
         top = TABLE_Z + 0.025
@@ -804,8 +869,6 @@ def pick(arm, obj, tries=3, need_sight=False):
         zg = min(max(top - 0.017, 0.783), 0.83)
         if (top - TABLE_Z) > 0.027:
             zg = min(max(top - 0.022, 0.783), 0.83)
-        if est is not None and est[2] is not None and est[3] >= 2:
-            obj['top'] = float(est[2])
 
         ox, oy = wall_offset(x, y, yaw) if (obj.get('refound') or obj.get('lost_n', 0) or obj.get('stopped_n', 0)) else (0.0, 0.0)
         if ox or oy:
@@ -821,13 +884,18 @@ def pick(arm, obj, tries=3, need_sight=False):
             obj['stopped_n'] = obj.get('stopped_n', 0) + 1
             continue
         g = robo.set_gripper(arm, robo.CLOSE)
-        P('  grasp %s #%d at %s z=%.3f yaw %.0f: holding=%s width=%s (native %s/%s)' % (
-            arm, attempt, r3([x, y]), zg, yaw, g.holding, g.width_m, g.step, g.step_limit))
-        if g.holding and (g.width_m or 0) > 0.008:
+        grip = opening(arm)
+        P('  grasp %s #%d at %s z=%.3f yaw %.0f: opening=%.3f (native %s/%s)' % (
+            arm, attempt, r3([x, y]), zg, yaw, grip, g.step, g.step_limit))
+        if grip > 0.02:
             lift(arm, x, y)
             op = opening(arm)
             if op > 0.02:
                 obj['xy'] = (x, y)
+                # A surface reconstructed below the closed grasp point cannot
+                # reliably classify the held object as flat.
+                measured_top = est[2] if est is not None and est[3] >= 2 else None
+                obj['top'] = measured_top if measured_top is not None and measured_top >= md.final_xyz[2] else None
                 obj['zg'] = zg
                 obj['gyaw'] = yaw
                 return True
@@ -915,7 +983,8 @@ def handover(obj, others, held=False):
     P('  handed over at %s' % r3([hx, hy]))
     return True
 
-RSLOTS = [(B0C[0] + dx, B0C[1] + dy, (30, 25, 20, 10, 0)) for dx, dy in ((0.03, -0.05), (0.03, -0.09), (0.04, -0.01))]
+RSLOTS = [(B0C[0] + BASKET_W * dx, B0C[1] + BASKET_L * dy, (30, 25, 20, 10, 0))
+          for dx, dy in ((0.15, -0.17), (0.15, -0.30), (0.20, -0.04))]
 RDROP_Z = 0.91
 LCLEAR = (-0.48, -0.30, 1.05)
 RSLOT_I = [0]
@@ -951,12 +1020,16 @@ def cross_place(obj, others=()):
     park_left_high()
     if not pick('right', obj):
         return False
+    if opening('right') > 0.55:
+        P('  broad grasp: transfer upright through the shared workspace')
+        handover(obj, others, held=True)
+        return 'handed'
     if is_flat(obj):
         P('  thin flat object (top %.3f): hand-over on the table instead of a tilted carry' % obj['top'])
         handover(obj, others, held=True)
         return 'handed'
     xd, yd, pitches = RSLOTS[RSLOT_I[0] % len(RSLOTS)]
-    heading = math.degrees(math.atan2(-(xd - 0.30), yd + 0.45))
+    heading = math.degrees(math.atan2(-(xd - BASES['right'][0]), yd - BASES['right'][1]))
     yaw_now = float(robo.state().arm('right').yaw)
     opts = [(wrap180(heading - 90), 90.0), (wrap180(heading + 90), -90.0)]
     yc, rsign = min(opts, key=lambda t: abs(wrap180(t[0] - yaw_now)))
@@ -1104,7 +1177,7 @@ def find_lost(obj, near, strict=False):
                 P('  it lies in our basket')
                 return 'basket'
             pick_rc = (b[1], b[2])
-        elif not B0_IN[r, c] and sc >= 0.4:
+        elif not table and not B0_IN[r, c] and sc >= 0.4 and ch[r, c] and nw[r, c]:
             pick_rc = (r, c)
     if pick_rc is None and table:
         b = max(table, key=lambda b: b[0])
@@ -1224,9 +1297,6 @@ def repair(order, near, rounds=2):
                 break
         robo.set_gripper('left', robo.OPEN)
         robo.set_gripper('right', robo.OPEN)
-        go_home('right')
-        go_home('left')
-        go_home('both')
         if not acted:
             P('final look: nothing seen outside the basket')
             return
@@ -1250,7 +1320,7 @@ def run():
             mv([bx, -0.21, 1.05], arm, gripper=robo.OPEN, pitch=0, yaw=0, roll=0)
     IC = robo.image('cam_head').astype(np.int16)
     IC_REF[0] = IC
-    near, labC = near_objects(IC)
+    near, labC = near_objects(IC, len(far))
     _, lab0 = nonwood(I0)
     if len(near) == 0 or len(far) == 0:
         P('nothing to match')
@@ -1330,13 +1400,11 @@ def run():
         placed += 1 if done_ok else 0
     robo.set_gripper('left', robo.OPEN)
     robo.set_gripper('right', robo.OPEN)
-    go_home('right')
-    go_home('left')
-    go_home('both')
     st = robo.state()
     P('end: placed %d, step %d t=%.0fs' % (placed, st.step, time.time() - T0))
     robo.set_gripper('left', robo.OPEN)
     repair(order, near)
+    go_home('both')
     st = robo.state()
     P('end after repair: step %d t=%.0fs' % (st.step, time.time() - T0))
 

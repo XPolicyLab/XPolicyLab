@@ -2,11 +2,11 @@ import numpy as np
 import math
 import cv2
 
-TZ = 0.765
-NUT_H = 0.02
-NUT_TOP = TZ + NUT_H
-HEAD_TOP = TZ + 0.0147
-ZMID = {'bolt': TZ + 0.025, 'nut': TZ + 0.01}
+from scipy.spatial.transform import Rotation
+
+NUT_TOP = FIT['nut_top']
+ZMID = {'nut': FIT['nut_mid'], 'bolt': FIT['bolt_mid']}
+TALL = (FIT['bolt_top'] + NUT_TOP) / 2 - FIT['table_z']
 COLOURS = ['red', 'blue', 'yellow', 'pink', 'white']
 OPEN, CLOSE, KEEP = robo.OPEN, robo.CLOSE, robo.KEEP
 SUM = []
@@ -29,9 +29,19 @@ def f2(p):
 def dist(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
-def cam(camera):
-    m = robo.camera_meta(camera)
-    return np.array(m['intrinsic_matrix'], float), np.array(m['extrinsic_matrix'], float)
+def cam(c):
+
+    calibration = CAMERAS[c]
+    if 'T' in calibration:
+        transform = np.asarray(calibration['T'])
+    else:
+        arm = robo.state().arm('left' if c == 'cam_left_wrist' else 'right')
+        w, x, y, z = arm.eef_quat
+        flange = np.eye(4)
+        flange[:3, :3] = Rotation.from_quat([x, y, z, w]).as_matrix()
+        flange[:3, 3] = arm.eef_pos
+        transform = flange @ calibration['mount']
+    return np.asarray(calibration['K']), transform
 
 def ray(K, T, r, c):
     d = np.array([(c - K[0, 2]) / K[0, 0], -(r - K[1, 2]) / K[1, 1], -1.0])
@@ -75,10 +85,15 @@ def blobs(mask, min_area=20):
         out.append(dict(area=a, box=(x, y, w, h), cen=(float(cents[i][1]), float(cents[i][0])), lab=i))
     return out, lab
 
-TABLE_X, TABLE_Y = (-0.55, 0.55), (-0.40, 0.30)
-
-def in_obj_region(x, y):
-    return TABLE_X[0] <= x <= TABLE_X[1] and TABLE_Y[0] <= y <= TABLE_Y[1]
+def table_mask(img):
+    r, g, b = img.astype(float).transpose(2, 0, 1)
+    wood = ((r > 1.15 * g) & (g > 1.12 * b) & (g > 35)).astype(np.uint8)
+    contours = cv2.findContours(wood, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+    region = np.zeros_like(wood)
+    if contours:
+        hull = cv2.convexHull(max(contours, key=cv2.contourArea))
+        cv2.fillConvexPoly(region, hull, 1)
+    return region.astype(bool), wood
 
 def hole_px(lab, b):
     x, y, w, h = b['box']
@@ -103,13 +118,12 @@ def arm_pixels(K, T):
                 pass
     return pts
 
-def head_detect(tag, home_pose):
+def head_detect(tag):
     img = robo.image('cam_head')
     K, T = cam('cam_head')
     ms = cmasks(img)
-    roi = np.zeros(img.shape[:2], bool)
-    roi[178:352, 25:615] = True
-    apx = [] if home_pose else arm_pixels(K, T)
+    roi, wood = table_mask(img)
+    apx = arm_pixels(K, T)
     found = {}
     for c in COLOURS:
         bl, lab = blobs(ms[c] & roi, 20)
@@ -118,16 +132,18 @@ def head_detect(tag, home_pose):
             r, cc = b['cen']
             x, y, w, h = b['box']
             if c == 'white':
-                if home_pose:
-                    if (cc < 155 or cc > 485) and 245 <= r <= 318:
-                        continue
-                else:
-                    if any(math.hypot(r - pr, cc - pc) < 28 for pr, pc in apx):
-                        continue
+                marked = any(x <= u < x + w and y <= v < y + h for u, v in WHITE_PIXELS)
+                # Broad robot housings can extend onto the detected wood surface.
+                footprint = dist(ray_z(K, T, r, x, NUT_TOP), ray_z(K, T, r, x + w, NUT_TOP))
+                pad = max(w, h) // 2
+                surround = wood[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
+                if not marked and (surround.mean() < 0.4 or w >= 3 * h):
+                    continue
+                if footprint > 2 * (FIT['bolt_top'] - ZMID['bolt']) or (not marked and any(
+                        math.hypot(r - pr, cc - pc) < 28 for pr, pc in apx)):
+                    continue
             pn = ray_z(K, T, r, cc, ZMID['nut'])
             pb = ray_z(K, T, r, cc, ZMID['bolt'])
-            if not in_obj_region(pn[0], pn[1]):
-                continue
             ri, ci = int(round(r)), int(round(cc))
             solid = bool(lab[min(max(ri, 0), 479), min(max(ci, 0), 639)] == b['lab'])
             b.update(dict(xyn=(float(pn[0]), float(pn[1])), xyb=(float(pb[0]), float(pb[1])), solid=solid,
@@ -166,10 +182,6 @@ def merge_rounds(f1, f2):
     for c in COLOURS:
         lst = list(f2[c])
         for b in f1[c]:
-            r, cc = b['cen']
-
-            if (cc < 155 or cc > 485) and 245 <= r <= 322:
-                continue
             near = [o for o in lst if dist(b['xyn'], o['xyn']) <= 0.03]
             if not near:
                 lst.append(b)
@@ -182,7 +194,7 @@ def merge_rounds(f1, f2):
 
 def classify(found):
     tot = {c: sum(b['area'] for b in found[c][:2]) for c in COLOURS}
-    present = [c for c in sorted(COLOURS, key=lambda c: -tot[c]) if tot[c] >= 60][:3]
+    present = [c for c in sorted(COLOURS, key=lambda c: -tot[c]) if tot[c] >= 60]
     out = {}
     for c in present:
         cand = [b for b in found[c] if b['area'] >= 40][:3] or found[c][:1]
@@ -199,7 +211,7 @@ def classify(found):
             s += 0.2 * (b['hpx'] - 21)
             s += 0.6 if b['solid'] else -0.6
             if b.get('h') is not None:
-                s += 4.0 if b['h'] >= 0.03 else -4.0
+                s += 4.0 if b['h'] >= TALL else -4.0
             return s
 
         for b in cand:
@@ -208,8 +220,12 @@ def classify(found):
             if res is not None and res[0].views >= 2 and res[0].height_m is not None:
                 b['h'] = float(res[0].height_m)
                 b['sam'] = (float(res[0].center_xyz[0]), float(res[0].center_xyz[1]))
-        cs = sorted(cand, key=bscore, reverse=True)
-        bolt = cs[0] if (upright(cs[0]) or (cs[0].get('h') or 0) >= 0.03) else None
+        # A broad solid silhouette beside a much smaller same-colour part is
+        # direct evidence even if a word prompt segments the adjacent nut.
+        distinct = [b for b in cand if upright(b) and all(
+            b is o or b['area'] > 1.35 * o['area'] for o in cand)]
+        cs = sorted(cand, key=lambda b: (b in distinct, bscore(b)), reverse=True)
+        bolt = cs[0] if (upright(cs[0]) or (cs[0].get('h') or 0) >= TALL) else None
         nut = None
         rest = [b for b in cs if b is not bolt and not (bolt is not None and dist(b['xyn'], bolt['xyn']) < 0.03)]
         if rest:
@@ -244,8 +260,44 @@ def wrist_nut_xy(arm, colour, guess_xy):
     cv2.drawContours(fill, [cn], -1, 1, -1)
     ys, xs = np.nonzero(fill)
     r, c = float(ys.mean()), float(xs.mean())
-    p = ray_z(K, T, r, c, TZ + 0.012)
+    p = ray_z(K, T, r, c, ZMID['nut'])
     return (float(p[0]), float(p[1])), 'blob a=%d d=%.0f' % (int(fill.sum()), d)
+
+def wrist_bolt_xy(arm, colour, guess):
+    camera = 'cam_%s_wrist' % arm
+    K, T = cam(camera)
+    mask = cmasks(robo.image(camera))[colour].astype(np.uint8)
+    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+    z = FIT['bolt_top']
+    origin = T[:2, 3]
+    direction = np.asarray(guess) - origin
+    direction /= max(np.linalg.norm(direction), 1e-8)
+    candidates = []
+    for contour in contours:
+        if len(contour) < 30:
+            continue
+        # The tip projects beyond the base, away from the wrist camera's
+        # vertical projection. Fit a circle to that visible arc in its own plane.
+        uv = contour[:, 0]
+        rays = np.stack(((uv[:, 0]-K[0, 2])/K[0, 0], -(uv[:, 1]-K[1, 2])/K[1, 1],
+                         -np.ones(len(uv))), axis=1) @ T[:3, :3].T
+        xy = origin + rays[:, :2] * ((z - T[2, 3]) / rays[:, 2:3])
+        along = xy @ direction
+        arc = xy[along >= along.max() - 0.27 * np.ptp(along)]
+        if len(arc) < 10:
+            continue
+        mean = arc.mean(axis=0)
+        centered = arc - mean
+        params = np.linalg.lstsq(np.c_[2*centered, np.ones(len(arc))],
+                                 np.sum(centered**2, axis=1), rcond=None)[0]
+        centre = mean + params[:2]
+        radii = np.linalg.norm(arc - centre, axis=1)
+        radius = radii.mean()
+        error = np.linalg.norm(centre - guess)
+        if (0.25 * FIT['nut_radius'] < radius < FIT['nut_radius'] and
+                radii.std() < 0.0015 and error < 0.025):
+            candidates.append((error, tuple(centre)))
+    return min(candidates)[1] if candidates else None
 
 def mv(arm, xyz, pitch=90.0, yaw=None, grip=KEEP, path='line', tag=''):
     m = robo.move_to([float(xyz[0]), float(xyz[1]), float(xyz[2])], arm=arm, gripper=grip, pitch=pitch,
@@ -294,7 +346,7 @@ def grasp_yaws(xy, others):
         for o in others:
             for s in (-1, 1):
                 fp = np.array(xy) + s * 0.034 * u
-                clear = min(clear, float(np.linalg.norm(fp - np.array(o))) - 0.021)
+                clear = min(clear, float(np.linalg.norm(fp - np.array(o))) - FIT['nut_radius'])
         cands.append((min(clear, 0.010), -yaw if yaw == 0.0 else -yaw - 1.0, yaw, clear))
     cands.sort(reverse=True)
     return [(c[2], c[3]) for c in cands]
@@ -302,6 +354,7 @@ def grasp_yaws(xy, others):
 def pick_nut(arm, colour, xy, others):
     grip(arm, OPEN, opening=0.5)
     moved = False
+    retried = False
     for yaw, clear in grasp_yaws(xy, others):
         m = mv(arm, [xy[0], xy[1], 0.865], yaw=yaw, path='auto', tag='above-nut')
         if m.steps_used > 0:
@@ -317,15 +370,22 @@ def pick_nut(arm, colour, xy, others):
             n2, why2 = wrist_nut_xy(arm, colour, nxy)
             if n2 is not None and dist(n2, nxy) < 0.01:
                 nxy = n2
-        m = mv(arm, [nxy[0], nxy[1], 0.782], yaw=yaw, tag='grasp-down')
+        m = mv(arm, [nxy[0], nxy[1], FIT['grasp_z']], yaw=yaw, tag='grasp-down')
         if m.ik_error:
             continue
         g = grip(arm, CLOSE)
-        ok = g.holding and g.width_m is not None and 0.028 <= g.width_m <= 0.046
+        ok = g.holding and abs(g.opening - FIT['grasp_opening']) <= 0.08
         say('  grasp %s %s nut %s yaw=%.0f w=%s step=%s' % (arm, colour, f2(nxy), yaw, g.width_m, STEP[0]))
         if not ok:
             grip(arm, OPEN, opening=0.5)
-            mv(arm, [nxy[0], nxy[1], 0.87], tag='up')
+            up = mv(arm, [nxy[0], nxy[1], 0.87], tag='up')
+            if not retried and up.reached:
+                fresh, _ = wrist_nut_xy(arm, colour, nxy)
+                if fresh is not None and dist(fresh, nxy) < 0.03:
+                    say('  retry grasp at wrist centre', f2(fresh))
+                    xy = fresh
+                    retried = True
+                    continue
             return False, None, nxy, yaw, True
         gt = tcp(arm)
         mv(arm, [gt[0], gt[1], 0.875], grip=CLOSE, tag='lift')
@@ -334,7 +394,7 @@ def pick_nut(arm, colour, xy, others):
 
 def place_on_table(arm, xy):
     mv_held(arm, [xy[0], xy[1], 0.875], yaw=0.0, tag='to-H')
-    mv(arm, [xy[0], xy[1], 0.787], grip=CLOSE, tag='H-down')
+    mv(arm, [xy[0], xy[1], NUT_TOP + 0.002], grip=CLOSE, tag='H-down')
     grip(arm, OPEN)
     mv(arm, [xy[0], xy[1], 0.875], tag='H-up')
 
@@ -370,26 +430,26 @@ def thread(arm, colour, bolt_xy, grasp_xy, nut_xy, yaw0):
         off = off / np.linalg.norm(off) * 0.006
     tx, ty = bx - off[0], by - off[1]
     mv_held(arm, [tx, ty, 0.875], yaw=yaw0, tag='to-bolt')
-    mv(arm, [tx, ty, 0.845], grip=CLOSE, tag='bolt-down')
-    m = mv(arm, [tx, ty, 0.826], grip=CLOSE, tag='contact')
+    mv(arm, [tx, ty, FIT['bolt_top'] + 0.025], grip=CLOSE, tag='bolt-down')
+    m = mv(arm, [tx, ty, FIT['bolt_top'] + 0.006], grip=CLOSE, tag='contact')
     zc = float(m.final_xyz[2])
-    yl = turn_down(arm, tx, ty, yaw0, 0.822, 0.797)
-    mp = mv(arm, [tx, ty, 0.786], grip=CLOSE, tag='push')
+    yl = turn_down(arm, tx, ty, yaw0, FIT['bolt_top'] + 0.002, NUT_TOP + 0.012)
+    mp = mv(arm, [tx, ty, NUT_TOP + 0.001], grip=CLOSE, tag='push')
     zp = float(mp.final_xyz[2])
     info = 'contact=%.4f push=%.4f yaw=%.0f' % (zc, zp, yl)
     grip(arm, OPEN, opening=0.6)
     mv(arm, [tx, ty, 0.855], tag='release-up')
     tops = []
     for k in range(3):
-        grip(arm, OPEN, opening=0.248)
+        grip(arm, OPEN, opening=FIT['grasp_opening'] - 0.05)
         mv(arm, [bx, by, 0.855], tag='tap-above')
-        m = mv(arm, [bx, by, 0.795], tag='tap')
+        m = mv(arm, [bx, by, NUT_TOP + 0.010], tag='tap')
         tops.append(float(m.final_xyz[2]) - 0.013)
         mv(arm, [bx, by, 0.855], tag='tap-up')
         if k == 2:
             break
         grip(arm, CLOSE)
-        m = mv(arm, [bx, by, 0.786], grip=CLOSE, tag='push-closed')
+        m = mv(arm, [bx, by, NUT_TOP + 0.001], grip=CLOSE, tag='push-closed')
         tops.append(float(m.final_xyz[2]) - 0.013)
         grip(arm, OPEN, opening=0.6)
         mv(arm, [bx, by, 0.855], tag='up')
@@ -398,15 +458,15 @@ def thread(arm, colour, bolt_xy, grasp_xy, nut_xy, yaw0):
     mv(arm, [bx, by, 0.87], tag='final-up')
     return info, zp
 
-def free_spot(arm, avoid):
+def free_spot(arm, avoid, home_mid):
     sx = -1.0 if arm == 'left' else 1.0
     pts = [p for p in avoid if p is not None]
-    ym = float(np.mean([p[1] for p in pts])) if pts else -0.15
+    ym = float(np.mean([p[1] for p in pts])) if pts else home_mid[1]
     best = None
-    for x in np.linspace(-0.12, 0.12, 13):
-        for y in np.linspace(-0.30, -0.05, 26):
+    for x in home_mid[0] + np.linspace(-0.12, 0.12, 13):
+        for y in ym + np.linspace(-0.10, 0.10, 21):
             d = min([dist((x, y), p) for p in pts] or [1.0])
-            sc = min(d, 0.07) - 0.05 * abs(x - 0.03 * sx) - 0.02 * abs(y - ym)
+            sc = min(d, 0.07) - 0.05 * abs(x - home_mid[0] - 0.03 * sx) - 0.02 * abs(y - ym)
             if best is None or sc > best[0]:
                 best = (sc, (float(x), float(y)), d)
     say('  hand-over spot (%.3f,%.3f) clearance %.3f' % (best[1][0], best[1][1], best[2]))
@@ -414,12 +474,19 @@ def free_spot(arm, avoid):
 
 def main():
     say('task:', robo.task)
-    hd1 = head_detect('home', True)
+    hd1 = head_detect('home')
 
-    for a, x in (('left', -0.25), ('right', 0.25)):
+    home = {arm: tcp(arm) for arm in ('left', 'right')}
+    home_mid = (home['left'] + home['right']) / 2
+    visible = [b['xyn'] for group in hd1.values() for b in group if b['area'] >= 40]
+    for a in ('left', 'right'):
+        side = [xy for xy in visible if (xy[0] < home_mid[0]) == (a == 'left')]
+        # Look towards the observed parts while keeping each wrist near its reachable home column.
+        target = np.median(side, axis=0) if side else home[a][:2]
+        look = home[a][:2] + np.clip(target - home[a][:2], -0.06, 0.06)
         grip(a, OPEN, opening=0.5)
-        mv(a, [x, -0.17, 0.92], yaw=0.0, path='auto', tag='look')
-    hd2 = head_detect('look', False)
+        mv(a, [*look, FIT['bolt_top'] + 0.10], yaw=0.0, path='auto', tag='look')
+    hd2 = head_detect('look')
     found = merge_rounds(hd1, hd2)
     for c in COLOURS:
         if found[c]:
@@ -432,16 +499,16 @@ def main():
         pb, pn = pairs[c]['bolt'], pairs[c]['nut']
         bxy = nxy = None
         if pb is not None:
-            if pb.get('sam') is not None and pb.get('h') is not None and pb['h'] >= 0.03:
+            if pb.get('sam') is not None and pb.get('h') is not None and pb['h'] >= TALL:
                 bxy = pb['sam']
             else:
-                res = sam_locate(['%s bolt' % c, '%s screw' % c], box=pb['box'] if pb['src'] == 'look' else None, hmin=0.03)
+                res = sam_locate(['%s bolt' % c, '%s screw' % c], box=pb['box'] if pb['src'] == 'look' else None, hmin=TALL)
                 if res is not None and dist((res[0].center_xyz[0], res[0].center_xyz[1]), pb['xyb']) < 0.02:
                     bxy = (float(res[0].center_xyz[0]), float(res[0].center_xyz[1]))
                 else:
                     bxy = pb['xyb']
         if pn is not None:
-            res = sam_locate(['%s nut' % c, '%s hex nut' % c], box=pn['box'] if pn['src'] == 'look' else None, hmax=0.035)
+            res = sam_locate(['%s nut' % c, '%s hex nut' % c], box=pn['box'] if pn['src'] == 'look' else None, hmax=TALL)
             if res is not None and dist((res[0].center_xyz[0], res[0].center_xyz[1]), pn['xyn']) < 0.02:
                 nxy = (float(res[0].center_xyz[0]), float(res[0].center_xyz[1]))
             else:
@@ -454,8 +521,8 @@ def main():
         if o['bolt'] is None or o['nut'] is None:
             summ('PAIR %s: missing %s' % (c, 'bolt' if o['bolt'] is None else 'nut'))
             continue
-        arm = 'left' if o['bolt'][0] < 0 else 'right'
-        cross = (o['nut'][0] > 0.03) if arm == 'left' else (o['nut'][0] < -0.03)
+        arm = 'left' if o['bolt'][0] < home_mid[0] else 'right'
+        cross = (o['nut'][0] > home_mid[0] + 0.03) if arm == 'left' else (o['nut'][0] < home_mid[0] - 0.03)
         order.append((1 if cross else 0, abs(o['bolt'][0]), c, arm))
     order.sort()
     for _, _, c, arm in order:
@@ -466,26 +533,14 @@ def main():
         grip(arm, OPEN, opening=0.5)
         for it in range(2):
             mv(arm, [bxy[0], bxy[1], 0.89], yaw=0.0, path='auto', tag='above-bolt')
-            res = None
-            for pr in ('%s bolt' % c, '%s screw' % c, '%s threaded bolt' % c):
-                try:
-                    r0 = robo.locate(pr)
-                except Exception:
-                    continue
-                if not r0.found or r0.center_xyz is None or r0.views < 2:
-                    continue
-                if r0.height_m is not None and r0.height_m < 0.03:
-                    continue
-                d0 = dist((r0.center_xyz[0], r0.center_xyz[1]), bxy)
-                if d0 <= 0.025 and (res is None or d0 < res[1]):
-                    res = (r0, d0)
-            if res is None:
-                say('  bolt %s: no 2-view SAM3 reading near %s' % (c, f2(bxy)))
-                break
-            r = res[0]
-            nb = (float(r.center_xyz[0]), float(r.center_xyz[1]))
-            if r.views < 2 or dist(nb, bxy) > 0.025:
-                say('  bolt %s refine rejected %s v=%d h=%s' % (c, f2(nb), r.views, r.height_m))
+            nb = wrist_bolt_xy(arm, c, bxy)
+            if nb is None and it == 0:
+                view = mv(arm, [bxy[0], bxy[1], 0.915], yaw=0.0, path='auto', tag='bolt-second-view')
+                if view.reached:
+                    nb = wrist_bolt_xy(arm, c, bxy)
+                    say('  second wrist view:', c, f2(nb) if nb is not None else 'no arc')
+            if nb is None:
+                say('  bolt %s: no visible tip arc near %s' % (c, f2(bxy)))
                 break
             moved = dist(nb, bxy)
             bxy = nb
@@ -506,7 +561,7 @@ def main():
                 summ('PAIR %s: could not pick nut with either arm' % c)
                 go_home(b)
                 continue
-            H = free_spot(arm, others)
+            H = free_spot(arm, others, home_mid)
             place_on_table(b, H)
             go_home(b)
             o['nut'] = H

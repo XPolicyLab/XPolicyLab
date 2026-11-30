@@ -3,9 +3,10 @@ import numpy as np
 import cv2
 
 T0 = time.time()
-TABLE_Z = 0.765
-HOLDER_H0 = 0.12
-HG = {'h': HOLDER_H0, 'meas': []}
+TABLE_Z = 0.768
+HOLDER_H0 = 0.123
+RIM_RADIUS = 0.031
+HG = {'h': HOLDER_H0}
 TABLE_X = (-0.55, 0.55)
 TABLE_Y = (-0.40, 0.30)
 TABLE_AREA = (TABLE_X[0], TABLE_X[1], TABLE_Y[0], TABLE_Y[1])
@@ -13,16 +14,6 @@ TABLE_AREA = (TABLE_X[0], TABLE_X[1], TABLE_Y[0], TABLE_Y[1])
 def RIMZ():
     return TABLE_Z + HG['h']
 
-def holder_ray_z():
-
-    return TABLE_Z + 0.57 * HG['h']
-
-def note_height(h, src):
-    if h is None or abs(h - HOLDER_H0) > 0.03:
-        return
-    HG['meas'].append(float(h))
-    HG['h'] = float(np.median(HG['meas']))
-    P('holder height %.3f from %s -> using %.3f' % (h, src, HG['h']))
 ST = {'steps': 0, 'limit': 1100}
 KNOWN = []
 HXY = {}
@@ -141,41 +132,307 @@ def loc(prompt, camera='cam_head'):
 
 HOLDER_PROMPTS = ('pen holder', 'orange container', 'orange hexagonal cup', 'pencil cup', 'orange pen holder')
 
-def holder_estimate(near=None, quiet=False):
-    best = None
-    for p in HOLDER_PROMPTS:
-        try:
-            g = robo.segment(p)
-        except Exception as e:
-            P('segment error', p, str(e)[:60])
-            continue
-        if not g.found or g.centroid is None:
-            continue
-        c = head_ray(g.centroid[0], g.centroid[1], holder_ray_z())
-        ok_area = 1300 <= g.area_px <= 3600
-        ok_xy = TABLE_AREA[0] < c[0] < TABLE_AREA[1] and TABLE_AREA[2] < c[1] < TABLE_AREA[3]
-        ok_near = near is None or math.hypot(c[0] - near[0], c[1] - near[1]) < 0.06
-        if not quiet:
-            P('holder seg %-20s sc %.2f area %d -> (%.3f,%.3f)%s' % (p, g.score or 0, g.area_px, c[0], c[1],
-                                                                  '' if (ok_area and ok_xy and ok_near) else ' rejected'))
-        if not (ok_area and ok_xy and ok_near):
-            continue
-        if best is None or (g.score or 0) > best[0]:
-            best = ((g.score or 0), float(c[0]), float(c[1]), p, g.area_px)
-        if (g.score or 0) >= 0.75:
-            break
-    if best is None:
+def body_edge(rgb,near,K,T,table,rim):
+    """Intersect the lower front silhouette of an upright orange cup with the table."""
+    hsv=cv2.cvtColor(rgb,cv2.COLOR_RGB2HSV)
+    mask=cv2.inRange(hsv,(9,180,128),(22,255,251))
+    mask=cv2.morphologyEx(mask,cv2.MORPH_OPEN,np.ones((3,3),np.uint8))
+    n,labels,stats,_=cv2.connectedComponentsWithStats(mask)
+    near3=np.r_[near,(table+rim)/2]
+    cam=T[:3,:3].T@(near3-T[:3,3])
+    uv=[-K[0,0]*cam[0]/cam[2]+K[0,2],K[1,1]*cam[1]/cam[2]+K[1,2]]
+    choices=[]
+    for k in range(1,n):
+        x,y,w,h,area=stats[k]
+        if not 250<area<3800 or not 17<=w<=58 or not .78<h/w<2.6:continue
+        if np.linalg.norm([x+w/2-uv[0],y+h/2-uv[1]])>60:continue
+        ys,xs=np.nonzero(labels==k)
+        floor=np.percentile(ys,98)
+        end=xs[ys>=floor-1]
+        if len(end)<4:continue
+        ray=T[:3,:3]@np.array([(np.median(end)-K[0,2])/K[0,0],-(floor-K[1,2])/K[1,1],-1])
+        xy=T[:2,3]+ray[:2]*(table-T[2,3])/ray[2]
+        choices.append((np.linalg.norm(xy-near),xy))
+    if choices:return min(choices,key=lambda r:r[0])[1]
 
-        for p in HOLDER_PROMPTS:
-            s = loc(p)
-            if s is None:
-                continue
-            if s.views >= 2 and s.height_m is not None and abs(s.height_m - HOLDER_H0) < 0.03:
-                P('holder from locate', p, f3(s.center_xyz))
-                note_height(s.height_m, 'locate')
-                return (s.center_xyz[0], s.center_xyz[1])
+
+def visible_rim(near=None):
+    img = np.asarray(robo.image('cam_head'))[:, :, :3].astype(np.uint8)
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    mask = cv2.inRange(hsv, (8,80,190), (30,255,255))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3,3), np.uint8))
+    contours, tree = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    options = []
+    if tree is None:
         return None
-    return (best[1], best[2])
+    for contour, node in zip(contours, tree[0]):
+        if node[3] < 0 or cv2.contourArea(contour) < 50:
+            continue
+        pixels = contour[:,0,:].astype(float)
+        pts = head_rays(pixels[:,1], pixels[:,0], RIMZ())[:,:2].astype(np.float32)
+        m = cv2.moments(pts)
+        radius = math.sqrt(abs(m['m00']) / math.pi)
+        if not 0.65 * RIM_RADIUS < radius < 1.4 * RIM_RADIUS:
+            continue
+        xy = np.array([m['m10'],m['m01']])/m['m00']
+        if near is None or np.linalg.norm(xy - near) < 2 * RIM_RADIUS:
+            options.append((abs(radius - RIM_RADIUS), xy, radius, pts))
+    if options:
+        _, xy, radius, pts = min(options, key=lambda value:value[0])
+        HG['radius'] = radius
+        HG['last_polygon'] = pts - xy
+        return tuple(xy)
+    return None
+
+def shaft_corridor(views,center,polygon,width,rim,preferred,slope=None):
+    """Estimate vertical clearance beside seated broad markers from paired RGB."""
+    scale=.0015
+    grid=np.arange(-36,37)*scale
+    X,Y=np.meshgrid(grid,grid)
+    span=36
+    inside=np.zeros(X.shape,np.uint8)
+    cv2.fillPoly(inside,[np.rint(polygon/scale+span).astype(np.int32)],1)
+    wall=cv2.distanceTransform(inside,cv2.DIST_L2,5)*scale
+    # Reconstruct only marker colours present in both simultaneous views.
+    hsv_views=[(cv2.cvtColor(img,cv2.COLOR_RGB2HSV),T,K) for img,T,K in views]
+    worst=np.full(X.shape,.060)
+    covered=[]
+    radial=np.maximum(np.hypot(X,Y),.005)
+    levels=(.003,.018,.035,.052,.070,.090)
+    for dz in levels:
+        world=np.column_stack([center[0]+X.ravel(),center[1]+Y.ravel(),np.full(X.size,rim+dz)])
+        colors=[]
+        for im,T,K in hsv_views:
+            c=np.einsum('ij,jk->ik',world-T[:3,3],T[:3,:3])
+            col=np.rint(-K[0,0]*c[:,0]/c[:,2]+K[0,2]).astype(int)
+            row=np.rint(K[1,1]*c[:,1]/c[:,2]+K[1,2]).astype(int)
+            h,s,v=im[row.clip(0,im.shape[0]-1),col.clip(0,im.shape[1]-1)].T
+            valid=(col>=0)&(col<im.shape[1])&(row>=0)&(row<im.shape[0])&(c[:,2]<0)
+            colors.append((valid*((h>=85)&(h<=110)&(s>=22)&(v>=85)).astype(int)+
+                           2*valid*((h>=119)&(h<=174)&(s>=48)&(v>=34)).astype(int)).reshape(X.shape))
+        obstacle=(colors[0]!=0)&(colors[0]==colors[1])
+        covered.append(int(obstacle.sum()))
+        if not obstacle.any():
+            continue
+        dist=cv2.distanceTransform((~obstacle).astype(np.uint8),cv2.DIST_L2,5)*scale
+        # With the usual outward lean, the upper shaft travels further from the center.
+        sx,sy=(.15*X/radial,.15*Y/radial) if slope is None else slope
+        ix=np.rint((X+dz*sx)/scale+span).astype(int).clip(0,2*span)
+        iy=np.rint((Y+dz*sy)/scale+span).astype(int).clip(0,2*span)
+        worst=np.minimum(worst,dist[iy,ix])
+    if sum(n>=12 for n in covered)<2:
+        return
+    margin=np.minimum(wall,worst)
+    viable=wall>=width/2+.001
+    if not viable.any():
+        return
+    near=np.hypot(X-preferred[0],Y-preferred[1])
+    i=np.argmax(np.where(viable, np.minimum(margin,.84*width)-.13*near,-1.))
+    out=np.array([X.ravel()[i],Y.ravel()[i]])
+    col,row=np.rint(preferred/scale+span).astype(int).clip(0,2*span)
+    return out,float(margin.ravel()[i]),float(margin[row,col]),covered
+
+def pen_slice(hsv_views,world,shape):
+    sensors=[]
+    for im,T,K in hsv_views:
+        c=np.einsum('ij,jk->ik',world-T[:3,3],T[:3,:3])
+        col=np.rint(-K[0,0]*c[:,0]/c[:,2]+K[0,2]).astype(int)
+        row=np.rint(K[1,1]*c[:,1]/c[:,2]+K[1,2]).astype(int)
+        h,s,v=im[row.clip(0,im.shape[0]-1),col.clip(0,im.shape[1]-1)].T
+        valid=(col>=0)&(col<im.shape[1])&(row>=0)&(row<im.shape[0])&(c[:,2]<0)
+        color=np.zeros(len(c),np.uint8)
+        color[(h>=82)&(h<=110)&(s>=22)&(v>=85)]=1
+        color[(h>=119)&(h<=174)&(s>=48)&(v>=34)]=2
+        color[(h>=19)&(h<=34)&(s>=28)&(v>=150)]=3
+        color[(s<50)&(v<75)]=4
+        color[(s<26)&(v>205)]=5
+        color[~valid]=0
+        sensors.append(color)
+    return np.where(sensors[0]==sensors[1],sensors[0],0).reshape(shape)
+
+def seated_marker(views,center,radius,rim,color,remembered):
+    """Estimate a retained marker's centre near the lip from the current RGB pair."""
+    step=.0015
+    grid=np.arange(-33,34)*step
+    X,Y=np.meshgrid(grid,grid)
+    hsv=[(cv2.cvtColor(im,cv2.COLOR_RGB2HSV),t,k) for im,t,k in views]
+    expected=1 if color=='blue' else 2
+    found=[]
+    for dz in (.004,.011,.018,.025,.032):
+        xyz=np.column_stack([X.ravel()+center[0],Y.ravel()+center[1],np.full(X.size,rim+dz)])
+        seen=pen_slice(hsv,xyz,X.shape)
+        mask=((seen==expected)&(np.hypot(X,Y)<radius+.011)).astype(np.uint8)
+        n,lab,stats,_=cv2.connectedComponentsWithStats(mask)
+        if n<2:continue
+        best=1+np.argmax(stats[1:,cv2.CC_STAT_AREA])
+        area=stats[best,cv2.CC_STAT_AREA]
+        if area<22 or area*step*step>.00135:continue
+        rows,cols=np.where(lab==best)
+        found.append([np.median(grid[cols]),np.median(grid[rows])])
+    if len(found)>=2:
+        xy=np.median(found,axis=0)
+        if np.median(np.linalg.norm(np.asarray(found)-xy,axis=1))<.012:return xy
+    if remembered is None:return
+    # A single camera may see only a patch close to the tall marker's cap.
+    # Count colour near the recorded release, never extrapolating from the layout.
+    for img,T,K in views:
+        hsv=cv2.cvtColor(img,cv2.COLOR_RGB2HSV)
+        for dz in (.010,.035,.060):
+            p=T[:3,:3].T@(np.r_[center+remembered,rim+dz]-T[:3,3])
+            if p[2]>=0:continue
+            col=int(round(-K[0,0]*p[0]/p[2]+K[0,2]));row=int(round(K[1,1]*p[1]/p[2]+K[1,2]))
+            b=int(np.clip(K[0,0]*.009/abs(p[2]),4,24))
+            if not b<=col<img.shape[1]-b or not b<=row<img.shape[0]-b:continue
+            h,s,v=hsv[row-b:row+b+1,col-b:col+b+1].transpose(2,0,1)
+            pixels=((h>=82)&(h<=110)&(s>=22)&(v>=85)) if color=='blue' else ((h>=119)&(h<=174)&(s>=48)&(v>=34))
+            if np.mean(pixels)>.15:return remembered
+
+
+def broad_passage(views,center,polygon,width,rim,preferred,yaws,rejected=None,resident=None):
+    """Fit a measured marker cross-section through the observed occupied mouth."""
+    scale=.0015
+    grid=np.arange(-38,39)*scale
+    X,Y=np.meshgrid(grid,grid)
+    inside=np.zeros(X.shape,np.uint8)
+    cv2.fillPoly(inside,[np.rint(polygon/scale+38).astype(np.int32)],1)
+    cells=[]
+    hsv=[(cv2.cvtColor(im,cv2.COLOR_RGB2HSV),T,K) for im,T,K in views]
+    for dz in (.006,.022,.040,.060,.080):
+        world=np.column_stack([X.ravel()+center[0],Y.ravel()+center[1],np.full(X.size,rim+dz)])
+        cells.append((pen_slice(hsv,world,X.shape)>0).astype(np.float32))
+    if resident is None and sum(np.count_nonzero(c*inside)>14 for c in cells)<2:return
+    baseline=None;choice=None
+    py,px=np.rint(preferred[::-1]/scale+38).astype(int).clip(0,76)
+    dt=np.hypot(X-preferred[0],Y-preferred[1])
+    for rank,yaw in enumerate(yaws):
+        f=hvec_yaw(yaw);s=np.array([f[1],-f[0]])
+        h=int(np.ceil(width/(2*scale)))+1
+        a,b=np.meshgrid(np.arange(-h,h+1)*scale,np.arange(-h,h+1)*scale)
+        # Wide dimension is between the opposing fingers. The second
+        # dimension is the median ratio from reconstructed seated markers.
+        kernel=(((a*f[0]+b*f[1])/(.40*width))**2+
+                ((a*s[0]+b*s[1])/(.50*width))**2<=1).astype(np.float32)
+        kernel/=kernel.sum()
+        wall=cv2.filter2D((1-inside).astype(np.float32),-1,kernel)
+        overlap=np.maximum.reduce([cv2.filter2D(c,-1,kernel) for c in cells])
+        cost=overlap+2.5*wall
+        if resident is not None:
+            other,other_width=resident
+            separation=.87*(width+other_width)/2
+            gap=np.hypot(X-other[0],Y-other[1])
+            cost=cost+1.8*np.maximum(0.,1-gap/separation)
+        if rejected is not None:
+            # The preceding physical attempt jammed here, even if the RGB
+            # pair did not show the contact inside the opaque holder.
+            separation=np.hypot(X-rejected[0],Y-rejected[1])
+            cost=cost+1.25*np.maximum(0.,1-separation/(.70*width))
+        if rank==0:baseline=float(cost[py,px])
+        objective=np.where(inside>0,cost+2.5*dt+.008*rank,np.inf)
+        ij=np.unravel_index(np.argmin(objective),objective.shape)
+        row=(float(objective[ij]),float(cost[ij]),np.array([X[ij],Y[ij]]),yaw)
+        if choice is None or row[0]<choice[0]:choice=row
+    if baseline is None or choice is None or baseline-choice[1]<.075:return
+    return choice[2],choice[3],baseline,choice[1]
+
+
+def open_mouth_target(center, radius, width, preferred, wrist_view=None):
+    """Sample RGB on the fitted rim plane and maximize clearance inside its boundary."""
+    if wrist_view is None:
+        img = np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+        ex, k = CAM['E'], CAM['K']
+    else:
+        img, ex, k = wrist_view
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    n = 81
+    span = radius * 1.25
+    grid = np.linspace(-span, span, n)
+    dx, dy = np.meshgrid(grid, grid)
+    xy = np.column_stack([center[0] + dx.ravel(), center[1] + dy.ravel()])
+    xyz = np.column_stack([xy, np.full(len(xy), RIMZ())])
+    camera = np.einsum('ij,jk->ik', xyz - ex[:3, 3], ex[:3, :3])
+    col = np.rint(k[0,0] * camera[:,0] / -camera[:,2] + k[0,2]).astype(int)
+    row = np.rint(-k[1,1] * camera[:,1] / -camera[:,2] + k[1,2]).astype(int)
+    valid = (camera[:,2] < 0) & (row >= 0) & (row < img.shape[0]) & (col >= 0) & (col < img.shape[1])
+    sampled = hsv[row.clip(0,img.shape[0]-1), col.clip(0,img.shape[1]-1)]
+    # Empty interior is the material of the orange cup. Pens, hands, and
+    # grippers interrupt its surface as seen through the opening.
+    h,s,v = sampled.T
+    free = valid & (h >= 4) & (h <= 20) & (s >= 90) & (v >= 28)
+    scale = 2 * span / (n-1)
+    shape = HG.get('empty_polygon')
+    if shape is None:
+        inside = dx*dx + dy*dy < (0.95*radius)**2
+    else:
+        inside = np.zeros((n,n),np.uint8)
+        cv2.fillPoly(inside,[np.rint((shape + span)/scale).astype(np.int32)],1)
+    free = (free.reshape(n,n) & inside.astype(bool)).astype(np.uint8)
+    distance = cv2.distanceTransform(free,cv2.DIST_L2,5) * scale
+    distance[dx*dx + dy*dy > max(0,0.90*radius - 0.5*width)**2] = 0
+    clearance = float(distance.max())
+    if clearance < (0.40 if wrist_view is not None else 0.56) * width:
+        # The oblique view can hide a gap. A sub-width patch is weak evidence.
+        return None
+    # Among patches that can receive this pen, prefer the less crowded side.
+    acceptable = distance >= min(0.6*width, 0.92*clearance)
+    i = np.argmin(np.where(acceptable, (dx-preferred[0])**2+(dy-preferred[1])**2, np.inf))
+    out = np.array([dx.ravel()[i], dy.ravel()[i]])
+    E('opening RGB free radius %.1f mm, target offset %.1f/%.1f mm' %
+      (1000*clearance, 1000*out[0], 1000*out[1]))
+    return out
+
+def jaw_order(view, center, radius, target, width, yaws, shifts):
+    """Rank existing insertion orientations by clearance around the opening jaws."""
+    img, ex, K = view
+    scale = .001
+    half = int(np.ceil((radius + .055) / scale))
+    axis = np.arange(-half, half + 1) * scale
+    dx, dy = np.meshgrid(axis, axis)
+    world = np.column_stack([center[0]+dx.ravel(),center[1]+dy.ravel(),np.full(dx.size,RIMZ())])
+    cam = np.einsum('ij,jk->ik',world-ex[:3,3],ex[:3,:3])
+    cols = np.rint(K[0,0]*cam[:,0]/-cam[:,2]+K[0,2]).astype(int)
+    rows = np.rint(-K[1,1]*cam[:,1]/-cam[:,2]+K[1,2]).astype(int)
+    valid = (cam[:,2]<0)&(cols>=0)&(cols<img.shape[1])&(rows>=0)&(rows<img.shape[0])
+    hsv = cv2.cvtColor(img,cv2.COLOR_RGB2HSV)
+    h,s,v = hsv[rows.clip(0,img.shape[0]-1),cols.clip(0,img.shape[1]-1)].T
+    # Follow marker colours and dark or white shafts contiguous with the opening.
+    mask = (((h>=82)&(h<=174)&(s>=42))|((s<35)&(v>=198))|(v<=55))&valid
+    mask = cv2.morphologyEx(mask.reshape(dx.shape).astype(np.uint8),cv2.MORPH_OPEN,np.ones((3,3),np.uint8))
+    _, labels = cv2.connectedComponents(mask)
+    ids = np.unique(labels[dx*dx+dy*dy<(.85*radius)**2])
+    occupied = np.isin(labels,ids[ids!=0])
+    if not occupied.any():
+        return list(yaws), []
+    distance = scale*cv2.distanceTransform((~occupied).astype(np.uint8),cv2.DIST_L2,5)
+    scores = []
+    for yaw,shift in zip(yaws,shifts):
+        forward = hvec_yaw(yaw)
+        side = np.array([forward[1],-forward[0]])
+        # Trace both fingers across their opening stroke, including the measured
+        # 8 mm forward extension past the control point.
+        samples = [target-center-shift+f*forward+a*side for f in np.linspace(-.040,.008,9)
+                   for gap in (width/2+np.linspace(0,.009,4)) for a in (gap,-gap)]
+        pix = np.rint(np.array(samples)/scale).astype(int)+half
+        clear = distance[pix[:,1].clip(0,2*half),pix[:,0].clip(0,2*half)]
+        scores.append(float(np.mean(np.minimum(clear,.012))))
+    order = sorted(range(len(yaws)),key=lambda i:-scores[i])
+    # Preserve the original order for ties within the width of two sampled pixels.
+    if scores[order[0]]-scores[0]<.002:
+        return list(yaws),scores
+    return [yaws[i] for i in order],scores
+
+def holder_estimate(near=None, quiet=False):
+    xy = visible_rim(near)
+    if xy is not None:
+        return xy
+    marker = robo.segment('pen holder opening midpoint: RGB landmark')
+    if marker.found and marker.centroid is not None:
+        c = head_ray(*marker.centroid, RIMZ())
+        return (float(c[0]), float(c[1]))
+    for prompt in HOLDER_PROMPTS:
+        s = loc(prompt)
+        if s and s.views >= 2 and s.height_m and abs(s.height_m-HOLDER_H0) < 0.03:
+            return tuple(s.center_xyz[:2])
+    return None
 
 def right_yaw_to(x, y):
     return math.degrees(math.atan2(-(x - 0.30), (y + 0.45)))
@@ -221,29 +478,6 @@ def pick_target(pens):
             best = (c, (sx, sy))
     return best[1]
 
-def holder_look(hxy):
-    hx, hy = hxy
-    m = mv([hx, hy - 0.03, 0.985], 'right', pitch=55, yaw=right_yaw_to(hx, hy), roll=0, path='auto', tag='hlook')
-    if not moved(m, 0.03):
-        return None
-    best = None
-    for p in HOLDER_PROMPTS[:3]:
-        for cam in ('cam_right_wrist', 'cam_head'):
-            s = loc(p, camera=cam)
-            if s is None or s.views < 2 or s.height_m is None or abs(s.height_m - HOLDER_H0) > 0.03:
-                continue
-            if s.note:
-                continue
-            c = s.center_xyz
-            if math.hypot(c[0] - hx, c[1] - hy) > 0.04:
-                continue
-            note_height(s.height_m, cam)
-            best = (c[0], c[1])
-            break
-        if best:
-            break
-    return best
-
 HOLD = {}
 
 LADDER = ((10, 0.805), (15, 0.810), (25, 0.815), (35, 0.825), (50, 0.845))
@@ -271,10 +505,14 @@ def grab_holder(hx, hy, ladder):
 def hold_holder(hxy, target):
     hx, hy = hxy
     grip('right', robo.OPEN)
-    h2 = holder_look(hxy)
+    h2 = visible_rim(np.asarray(hxy))
     if h2 is not None:
         E('holder seen from above at (%.3f,%.3f) (head said (%.3f,%.3f))' % (h2[0], h2[1], hx, hy))
         hx, hy = h2
+        img=np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+        foot=body_edge(img,np.asarray(h2),CAM['K'],CAM['E'],TABLE_Z,RIMZ())
+        if foot is not None:
+            HG['foot_to_rim']=np.asarray(h2)-foot
     grasped = grab_holder(hx, hy, LADDER)
     if grasped is None:
         home('right')
@@ -419,6 +657,21 @@ def forget(x, y, r=0.06):
         if math.hypot(k['x'] - x, k['y'] - y) < r:
             KNOWN.remove(k)
 
+def still_visible_on_table(rgb,q,project,table):
+    """Confirm both halves of an earlier dark shaft in the current head frame."""
+    d=math.radians(q['d'])
+    hits=[]
+    for t in np.linspace(-.39,.39,13):
+        pos=[q['x']+t*q['L']*math.cos(d),q['y']+t*q['L']*math.sin(d),table+.009]
+        rc=project(pos)
+        if rc is None:return False
+        r,c=np.rint(rc).astype(int)
+        if not (2<=r<rgb.shape[0]-2 and 2<=c<rgb.shape[1]-2):return False
+        patch=rgb[r-2:r+3,c-2:c+3]
+        hits.append(np.mean(patch.max(axis=2)<66)>=.19)
+    return sum(hits)>=8 and sum(hits[:6])>=3 and sum(hits[-6:])>=3
+
+
 def detect_pens(hxy, prompts=PEN_PROMPTS, quiet=False):
     pens = []
     for p in prompts:
@@ -476,21 +729,176 @@ def refine(q):
         return q['x'] + dv[0], q['y'] + dv[1], d2
     return None
 
-def s_top(q):
-    if is_thick(q):
-        L = min(max(q['L'] or 0.15, 0.13), 0.19)
-        return max(0.0, L / 2.0 - 0.040)
-    return 0.0
+def register_rim(view,center,radius,polygon,rim_z):
+    """Match this episode's empty rim to bright orange edges in the current wrist RGB."""
+    img,T,K=view
+    scale=.0015
+    axis=np.arange(-70,71)*scale
+    dx,dy=np.meshgrid(axis,axis)
+    world=np.column_stack([center[0]+dx.ravel(),center[1]+dy.ravel(),np.full(dx.size,rim_z)])
+    c=np.einsum('ij,jk->ik',world-T[:3,3],T[:3,:3])
+    col=np.rint(-K[0,0]*c[:,0]/c[:,2]+K[0,2]).astype(int)
+    row=np.rint(K[1,1]*c[:,1]/c[:,2]+K[1,2]).astype(int)
+    valid=(row>=0)&(row<img.shape[0])&(col>=0)&(col<img.shape[1])&(c[:,2]<0)
+    hsv=cv2.cvtColor(img,cv2.COLOR_RGB2HSV)
+    h,s,v=hsv[row.clip(0,img.shape[0]-1),col.clip(0,img.shape[1]-1)].T
+    orange=((h>=7)&(h<=25)&(s>=70)&(v>=155)&valid).reshape(dx.shape).astype(np.uint8)
+    boundary=cv2.morphologyEx(orange,cv2.MORPH_GRADIENT,np.ones((3,3),np.uint8))
+    dist=cv2.distanceTransform((1-boundary).astype(np.uint8),cv2.DIST_L2,5)
+    support=np.exp(-.5*(dist/1.4)**2).astype(np.float32)
+    half=int(np.ceil(1.25*radius/scale))
+    best=None
+    for theta in np.deg2rad([0,12,-12,24,-24]):
+        cs,sn=np.cos(theta),np.sin(theta)
+        shape=np.asarray(polygon)@np.array([[cs,sn],[-sn,cs]])
+        template=np.zeros((2*half+1,2*half+1),np.uint8)
+        cv2.polylines(template,[np.rint(shape/scale+half).astype(np.int32)],True,1,1)
+        if template.sum()<24:continue
+        scores=cv2.matchTemplate(support,template.astype(np.float32),cv2.TM_CCORR)/template.sum()
+        ii,jj=np.indices(scores.shape);delta=np.hypot(ii+half-70,jj+half-70)*scale
+        scores[delta>.074]=-1.
+        merit=scores-.06*delta/.074
+        j,i=np.unravel_index(np.argmax(merit),scores.shape)
+        if best is None or merit[j,i]>best[0]:
+            best=(float(merit[j,i]),float(scores[j,i]),scale*np.array([i+half-70,j+half-70]),shape)
+    if best is None or best[1]<.76:return
+    return center+best[2],best[3],best[1]
 
-def try_top_grasp(q, s_off, pitches=(90,), log=True):
+def partial_rim(view,center,radius,polygon,rim,anchor):
+    """Fit the visible portion of the mouth when standing shafts occlude its rim."""
+    img,T,K=view
+    scale=.0015
+    grid=np.arange(-54,55)*scale
+    dx,dy=np.meshgrid(grid,grid)
+    xyz=np.column_stack([dx.ravel()+center[0],dy.ravel()+center[1],np.full(dx.size,rim)])
+    c=np.einsum('ij,jk->ik',xyz-T[:3,3],T[:3,:3])
+    x=np.rint(-K[0,0]*c[:,0]/c[:,2]+K[0,2]).astype(int)
+    y=np.rint(K[1,1]*c[:,1]/c[:,2]+K[1,2]).astype(int)
+    valid=(c[:,2]<0)&(x>=0)&(y>=0)&(x<img.shape[1])&(y<img.shape[0])
+    raw=cv2.cvtColor(img,cv2.COLOR_RGB2HSV)
+    h,s,v=raw[y.clip(0,img.shape[0]-1),x.clip(0,img.shape[1]-1)].T
+    orange=((h>=7)&(h<=25)&(s>=70)&(v>=155)&valid).reshape(dx.shape).astype(np.uint8)
+    edge=cv2.morphologyEx(orange,cv2.MORPH_GRADIENT,np.ones((3,3),np.uint8))
+    distances=cv2.distanceTransform(1-edge,cv2.DIST_L2,5)
+    support=np.exp(-.5*(distances/1.4)**2).astype(np.float32)
+    occluded=((h>=80)&(s>=40))|((s<55)&((v<80)|(v>193)))|((h>=19)&(h<=36)&(v>=185)&(s<180))
+    visible=(valid & ~occluded).reshape(dx.shape).astype(np.float32)
+    half=int(np.ceil(1.25*radius/scale))
+    best=None
+    for deg in (0,12,-12,24,-24):
+        th=np.deg2rad(deg)
+        shape=np.asarray(polygon)@np.array([[np.cos(th),np.sin(th)],[-np.sin(th),np.cos(th)]])
+        template=np.zeros((2*half+1,2*half+1),np.uint8)
+        cv2.polylines(template,[np.rint(shape/scale+half).astype(np.int32)],True,1,1)
+        kernel=template.astype(np.float32)
+        n=kernel.sum()
+        if n<24:continue
+        count=cv2.matchTemplate(visible,kernel,cv2.TM_CCORR)
+        match=cv2.matchTemplate(visible*support,kernel,cv2.TM_CCORR)/np.maximum(count,1)
+        j,i=np.indices(count.shape)
+        delta=np.hypot((i+half-54)*scale+center[0]-anchor[0],(j+half-54)*scale+center[1]-anchor[1])
+        merit=match+.14*count/n-.08*delta/.025
+        merit[(count<.42*n)|(delta>.025)]=-1
+        y,x=np.unravel_index(np.argmax(merit),merit.shape)
+        if match[y,x]<.82 or merit[y,x]<0:continue
+        if best is None or merit[y,x]>best[0]:
+            best=(merit[y,x],center+scale*np.array([x+half-54,y+half-54]),shape,float(match[y,x]),float(count[y,x]/n))
+    if best:return best[1:]
+
+
+def look_into_holder(hxy):
+    # Inspect from above with an empty wrist so seated pens do not hide their
+    # neighbours through parallax. Cache only this episode's RGB and pose.
+    off, look = wrist_calib()
+    center = np.asarray(hxy) + HG.get('empty_rim_offset', 0.0)
+    for pitch, yaw, z in ((45,-70,1.04),(30,-70,1.04)):
+        R = rotm(pitch, yaw, 0)
+        o, d = R @ off, R @ look
+        t = (RIMZ() - z - o[2]) / d[2]
+        xy = center - o[:2] - t*d[:2]
+        m = mv([xy[0],xy[1],z], ARMS['a'], gripper=robo.OPEN, pitch=pitch,yaw=yaw,roll=0,path='auto',tag='rim-view')
+        if moved(m, .018):
+            cam = WRIST()
+            meta = robo.camera_meta(cam)
+            HG['wrist_view'] = (np.asarray(robo.image(cam))[:,:,:3].astype(np.uint8),
+                                np.asarray(meta['extrinsic_matrix']), np.asarray(meta['intrinsic_matrix']))
+            HG['before_grasp_rgb'] = np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+            poly=HG.get('empty_polygon')
+            if poly is not None:
+                radius=HG.get('empty_radius',RIM_RADIUS)
+                wrist_hit=register_rim(HG['wrist_view'],center,radius,poly,RIMZ())
+                head_hit=register_rim((HG['before_grasp_rgb'],CAM['E'],CAM['K']),center,radius,poly,RIMZ())
+                if wrist_hit is None:
+                    head=(HG['before_grasp_rgb'],CAM['E'],CAM['K'])
+                    partial=partial_rim(HG['wrist_view'],center,radius,poly,RIMZ(),head_hit[0] if head_hit else center)
+                    if partial is not None:
+                        confirmation=head_hit or partial_rim(head,center,radius,poly,RIMZ(),partial[0])
+                        if confirmation is not None and np.linalg.norm(partial[0]-confirmation[0])<.010:
+                            wrist_hit=partial[:3]
+                            head_hit=confirmation[:3]
+                            E('occluded rim confirmed at %.0f percent visible' % (100*partial[3]))
+                HG['rim_verified']=wrist_hit is not None
+                if wrist_hit is not None:
+                    xy,shape,conf=wrist_hit
+                    shift=np.linalg.norm(xy-center)
+                    both=head_hit is not None and np.linalg.norm(head_hit[0]-xy)<.014
+                    if both or (shift<.026 and conf>.82):
+                        if both: xy=(xy+head_hit[0])/2
+                        HG['empty_rim_offset']=xy-np.asarray(hxy)
+                        HG['empty_polygon']=shape
+                        E('current rim registered %.0f mm from cached center%s' %
+                          (1000*shift,' in both views' if both else ' in wrist'))
+                    elif shift>.026:
+                        HG['rim_verified']=False
+            E('wrist rim inspection pitch %d' % pitch)
+            return True
+
+def upper_grasp_offset(profile,q):
+    """Find a straight, thick-enough contact band nearer the upper end."""
+    step=profile['step']
+    width=profile['wid']
+    sign=np.sign(profile['u']@unit(q['d']))
+    if sign==0:return
+    s=sign*(profile['lo']+(np.arange(len(width))+.5)*step-(profile['hi']+profile['lo'])/2)
+    center_width=np.median(width[np.abs(s)<.013])
+    max_s=min(.044,profile['L']/2-.022)
+    if center_width<.006:return
+    for offset in np.arange(max_s,.017,-step):
+        band=width[np.abs(s-offset)<.008]
+        if len(band)>=4 and np.min(band)>.76*center_width and np.ptp(band)<.0055:
+            return float(offset)
+
+
+def s_top(q):
+    thick = is_thick(q)
+    length = min(max(q['L'] or 0.15, 0.13), 0.19)
+    normal = max(0.0, length/2 - 0.040) if thick else 0.0
+    if len(PLACED_OFFSETS) < 2:
+        return normal
+    if not thick and length < .165:
+        return q.get('upper_grasp',normal)
+    # Crowded insertions can hang up after release. Leave more pen below
+    # the grasp so gravity has a shorter distance to settle it into the cup.
+    width = q['W'] or (.030 if thick else .015)
+    reserve = max(.018,.8*width)
+    extra = min(.025,1.5*width)
+    return max(normal,min(length/2-reserve,normal+extra))
+
+def short_thin(q):
+    return not is_thick(q) and (q['L'] or 0.15) < 0.165
+
+def try_top_grasp(q, s_off, pitches=(90,), log=True, yaw_offset=0., avoid_cup=None):
     x, y, d = q['x'], q['y'], q['d']
     w = min(max(q['W'] or 0.03, 0.015), 0.035)
-    op = min(max((w + 0.03 - 0.002) / 0.109, 0.35), 0.6)
+    op = min(max((w + 0.03 - 0.007) / 0.071, 0.35), 0.6)
     zg = max(0.7805, (q['top'] or 0.78) - 0.014)
     grip(ARMS['a'], robo.OPEN, opening=op)
+    shallow = not is_thick(q) and (q['L'] or 0.15) >= 0.165
+    if shallow and 80 in pitches:
+        pitches = (80,) + tuple(p for p in pitches if p != 80)
     reach = False
     for pitch in pitches:
-        yaw = nang(d - 90.0)
+        yaw = nang(d - 90.0+yaw_offset)
         u = unit(d)
         gx, gy = x + s_off * u[0], y + s_off * u[1]
         pre = None
@@ -505,12 +913,19 @@ def try_top_grasp(q, s_off, pitches=(90,), log=True):
         r = refine(dict(q, x=x, y=y, d=d))
         if r is not None:
             x, y, d = r
-            yaw = nang(d - 90.0)
+            yaw = nang(d - 90.0+yaw_offset)
             u = unit(d)
             gx, gy = x + s_off * u[0], y + s_off * u[1]
             mv([gx, gy, pre], ARMS['a'], pitch=pitch, yaw=yaw, roll=0, path='line', tag='align')
+        if avoid_cup is not None:
+            across=unit(d+yaw_offset+90.)
+            pt=np.array([gx,gy])
+            if seg_point_dist(np.asarray(avoid_cup),pt-.09*across,pt+.09*across)<.065:
+                E('refined shaft would put the rail on the holder')
+                return None
         zgp = zg if pitch >= 89 else zg + 0.003
-        m = mv([gx, gy, zgp], ARMS['a'], pitch=pitch, yaw=yaw, roll=0, path='line', tag='down')
+        descent = zgp + (0.004 if shallow and pitch == 80 else 0)
+        m = mv([gx, gy, descent], ARMS['a'], pitch=pitch, yaw=yaw, roll=0, path='line', tag='down')
         if m.ik_error:
             m = mv([gx, gy, zgp + 0.004], ARMS['a'], pitch=pitch, yaw=yaw, roll=0, path='line', tag='down2')
         if m.ik_error:
@@ -561,7 +976,7 @@ def drag_closer(q, others):
         return None
     tx, ty = cands[0]
     w = min(max(q['W'] or 0.03, 0.015), 0.035)
-    op = min(max((w + 0.03 - 0.002) / 0.109, 0.35), 0.6)
+    op = min(max((w + 0.03 - 0.007) / 0.071, 0.35), 0.6)
     zg = max(0.7805, (q['top'] or 0.78) - 0.014)
     grip(ARMS['a'], robo.OPEN, opening=op)
     got = None
@@ -811,6 +1226,11 @@ def tip_look(q):
         E('tip look: no view pose reachable for %s; the easier end goes down: d %.0f' % (q['prompt'], q['d']))
         return False
     pr = pen_profile(q)
+    if pr is not None and pr['ends_ok'] and pr['W'] < 0.022 and (q['L'] or pr['L']) < 0.165:
+        midpoint = pr['c'] + pr['u'] * (pr['lo'] + pr['hi']) / 2
+        if np.linalg.norm(midpoint - [q['x'], q['y']]) < 0.02:
+            q['x'], q['y'] = map(float, midpoint)
+            q['L'], q['W'] = pr['L'], pr['W']
     side, margin, cue = (0, 0.0, 'none') if pr is None else tip_end(pr)
     if pr is None or side == 0 or not pr['ends_ok']:
 
@@ -827,6 +1247,11 @@ def tip_look(q):
         q['sure'] = True
         E('tip look %s: clip / cap at the %s end (%s, margin %.2f): d %.0f -> %.0f (L %.3f W %.3f)' % (
             q['prompt'], 'lo' if side > 0 else 'hi', cue, margin, d_old, q['d'], pr['L'], pr['W']))
+    if pr is not None and pr['ends_ok'] and (q['L'] or pr['L'])<.165 and pr['W']<.022 and len(PLACED_OFFSETS)>=2:
+        upper=upper_grasp_offset(pr,q)
+        if upper is not None:
+            q['upper_grasp']=upper
+            E('measured an upper contact band %.0f mm from midpoint' % (1000*upper))
     k = known_near(q)
     if k is not None:
         k['d'], k['sure'] = q['d'], True
@@ -834,31 +1259,28 @@ def tip_look(q):
         KNOWN.append(dict(x=q['x'], y=q['y'], d=q['d'], sure=True))
     return True
 
-FL = {'z': TABLE_Z + 0.02, 'meas': False}
+FL = {'z': TABLE_Z, 'meas': False}
 
 def bot_target():
     return FL['z'] + 0.009
 
-SLOTS = {'thick': ((0.014, 0.010), (-0.013, 0.010), (-0.004, -0.017), (-0.020, -0.012)),
-         'thin': ((0.010, -0.020), (-0.018, -0.016), (-0.021, 0.006), (0.017, -0.011))}
-USED = {'thick': 0, 'thin': 0}
+PLACED_OFFSETS = []
 TOPS = []
 
 def ins_yaws(kind, w, hxy):
     nat = yaw_to(hxy[0], hxy[1])
     if kind == 'thick':
 
-        first = 0.0 if w < 0.029 else -90.0 * SG()
+        # The two wide markers measured 28–32 mm in successful public traces.
+        # Keep the observed broad-first heading throughout that width band.
+        paired = not HG.get('long_pair') and len(PLACED_OFFSETS)<2 and w>=.026
+        first = -90.0*SG() if paired or w>=.029 else 0.0
         return (first, first + 12.0 * SG() if abs(first) > 45 else first - 12.0 * SG(), nat, nat - 20.0 * SG())
     return (nat, nat - 20.0 * SG(), nat + 20.0 * SG(), -90.0 * SG())
 
 REL_OPEN = 0.85
 LEAN = 10.0
 
-FSLOTS = {'thick': ((0.007, -0.0135), (0.007, 0.0135), (-0.010, 0.000), (0.000, 0.000)),
-          'thin': ((-0.016, -0.010), (-0.016, 0.010), (0.000, 0.000), (-0.008, 0.000))}
-
-CAV = (-0.005, -0.010)
 LDIR = {}
 
 def far_dir():
@@ -1024,7 +1446,6 @@ def fix_tilt(q, th, delta, below, L, w):
     return float(a)
 
 CNT = {'in': 0}
-EARLY_RELEASE = False
 
 def leave_pen(fz):
     st = ME()
@@ -1045,11 +1466,43 @@ def leave_pen(fz):
     E('leave: could not back out first; lifting')
     leave_pen_lift(fz)
 
+def withdraw_before_lifting(views,st,width):
+    # Check both jaw rails against the pre-grasp stereo view. A projecting
+    # clip can follow the opening fingers up even after the new pen drops.
+    R=rotm(st.pitch,st.yaw,st.roll)
+    xx,yy,zz=np.meshgrid(np.arange(-.043,.012,.004),[-.004,0,.004],[-.005,0,.005])
+    rails=[]
+    for side in (-1,1):
+        points=np.column_stack([xx.ravel(),yy.ravel()+side*(width/2+.003),zz.ravel()])
+        rails.append(np.einsum('ij,kj->ik',points,R)+st.tcp_pos)
+    start=np.vstack(rails)
+    forward=R[:,0].copy()
+    forward[2]=0
+    forward/=np.linalg.norm(forward)
+    hsv=[(cv2.cvtColor(im,cv2.COLOR_RGB2HSV),T,K) for im,T,K in views]
+    for im,_,_ in hsv:
+        im[:,:,1][im[:,:,2]<48]=0
+    up=np.arange(.004,.084,.004)
+    back=np.arange(.004,.064,.004)
+    shifts=np.vstack([up[:,None]*np.array([0,0,1]),-back[:,None]*forward,
+                      -.060*forward+up[:,None]*np.array([0,0,1])])
+    probes=start[None]+shifts[:,None]
+    seen=pen_slice(hsv,probes.reshape(-1,3),probes.shape[:2])
+    risk=(seen>0).mean(axis=1)
+    straight,retreat,after=np.split(risk,[len(up),len(up)+len(back)])
+    if (straight.mean()>.009 and straight.max()>.035 and retreat.mean()<.65*straight.mean()
+            and max(retreat.max(),after.max())<.8*straight.max()):
+        target=np.asarray(st.tcp_pos)-.060*forward
+        m=mv(target.tolist(),ARMS['a'],path='line',tag='withdraw-before-lift')
+        if moved(m,.012):
+            E('withdrew open fingers before lifting past the seated shaft')
+
+
 def leave_pen_lift(fz):
     st = ME()
     c0 = st.tcp_pos
     h = hvec_yaw(st.yaw)
-    top = TOPS[-1] if TOPS else fz + 0.05
+    top = max(TOPS) if TOPS else fz + 0.05
     zc = None
     for zt in (top + 0.075, top + 0.06, top + 0.045, top + 0.03):
         if zt <= c0[2] + 0.005:
@@ -1088,6 +1541,458 @@ def carry(xyz, pitch, yaw, tag):
         if moved(m, 0.02):
             return m
     return mv(xyz, ARMS['a'], gripper=robo.CLOSE, pitch=pitch, yaw=yaw, roll=0, path='auto', tag=tag)
+
+def shaft_plane(rgb, K, pose, tcp, color):
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    lo, hi = ((119,48,34),(174,255,255)) if color=='purple' else ((82,25,90),(110,255,255))
+    mask = cv2.inRange(hsv, lo, hi)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3,3),np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    local = pose[:3,:3].T @ (tcp - pose[:3,3])
+    centre = np.array([-K[0,0]*local[0]/local[2]+K[0,2], K[1,1]*local[1]/local[2]+K[1,2]])
+    options = []
+    for i in range(1,n):
+        x,y,w,h,area = stats[i]
+        if area < 60 or max(w,h) < 20:
+            continue
+        distance = np.linalg.norm(np.maximum([x-centre[0],y-centre[1]],0)+np.maximum([centre[0]-x-w,centre[1]-y-h],0))
+        if distance < 20:
+            options.append((distance,-area,i))
+    if not options:
+        return
+    rows,cols = np.nonzero(labels == min(options)[2])
+    points = np.column_stack([cols,rows])
+    center = points.mean(axis=0)
+    vals, axes = np.linalg.eigh(np.cov((points-center).T))
+    if vals[1] < 2.8*vals[0]:
+        return
+    t,s = (points-center)@axes[:,1],(points-center)@axes[:,0]
+    edges=np.linspace(*np.percentile(t,[4,96]),13)
+    mid=[]
+    for low,high in zip(edges,edges[1:]):
+        use=(t>=low)&(t<high)
+        if use.sum()<5:continue
+        mid.append(center + axes[:,1]*np.mean(t[use])+axes[:,0]*np.mean(np.percentile(s[use],[5,95])))
+    if len(mid)<7:return
+    mid=np.array(mid)
+    vx,vy,x0,y0=cv2.fitLine(mid.astype(np.float32),cv2.DIST_HUBER,0,.01,.01).ravel()
+    def direction(x,y):
+        return pose[:3,:3]@np.array([(x-K[0,2])/K[0,0],-(y-K[1,2])/K[1,1],-1.])
+    normal=np.cross(direction(x0,y0),direction(x0+vx*60,y0+vy*60))
+    normal/=np.linalg.norm(normal)
+    return normal,float(normal@pose[:3,3])
+
+
+def visible_held_marker(rgb,K,T,tcp,across,color,width,length):
+    """Measure the exposed lower end in a head RGB and the fitted grasp plane."""
+    hsv=cv2.cvtColor(rgb,cv2.COLOR_RGB2HSV)
+    lo,hi=(((82,20,85),(111,255,255)) if color=='blue' else ((119,43,34),(174,255,255)))
+    mask=cv2.inRange(hsv,lo,hi)
+    rows,cols=np.nonzero(mask)
+    if len(rows)<36:return
+    dirs=np.einsum('ij,kj->ik',np.column_stack([(cols-K[0,2])/K[0,0],-(rows-K[1,2])/K[1,1],-np.ones(len(rows))]),T[:3,:3])
+    divisor=np.einsum("ij,j->i",dirs,across)
+    good=np.abs(divisor)>.42
+    t=np.divide((tcp-T[:3,3])@across,divisor,out=np.zeros_like(divisor),where=good)
+    pts=T[:3,3]+dirs*t[:,None]
+    dxy=np.linalg.norm(pts[:,:2]-tcp[:2],axis=1)
+    valid=good&(t>0)&(dxy<max(.075,length*.62))&(pts[:,2]>tcp[2]-1.06*length)&(pts[:,2]<tcp[2]+.78*length)
+    groups=np.zeros(mask.shape,np.uint8)
+    groups[rows[valid],cols[valid]]=1
+    n,labels,stats,_=cv2.connectedComponentsWithStats(groups)
+    pieces=[k for k in range(1,n) if stats[k,cv2.CC_STAT_AREA]>=16]
+    if not pieces:return
+    selected=np.isin(labels[rows,cols],pieces)
+    points=pts[selected]
+    if len(points)<60:return
+    z=points[:,2];low,high=np.percentile(z,[1,99])
+    if not .65*length<high-low<1.27*length or low>tcp[2]-.025:return
+    # Find the centre of each horizontal slice; the fingers can hide the middle.
+    mids=[]
+    for a in np.arange(low+.002,high-.002,.005):
+        section=points[(z>=a)&(z<a+.005)]
+        if len(section)>=4:
+            mids.append(np.median(section,axis=0))
+    if len(mids)<8:return
+    mids=np.array(mids)
+    slopes=[]
+    for j in range(len(mids)):
+        other=mids[j+1:]
+        sep=other[:,2]-mids[j,2]
+        keep=sep>.027
+        if np.any(keep):slopes.extend((other[keep,:2]-mids[j,:2])/sep[keep,None])
+    if not slopes:return
+    slope=np.median(slopes,axis=0)
+    if np.linalg.norm(slope)>.72:return
+    origin=np.median(mids[:,:2]-(mids[:,2]-low)[:,None]*slope,axis=0)
+    residual=np.linalg.norm(mids[:,:2]-origin-(mids[:,2]-low)[:,None]*slope,axis=1)
+    if np.percentile(residual,80)>max(.007,.3*width):return
+    return np.r_[origin,low],np.r_[slope,1.]/np.linalg.norm(np.r_[slope,1.])
+
+
+def marker_contact(rgb,K,T,tcp,across,color,width,length):
+    """Measure which part of the coloured marker lies below the closed fingers."""
+    hsv=cv2.cvtColor(rgb,cv2.COLOR_RGB2HSV)
+    lo,hi=(((82,20,85),(111,255,255)) if color=='blue' else ((119,43,34),(174,255,255)))
+    rows,cols=np.nonzero(cv2.inRange(hsv,lo,hi))
+    if len(rows)<90:return
+    rays=np.einsum('ij,kj->ik',np.column_stack([(cols-K[0,2])/K[0,0],-(rows-K[1,2])/K[1,1],-np.ones(len(rows))]),T[:3,:3])
+    dot=np.einsum('ij,j->i',rays,across)
+    ds=np.divide((tcp-T[:3,3])@across,dot,out=np.zeros(len(rows)),where=np.abs(dot)>.36)
+    points=T[:3,3]+ds[:,None]*rays
+    keep=(ds>0)&(np.linalg.norm(points-tcp,axis=1)<1.17*length)
+    if np.count_nonzero(keep)<80:return
+    pixel=np.zeros(hsv.shape[:2],np.uint8);pixel[rows[keep],cols[keep]]=1
+    n,labs,stats,_=cv2.connectedComponentsWithStats(pixel)
+    best=None
+    for j in range(1,n):
+        if stats[j,cv2.CC_STAT_AREA]<75:continue
+        coords=points[labs[rows,cols]==j]
+        centered=coords-coords.mean(axis=0)
+        _,_,v=np.linalg.svd(np.cov(centered.T))
+        axis=v[0]*np.sign(v[0,2])
+        if axis[2]<.55:continue
+        mid=coords.mean(axis=0)
+        near=tcp-mid
+        along=np.einsum('ij,j->i',coords,axis)
+        norm=np.linalg.norm(near-axis*(near@axis))
+        if norm>width*.80:continue
+        residual=np.linalg.norm((coords-mid)-(along-mid@axis)[:,None]*axis,axis=1)
+        if np.percentile(residual,90)>width:continue
+        low,high=np.percentile(along,[1,99])
+        span=high-low
+        if not .70*length<span<1.32*length:continue
+        component=mid-axis*(mid@axis)
+        foot=component+low*axis;tip=component+high*axis
+        if best is None or span>best[0]:best=(span,foot,tip,axis,norm)
+    if best:return best[1:]
+
+
+def straighten_slipped_marker(color,width,length,expected_drop,target):
+    """When a marker has slid through the fingers, align its observed short end."""
+    st=ME()
+    tcp=np.array(st.tcp_pos)
+    basis=rotm(st.pitch,st.yaw,st.roll)
+    rgb=np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+    contact=marker_contact(rgb,CAM['K'],CAM['E'],tcp,basis[:,1],color,width,length)
+    if contact is None:return
+    lower,top,axis,_=contact
+    old_drop=tcp[2]-lower[2]
+    if not (.012<old_drop<.58*expected_drop and top[2]-tcp[2]>.42*length):return
+    along=hvec_yaw(st.yaw)
+    tilt=math.degrees(math.atan2(axis[:2]@along,axis[2]))
+    if not 16.<abs(tilt)<57.:return
+    pitch=float(np.clip(st.pitch-tilt,-55.,65.))
+    local_lower=basis.T@(lower-tcp)
+    natural=yaw_to(*target)
+    for yaw in (st.yaw,nang(st.yaw+.5*nang(natural-st.yaw))):
+        tip_offset=rotm(pitch,yaw,0.)@local_lower
+        desired=np.r_[target-tip_offset[:2],tcp[2]]
+        m=mv(desired.tolist(),ARMS['a'],pitch=pitch,yaw=yaw,roll=0,gripper=robo.CLOSE,path='line',tag='slip-align')
+        if not moved(m,.012):continue
+        now=ME()
+        current=np.asarray(now.tcp_pos)
+        im=np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+        closing=rotm(now.pitch,now.yaw,now.roll)[:,1]
+        new=marker_contact(im,CAM['K'],CAM['E'],current,closing,color,width,length)
+        if new is None:
+            pieces=visible_held_marker(im,CAM['K'],CAM['E'],current,closing,color,width,length)
+            if pieces is not None:new=(pieces[0],None,pieces[1],None)
+        if new is not None and new[2][2]>.93 and np.linalg.norm(new[0][:2]-target)<.019:
+            remain=current[2]-new[0][2]
+            if remain>.022:
+                xy=current[:2]+target-new[0][:2]
+                E('visually realigned marker after slip; lower exposed length %.0f mm, tilt %.0f degrees' %
+                  (1000*remain,math.degrees(math.acos(np.clip(new[2][2],-1,1)))))
+                return xy,now.pitch,now.yaw,remain
+        break
+    carry(tcp.tolist(),st.pitch,st.yaw,'slip-restore')
+
+
+def broad_measurement(st,color,width,length):
+    rgb=np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+    across=rotm(st.pitch,st.yaw,st.roll)[:,1]
+    return visible_held_marker(rgb,CAM['K'],CAM['E'],np.asarray(st.tcp_pos),across,color,width,length)
+
+def correct_broad_entry(q,w,length,center,radius,assigned):
+    color='purple' if 'purple' in q['prompt'] else 'blue' if 'blue' in q['prompt'] else None
+    if color is None:return
+    st=ME()
+    first=broad_measurement(st,color,w,length)
+    if first is None:return
+    tip,axis=first
+    heading=hvec_yaw(st.yaw)
+    angle=math.degrees(math.atan2(axis[:2]@heading,axis[2]))
+    changed=False
+    if 14.<abs(angle)<34.:
+        fixed=mv(list(st.tcp_pos),ARMS['a'],pitch=st.pitch-angle,yaw=st.yaw,roll=st.roll,
+                 gripper=robo.CLOSE,path='line',tag='visible-upright')
+        if moved(fixed,.012):
+            current=ME()
+            again=broad_measurement(current,color,w,length)
+            if again is not None and again[1][2]>axis[2]+.015:
+                tip,axis=again
+                st=current
+                changed=True
+                E('visible broad tilt %.0f -> %.0f deg' % (abs(angle),math.degrees(math.acos(np.clip(axis[2],0,1)))))
+            else:
+                mv(list(st.tcp_pos),ARMS['a'],pitch=st.pitch,yaw=st.yaw,roll=st.roll,
+                   gripper=robo.CLOSE,path='line',tag='restore-broad')
+                st=ME()
+                again=broad_measurement(st,color,w,length)
+                if again is None:return
+                tip,axis=again
+    radius_at_tip=np.linalg.norm(tip[:2]-center)
+    if assigned is not None:
+        desired=assigned
+    elif radius_at_tip>radius-.35*w and radius_at_tip<2.2*radius:
+        desired=center+(tip[:2]-center)*min(1.,.48*radius/max(radius_at_tip,.001))
+    else:
+        desired=tip[:2]
+    shift=desired-tip[:2]
+    distance=np.linalg.norm(shift)
+    if .008<distance<.060:
+        target=np.array(st.tcp_pos)
+        target[:2]+=shift*min(1.,.030/distance)
+        correction=mv(target.tolist(),ARMS['a'],gripper=robo.CLOSE,path='line',tag='visible-tip')
+        if moved(correction,.012):
+            changed=True
+            E('visible broad lower end adjusted %.0f mm' % (1000*np.linalg.norm(np.asarray(correction.final_xyz[:2])-st.tcp_pos[:2])))
+    if changed:
+        state=ME()
+        return state.tcp_pos[:2],state.pitch,np.clip(st.tcp_pos[2]-tip[2],.035,.16)
+
+def align_visible_broad(q, center, radius, drop, assigned=None):
+    color = 'purple' if 'purple' in q['prompt'] else 'blue' if 'blue' in q['prompt'] else None
+    if color is None:
+        return
+    st = ME()
+    tcp = np.asarray(st.tcp_pos)
+    planes = []
+    for camera in ('cam_head', WRIST()):
+        img = np.asarray(robo.image(camera))[:,:,:3].astype(np.uint8)
+        meta = robo.camera_meta(camera)
+        plane = shaft_plane(img,np.asarray(meta['intrinsic_matrix']),np.asarray(meta['extrinsic_matrix']),tcp,color)
+        if plane is None:
+            return
+        planes.append(plane)
+    normals = np.array([n for n,_ in planes])
+    axis = np.cross(*normals)
+    if np.linalg.norm(axis) < .20 or abs(axis[2]) < .65*np.linalg.norm(axis):
+        return
+    ztip = tcp[2]-drop
+    xy = np.linalg.solve(normals[:,:2],np.array([d for _,d in planes])-ztip*normals[:,2])
+    offset = xy-center
+    dist = np.linalg.norm(offset)
+    if assigned is not None and .010 < np.linalg.norm(assigned-xy) < .055:
+        delta = assigned-xy
+    elif .966*radius < dist < 2*radius:
+        delta = -offset*(1-.504*radius/dist)
+    else:
+        return
+    if np.linalg.norm(delta) > .001:
+        # Radial location of the retained markers measured from two camera views.
+        target = tcp.copy()
+        target[:2] += delta * min(1., .030/np.linalg.norm(delta))
+        m = mv(target.tolist(),ARMS['a'],gripper=robo.CLOSE,path='line',tag='stereo-align')
+        E('stereo broad tip %.0f mm from center, shifted hover %.0f mm' %
+          (1000*dist,1000*np.linalg.norm(np.array(m.final_xyz[:2])-tcp[:2])))
+        return m.final_xyz[:2]
+
+
+def measured_top(views,center,rim,color):
+    dxy=.0025
+    xy=np.arange(-.050,.051,dxy)
+    zs=np.arange(rim,rim+.140,.0025)
+    X,Y,Z=np.meshgrid(xy+center[0],xy+center[1],zs,indexing='ij')
+    xyz=np.column_stack([X.ravel(),Y.ravel(),Z.ravel()])
+    within=np.ones(len(xyz),bool)
+    for hsv,K,T in views:
+        cam=np.einsum('ij,jk->ik',xyz-T[:3,3],T[:3,:3])
+        u=np.rint(-K[0,0]*cam[:,0]/cam[:,2]+K[0,2]).astype(int)
+        v=np.rint(K[1,1]*cam[:,1]/cam[:,2]+K[1,2]).astype(int)
+        h,s,value=hsv[v.clip(0,hsv.shape[0]-1),u.clip(0,hsv.shape[1]-1)].T
+        region=(u>=0)&(v>=0)&(u<hsv.shape[1])&(v<hsv.shape[0])&(cam[:,2]<0)
+        within &= region & (((h>=82)&(h<=110)&(s>=22)&(value>=90)) if color=='blue' else ((h>=119)&(h<=174)&(s>=48)&(value>=34)))
+    volume=within.reshape(X.shape)
+    areas=volume.sum(axis=(0,1))
+    levels=np.flatnonzero(areas>=8)
+    if len(levels)<3:return
+    high=levels[-1]
+    top=volume[:,:,max(0,high-8):max(1,high-3)].any(axis=2)
+    coords=np.column_stack([X[:,:,0][top],Y[:,:,0][top]])
+    return dict(height_m=float(zs[high]),tip_xy=coords.mean(axis=0).tolist(),area_mm2=float(areas[high]*dxy*dxy*1e6))
+def observed_top(rgb,K,T,center,z0,length,color):
+    """Estimate head-visible cap height in the vertical plane through a visible cup."""
+    center=np.asarray(center)
+    def pixel(z):
+        p=T[:3,:3].T@(np.r_[center,z]-T[:3,3])
+        return np.array([-K[0,0]*p[0]/p[2]+K[0,2],K[1,1]*p[1]/p[2]+K[1,2]])
+    u0,v0=pixel(z0+length+.11);u1,v1=pixel(z0+length-.050)
+    x0=max(0,int(min(u0,u1)-40));x1=min(rgb.shape[1],int(max(u0,u1)+41))
+    y0=max(0,int(min(v0,v1)-3));y1=min(rgb.shape[0],int(max(v0,v1)+3))
+    if x1-x0<8 or y1-y0<8:return
+    hsv=cv2.cvtColor(rgb[y0:y1,x0:x1],cv2.COLOR_RGB2HSV)
+    lo,hi=(((82,20,85),(111,255,255)) if color=='blue' else ((119,43,34),(174,255,255)))
+    mask=cv2.inRange(hsv,lo,hi)
+    n,lab,stats,_=cv2.connectedComponentsWithStats(mask)
+    choices=[]
+    for j in range(1,n):
+        x,y,w,h,area=stats[j]
+        if area<35 or w<4 or h<5:continue
+        rows,cols=np.nonzero(lab==j)
+        top=np.percentile(rows,2)
+        col=np.median(cols[rows<=top+2])+x0
+        ray=T[:3,:3]@[(col-K[0,2])/K[0,0],-(top+y0-K[1,2])/K[1,1],-1.]
+        dt=(center-T[:2,3])@ray[:2]/(ray[:2]@ray[:2])
+        pos=T[:3,3]+dt*ray
+        if np.linalg.norm(pos[:2]-center)<.053:choices.append((pos[2],pos[:2]))
+    if choices:return max(choices,key=lambda a:a[0])
+
+
+def cap_visible_above(rgb,center,lengths,project,table):
+    hsv=cv2.cvtColor(rgb,cv2.COLOR_RGB2HSV)
+    for color,length in lengths.items():
+        row,col=project([*center,table+length+.035])
+        r=int(round(row));c=int(round(col))
+        crop=hsv[max(0,r-75):max(0,r-3),max(0,c-36):min(hsv.shape[1],c+37)]
+        if crop.size==0:continue
+        h,s,v=crop.transpose(2,0,1)
+        mask=((h>=82)&(h<=110)&(s>=22)&(v>=90)) if color=='blue' else ((h>=119)&(h<=174)&(s>=48)&(v>=34))
+        if np.count_nonzero(mask)>=12:
+            return True
+    return False
+
+def settle_high_marker(hxy):
+    lengths = HG.get('marker_lengths',{})
+    if not lengths or budget()<155:
+        return
+    center=np.asarray(hxy)+HG.get('empty_rim_offset',0.)
+    head=np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+    # Two long shafts can hide a raised marker cap in the fixed head view.
+    if not HG.get('long_pair') and not cap_visible_above(head,center,lengths,head_px,TABLE_Z):
+        return
+    if not look_into_holder(hxy):
+        return
+    wrist,pose,intr = HG.pop('wrist_view')
+    head=np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+    views=[(cv2.cvtColor(im,cv2.COLOR_RGB2HSV),K,T) for im,K,T in (
+        (head,CAM['K'],CAM['E']), (wrist,intr,pose))]
+    center=np.asarray(hxy)+HG.get('empty_rim_offset',0.)
+    heights=[]
+    for color,length in lengths.items():
+        tip=measured_top(views,center,RIMZ(),color)
+        if tip is not None:
+            heights.append((tip['height_m'],tip['tip_xy'],length,color))
+    if not heights:
+        return
+    heights.sort(key=lambda h:-h[0])
+    z,xy,length,color=heights[0]
+    # The visual hull can extend above the cap. Only settle a marker
+    # standing well beyond its measured full length above the support.
+    expected=TABLE_Z+length
+    if z<expected+.050 or np.linalg.norm(np.asarray(xy)-center)>.048:
+        return
+    stop=max(expected+.023,z-.055,heights[1][0]+.014 if len(heights)>1 else 0.)
+    if z-stop<.018:
+        return
+    grip('left',robo.CLOSE)
+    for pitch in (40.,25.):
+        yaw=yaw_to(*xy)
+        R=rotm(pitch,yaw,0.)
+        start=np.array([*xy,z+.033])-.008*R[:,0]
+        m=mv(start.tolist(),'left',gripper=robo.CLOSE,pitch=pitch,yaw=yaw,roll=0,path='auto',tag='cap-over')
+        if not moved(m,.010):
+            continue
+        for depth in np.arange(z+.006,stop-.008,-.012):
+            goal=start.copy()
+            goal[2]+=max(depth,stop)-z-.033
+            m=mv(goal.tolist(),'left',gripper=robo.CLOSE,path='line',tag='cap-seat')
+            if m.ik_error or m.blocked or m.dist_to_target_m>.012:
+                break
+        mv(start.tolist(),'left',gripper=robo.CLOSE,path='line',tag='cap-clear')
+        E('settled exposed %s cap at %.3f, requested support height %.3f' % (color,z,stop))
+        break
+    grip('left',robo.OPEN)
+    park()
+
+def paired_entry_xy(tcp,z):
+    center=head_px(tcp)
+    if center is None:return
+    planes=[]
+    for j,cam in enumerate(('cam_head',WRIST())):
+        meta=robo.camera_meta(cam)
+        K,T=np.asarray(meta['intrinsic_matrix']),np.asarray(meta['extrinsic_matrix'])
+        rays=[]
+        for i in (j*2,j*2+1):
+            obs=robo.segment('pen holder paired shaft %d %d %d' % (i,int(center[1]),int(center[0])),camera=cam)
+            if not obs.found or obs.centroid is None:return
+            r,c=obs.centroid
+            rays.append(T[:3,:3]@[(c-K[0,2])/K[0,0],-(r-K[1,2])/K[1,1],-1.])
+        n=np.cross(*rays)
+        if np.linalg.norm(n)<.01:return
+        n/=np.linalg.norm(n)
+        planes.append((n,n@T[:3,3]))
+    normals=np.array([n for n,_ in planes])
+    direction=np.cross(*normals)
+    if np.linalg.norm(direction)<.20 or abs(direction[2])<.72*np.linalg.norm(direction):return
+    xy=np.linalg.solve(normals[:,:2],np.array([d for _,d in planes])-z*normals[:,2])
+    return xy,direction[:2]/direction[2]
+
+
+def gold_entry_xy(image, previous, K, pose, tcp, across, expected, rim):
+    """Use the two gold bands visible on a moving shaft at the rim."""
+    def project(p):
+        v=pose[:3,:3].T@(p-pose[:3,3])
+        return np.array([-K[0,0]*v[0]/v[2]+K[0,2], K[1,1]*v[1]/v[2]+K[1,2]])
+    grip_px=project(tcp)
+    mouth_px=project(np.array([*expected,rim]))
+    h,s,v=cv2.cvtColor(image,cv2.COLOR_RGB2HSV).transpose(2,0,1)
+    mask=(h>=19)&(h<=34)&(s>=28)&(v>=135)
+    if previous is not None:
+        mask &= np.max(np.abs(image.astype(np.int16)-previous.astype(np.int16)),axis=2)>18
+    yy,xx=np.indices(mask.shape)
+    mask &= (abs(xx-grip_px[0])<50)&(yy>grip_px[1]-115)&(yy<mouth_px[1]+26)
+    _,labels,stats,cents=cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    pts=[c for c,(_,_,w,h,area) in zip(cents[1:],stats[1:]) if 7<=area<=245 and 3<=w<=27 and h<=47]
+    options=[]
+    for i,a in enumerate(pts):
+        for b in pts[i+1:]:
+            dx,dy=b-a
+            if abs(dy)<28 or abs(dx)>.60*abs(dy):continue
+            def at(y):return a[0]+(y-a[1])*dx/dy
+            err=abs(at(grip_px[1])-grip_px[0])
+            if err>26 or abs(at(mouth_px[1])-mouth_px[0])>32:continue
+            options.append((err-.13*abs(dy),a,b))
+    if not options:return
+    _,a,b=min(options,key=lambda x:x[0])
+    def ray(p):
+        return pose[:3,:3]@[(p[0]-K[0,2])/K[0,0],-(p[1]-K[1,2])/K[1,1],-1.]
+    n=np.cross(ray(a),ray(b));n/=np.linalg.norm(n)
+    A=np.array([n,across])
+    if abs(np.linalg.det(A[:,:2]))<.20:return
+    return np.linalg.solve(A[:,:2],np.array([n@pose[:3,3],across@tcp])-rim*A[:,2])
+
+def off_rim(q, center, radius):
+    color = 'purple' if 'purple' in q['prompt'] else 'blue' if 'blue' in q['prompt'] else None
+    if color is None:
+        return None
+    st = ME()
+    tcp = np.array(st.tcp_pos)
+    im = np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+    plane = shaft_plane(im, CAM['K'], CAM['E'], tcp, color)
+    if plane is None:
+        return None
+    n,d = plane
+    across = rotm(st.pitch,st.yaw,st.roll)[:,1]
+    A = np.array([n,across])
+    if abs(np.linalg.det(A[:,:2])) < .18:
+        return None
+    xy = np.linalg.solve(A[:,:2], np.array([d,across@tcp])-A[:,2]*RIMZ())
+    tilt = math.degrees(math.asin(min(1.,abs(n[2]))))
+    if np.linalg.norm(xy-center) < .90*radius and tilt < 23:
+        return None
+    return xy
 
 def insert_pen(gr, q, hxy):
     LDIR.clear()
@@ -1145,24 +2050,117 @@ def insert_pen(gr, q, hxy):
         return False
     corr = fix_tilt(q, th, delta, below, L, w)
     pc = phi - corr
-    k = USED[kind]
-    centre = (kind == 'thin' and L >= 0.165 and CNT['in'] == 0 and ARMS['a'] == 'left')
-    sl = SLOTS[kind][k % len(SLOTS[kind])]
-    B = np.array([hxy[0] + sl[0], hxy[1] + sl[1]])
+    local_shaft=None
+    color='purple' if 'purple' in q['prompt'] else 'blue' if 'blue' in q['prompt'] else None
+    early_pair=kind=='thick' and len(PLACED_OFFSETS)==1 and bool(HG.get('broad_memory'))
+    if kind=='thick' and color and (len(PLACED_OFFSETS)>=2 or early_pair):
+        st=ME()
+        measured=broad_measurement(st,color,w,L)
+        if measured is not None:
+            rotation=rotm(st.pitch,st.yaw,st.roll)
+            local_shaft=(rotation.T@(measured[0]-np.asarray(st.tcp_pos)),rotation.T@measured[1])
+    k = len(PLACED_OFFSETS)
     fu = far_dir()
-    if fu is not None and ARMS['a'] == 'left':
-        fv = np.array([fu[1], -fu[0]])
-        a_, b_ = (0.0, 0.0) if centre else FSLOTS[kind][k % len(FSLOTS[kind])]
-        B = np.array(hxy) + (a_ + CAV[0]) * fu + (b_ + CAV[1]) * fv
-        rr = a_ * fu + b_ * fv
-        if float(np.linalg.norm(rr)) > 0.005:
-            LDIR['v'] = -rr / float(np.linalg.norm(rr))
-        else:
-            LDIR['v'] = fu
+    if fu is None:
+        fu = unit(yaw_to(*hxy))
+    fv = np.array([fu[1], -fu[0]])
+    observed = visible_rim(np.asarray(hxy))
+    if not PLACED_OFFSETS and observed is not None:
+        HG['empty_rim_offset'] = np.asarray(observed) - np.asarray(hxy)
+        HG['initial_rim_offset'] = HG['empty_rim_offset'].copy()
+        HG['empty_polygon'] = HG['last_polygon']
+        HG['empty_radius'] = HG['radius']
+    center = np.asarray(hxy) + HG.get('empty_rim_offset', 0.0)
+    if observed is not None and np.linalg.norm(observed - center) < 0.25 * RIM_RADIUS:
+        center = (center + observed) / 2
+    radius = HG.get('empty_radius', HG.get('radius', RIM_RADIUS))
+    radial = max(0.0, 0.90 * radius - 0.5 * w)
+    # Choose the point with the greatest separation from earlier release targets.
+    angles = np.arange(24) * (2 * math.pi / 24)
+    offsets = [radial * (math.cos(a) * fu + math.sin(a) * fv) for a in angles]
+    rr = max(offsets, key=lambda d: min([np.linalg.norm(d-old)-r for old,r in PLACED_OFFSETS] or [0]))
+    wrist_view = HG.pop('wrist_view', None)
+    if not HG.get('rim_verified',True):
+        wrist_view = None
+    if PLACED_OFFSETS and (kind == 'thin' or (HG.get('long_first') and k >= 1)):
+        # Equal weighting of the observed safe landing region and the direction
+        # least occupied by earlier drops. A clear current-RGB gap takes priority.
+        if kind == 'thin':
+            rr = 0.5 * (rr + radius * np.array([0.232, -0.548]))
+        empty = open_mouth_target(center, radius, w, rr, wrist_view) if wrist_view is not None else None
+        if empty is not None:
+            E('using current wrist opening')
+        if (kind=='thin' and k>=2 and len(HG.get('marker_lengths',{}))==2 and
+                wrist_view is not None and 'before_grasp_rgb' in HG and 'empty_polygon' in HG):
+            views=[wrist_view,(HG['before_grasp_rgb'],CAM['E'],CAM['K'])]
+            preferred=rr if empty is None else empty
+            path=shaft_corridor(views,center,HG['empty_polygon'],w,RIMZ(),preferred)
+            if path is not None:
+                alt,margin,old_margin,_=path
+                if old_margin<.5*w+.003 and margin>=.5*w+.001 and margin-old_margin>.003:
+                    E('paired RGB shaft clearance %.0f -> %.0f mm' % (1000*old_margin,1000*margin))
+                    empty=alt
+        if empty is None:
+            empty=open_mouth_target(center,radius,w,rr)
+        if empty is None and len(PLACED_OFFSETS) >= 2 and not HG.get('gap_requested'):
+            HG['gap_requested'] = True
+            row, col = head_px([*center, RIMZ()])
+            landmark = robo.segment('pen holder free opening RGB at %d %d' % (round(col), round(row)))
+            if landmark.found and landmark.centroid is not None:
+                gap = head_ray(*landmark.centroid, RIMZ())[:2] - center
+                if np.linalg.norm(gap) < radius:
+                    empty = gap * min(1.0, radial / max(np.linalg.norm(gap), 1e-5))
+        if empty is not None:
+            rr = empty
+    # Fit to observed TCP positions of retained broad pens in independent RGB
+    # traces. For a second broad pen, shrink the single paired example toward
+    # the opposite side of the first one using equal weights.
+    broad_tcp = None
+    if kind == 'thick' and (k == 0 or (k == 1 and PLACED_OFFSETS[0][1] >= .0105)):
+        primary = np.array([-0.116, 0.330])
+        secondary = 0.5 * (np.array([0.272, -0.408]) - primary)
+        broad_tcp = center + radius * (primary if k == 0 else secondary)
+    passage=None
+    resident=None
+    yaws=ins_yaws(kind,w,hxy)
+    if kind=='thick' and (k>=2 or early_pair) and wrist_view is not None and 'before_grasp_rgb' in HG and 'empty_polygon' in HG:
+        views=[wrist_view,(HG['before_grasp_rgb'],CAM['E'],CAM['K'])]
+        yaws=list(dict.fromkeys([*yaws,0.,-90.*SG()]))
+        other_color='purple' if color=='blue' else 'blue'
+        observed=HG.get('broad_memory',{}).get(other_color)
+        if observed is not None:
+            position=seated_marker(views,center,radius,RIMZ(),other_color,observed[0])
+            if position is not None:resident=(position,observed[1])
+        if not early_pair or resident is not None:
+            preferred=rr
+            if early_pair and broad_tcp is not None:
+                model_offset=bottom_offset(th,delta,below,phi,yaws[0])
+                if local_shaft is not None:
+                    observed_offset=rotm(pc,yaws[0],0)@local_shaft[0]
+                    if np.linalg.norm(observed_offset-model_offset)<.060:
+                        model_offset=observed_offset
+                preferred=broad_tcp+model_offset[:2]-center
+            passage=broad_passage(views,center,HG['empty_polygon'],w,RIMZ(),preferred,yaws,resident=resident)
+        if passage is not None:
+            broad_tcp=None
+            rr,heading,old_cost,new_cost=passage
+            E('broad passage estimated overlap %.2f -> %.2f, heading %.0f' % (old_cost,new_cost,heading))
+    B = center + rr
+    LDIR['v'] = -rr / np.linalg.norm(rr) if np.linalg.norm(rr) > 0.001 else fu
     ins = None
-    for yaw_i in ins_yaws(kind, w, hxy):
+    if passage is not None:
+        yaws=[heading]+[y for y in yaws if y!=heading]
+    elif wrist_view is not None and k >= 2 and (kind=='thick' or HG.get('long_pair')):
+        shifts = [bottom_offset(th,delta,below,phi,y)[:2] for y in yaws]
+        yaws,scores = jaw_order(wrist_view,center,radius,B,w,yaws,shifts)
+        E('wrist jaw clearance mm %s; first yaw %.0f' % ([round(v*1000,1) for v in scores],yaws[0]))
+    for yaw_i in yaws:
         off = bottom_offset(th, delta, below, phi, yaw_i)
-        tx, ty = B[0] - off[0], B[1] - off[1]
+        if passage is not None and local_shaft is not None:
+            measured=rotm(pc,yaw_i,0)@local_shaft[0]
+            if np.linalg.norm(measured-off)<.060:
+                off=measured
+        tx, ty = broad_tcp if broad_tcp is not None else B - off[:2]
         drop = -off[2]
         m = carry([tx, ty, bfly + drop], pc, yaw_i, 'over')
         if moved(m, 0.02):
@@ -1172,17 +2170,93 @@ def insert_pen(gr, q, hxy):
         E('cannot reach above the holder')
         return False
     tx, ty, drop, yaw_i, off = ins
+    corrected_broad=False
+    if kind == 'thick':
+        goal=B if passage is not None else None
+        adjustment=correct_broad_entry(q,w,L,center,radius,goal)
+        if adjustment is not None:
+            (tx,ty),pc,drop=adjustment
+            corr=phi-pc
+            corrected_broad=True
+        else:
+            new_xy=align_visible_broad(q,center,radius,drop,goal)
+            if new_xy is not None:
+                tx,ty=new_xy
+    preleaned = False
+    measured_slope=None
+    if kind == 'thin' and k >= 2 and np.linalg.norm(rr) > .004:
+        # Tilt the exposed upper shaft towards the open side before descending,
+        # keeping its lower end over the selected gap instead of crossing the
+        # tops of already seated pens during the descent.
+        outward = rr / np.linalg.norm(rr)
+        preleaned = lean_far(th, delta, below, phi, yaw_i, outward, 10.0, corr=corr)
+        if preleaned:
+            state = ME()
+            tx,ty = state.tcp_pos[:2]
+            off = bottom_offset(th,delta,below,state.pitch+corr,state.yaw,state.roll)
+            drop = -off[2]
+            entry = mv([tx,ty,RIMZ()+drop+.012],ARMS['a'],gripper=robo.CLOSE,path='line',tag='entry')
+            if moved(entry,.012) and 'before_grasp_rgb' in HG:
+                st=ME()
+                now=np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+                across=rotm(st.pitch,st.yaw,st.roll)[:,1]
+                xy=gold_entry_xy(now,HG['before_grasp_rgb'],CAM['K'],CAM['E'],np.asarray(st.tcp_pos),across,B,RIMZ())
+                source='gold band'
+                paired_needed=k>=3 or (k==2 and len(HG.get('marker_lengths',{}))==2 and wrist_view is not None)
+                if xy is None and paired_needed and ARMS['a']=='left' and budget()>90 and not HG.get('shaft_requested'):
+                    HG['shaft_requested']=True
+                    observation=paired_entry_xy(st.tcp_pos,RIMZ())
+                    if observation is not None:
+                        xy,measured_slope=observation
+                    source='paired RGB shaft'
+                goal=center+.75*rr
+                if xy is not None and source=='paired RGB shaft':
+                    near_wall=np.linalg.norm(xy-center)>radius-.5*w
+                    collision=False
+                    poly=HG.get('empty_polygon')
+                    if wrist_view is not None and poly is not None:
+                        obs=[wrist_view,(HG['before_grasp_rgb'],CAM['E'],CAM['K'])]
+                        probe=shaft_corridor(obs,center,poly,w,RIMZ(),xy-center,slope=measured_slope)
+                        if probe is not None:
+                            alt,new_margin,old_margin,_=probe
+                            collision=old_margin<.5*w+.003 and new_margin>=.5*w+.001 and new_margin-old_margin>.0025
+                            if collision:goal=center+alt
+                    if not near_wall and not collision:
+                        xy=None
+                if xy is not None:
+                    correction=goal-xy
+                    dist=np.linalg.norm(correction)
+                    if .007<dist<.052:
+                        shift=correction*min(1.,.018/dist)
+                        z=st.tcp_pos[2]+.020
+                        lift=mv([tx,ty,z],ARMS['a'],gripper=robo.CLOSE,path='line',tag='band-up')
+                        if moved(lift,.010):
+                            m=mv([tx+shift[0],ty+shift[1],z],ARMS['a'],gripper=robo.CLOSE,path='line',tag='band-align')
+                            tx,ty=m.final_xyz[:2]
+                            E('%s entry correction %.0f mm' % (source,1000*np.linalg.norm(shift)))
     zrel = RIMZ() + 0.018 + 0.045 * math.sin(math.radians(max(0.0, -phi)))
     z_low = max(zrel, bot_target() + drop)
+    if preleaned:
+        st=ME()
+        angle=math.radians(th)
+        axis=rotm(st.pitch+corr,st.yaw,st.roll)@np.array([math.cos(angle),0.,math.sin(angle)])
+        dz=z_low-st.tcp_pos[2]
+        if axis[2]>.85 and dz<0 and st.tcp_pos[2]-drop<RIMZ()+.055:
+            slope=axis[:2]/axis[2]
+            if measured_slope is not None and np.linalg.norm(measured_slope-slope)<.35:
+                slope=measured_slope
+            shift=dz*slope
+            tx,ty=np.asarray(st.tcp_pos[:2])+shift*min(1.,.024/max(.0001,np.linalg.norm(shift)))
+            E('axial lower correction %.0f mm' % (1000*np.linalg.norm([tx-st.tcp_pos[0],ty-st.tcp_pos[1]])))
     m = mv([tx, ty, z_low], ARMS['a'], gripper=robo.CLOSE, path='line', tag='lower')
     if m.ik_error:
 
         cur = ME().tcp_pos
-        for yaw_j in ins_yaws(kind, w, hxy):
+        for yaw_j in yaws:
             if abs(nang(yaw_j - yaw_i)) < 1:
                 continue
             off2 = bottom_offset(th, delta, below, phi, yaw_j)
-            tx2, ty2 = B[0] - off2[0], B[1] - off2[1]
+            tx2, ty2 = broad_tcp if broad_tcp is not None else B - off2[:2]
             m2 = mv([tx2, ty2, bfly - off2[2]], ARMS['a'], gripper=robo.CLOSE, pitch=pc, yaw=yaw_j, roll=0,
                     path='auto', tag='over2')
             if not moved(m2, 0.02):
@@ -1199,6 +2273,67 @@ def insert_pen(gr, q, hxy):
                 if m4.ik_error is None:
                     m = m4
                     break
+    if kind == 'thick' and budget() > 110 and m.ik_error is None:
+        outside = off_rim(q,center,radius)
+        if outside is not None:
+            correction = (B if passage is not None else center+.30*rr)-outside
+            cm = np.linalg.norm(correction)
+            if cm > .004:
+                dxy = correction * min(1.0,.030/cm)
+                high = max(bfly + drop, RIMZ() + drop + .04)
+                lift = mv([tx,ty,high],ARMS['a'],gripper=robo.CLOSE,path='line',tag='retry-up')
+                if moved(lift,.018):
+                    saved=straighten_slipped_marker(color,w,L,drop,B if passage is not None else center+.30*rr) if color else None
+                    if saved is not None:
+                        (tx,ty),pc,yaw_i,drop=saved
+                        targeted=B if passage is not None else center+.30*rr
+                        off=np.r_[targeted-np.array([tx,ty]),-drop]
+                        corr=phi-pc
+                        corrected_broad=True
+                        z_low=max(zrel,bot_target()+drop)
+                    else:
+                        adj=mv([tx+dxy[0],ty+dxy[1],high],ARMS['a'],gripper=robo.CLOSE,path='line',tag='retry-align')
+                        tx,ty=adj.final_xyz[:2]
+                    m = mv([tx,ty,z_low],ARMS['a'],gripper=robo.CLOSE,path='line',tag='retry-down')
+                    E('retried off-rim shaft with %.0f mm lateral correction' % (1000*np.linalg.norm(dxy)))
+                else:
+                    m = mv([tx,ty,z_low],ARMS['a'],gripper=robo.CLOSE,path='line',tag='retry-restore')
+    if (kind=='thick' and color and (k>=2 or (early_pair and passage is not None)) and m.blocked and wrist_view is not None and
+            'before_grasp_rgb' in HG and 'empty_polygon' in HG and budget()>140):
+        img=np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+        top=observed_top(img,CAM['K'],CAM['E'],center,TABLE_Z,L,color)
+        if top is not None and top[0]>TABLE_Z+L+.110:
+            views=[wrist_view,(HG['before_grasp_rgb'],CAM['E'],CAM['K'])]
+            options=list(dict.fromkeys([-90.*SG(),yaw_to(*hxy),*yaws,0.]))
+            alternate=broad_passage(views,center,HG['empty_polygon'],w,RIMZ(),rr,options,rejected=rr,resident=resident)
+            if alternate is not None:
+                other,heading,_,_=alternate
+                high=max(bfly+drop,RIMZ()+drop+.045)
+                raised=mv([tx,ty,high],ARMS['a'],gripper=robo.CLOSE,path='line',tag='jam-up')
+                if moved(raised,.015):
+                    target=center+other
+                    new_off=bottom_offset(th,delta,below,phi,heading)
+                    if local_shaft is not None:
+                        offset=rotm(pc,heading,0)@local_shaft[0]
+                        if np.linalg.norm(offset-new_off)<.060:
+                            new_off=offset
+                    nx,ny=target-new_off[:2]
+                    moved_over=carry([nx,ny,high],pc,heading,'jam-over')
+                    if moved(moved_over,.014):
+                        rr,B,yaw_i,off=other,target,heading,new_off
+                        tx,ty,drop=nx,ny,-off[2]
+                        corrected=correct_broad_entry(q,w,L,center,radius,target)
+                        if corrected is not None:
+                            (tx,ty),pc,drop=corrected
+                            corr=phi-pc
+                        z_low=max(zrel,bot_target()+drop)
+                        E('high exposed marker %.0f mm over seated height, retrying another passage' %
+                          (1000*(top[0]-TABLE_Z-L)))
+                    else:
+                        carry([tx,ty,high],pc,yaw_i,'jam-restore')
+                    m=mv([tx,ty,z_low],ARMS['a'],gripper=robo.CLOSE,path='line',tag='jam-lower')
+                elif ME().tcp_pos[2]>m.final_xyz[2]+.009:
+                    m=mv([tx,ty,z_low],ARMS['a'],gripper=robo.CLOSE,path='line',tag='jam-restore-low')
     fz = m.final_xyz[2]
     bottom = fz - drop
     blocked = m.blocked
@@ -1208,28 +2343,44 @@ def insert_pen(gr, q, hxy):
         E('holder floor felt at %.3f' % bottom)
     if bottom > RIMZ() - 0.03:
         E('pen NOT clearly inside: lower end at %.3f, rim %.3f' % (bottom, RIMZ()))
-    if not centre:
-        USED[kind] += 1
+    if broad_tcp is not None:
+        rr = np.array([tx,ty]) + off[:2] - center
+        LDIR['v'] = -rr / np.linalg.norm(rr) if np.linalg.norm(rr) > .001 else fu
+    if kind == 'thick':
+        color = 'purple' if 'purple' in q['prompt'] else 'blue' if 'blue' in q['prompt'] else None
+        if color:
+            HG.setdefault('marker_lengths',{})[color] = L
+            HG.setdefault('broad_memory',{})[color]=(rr.copy(),w)
+    PLACED_OFFSETS.append((rr.copy(), w / 2))
     TOPS.append((bottom if blocked else FL['z'] + 0.01) + L)
-    E('pen %s in slot %s%d%s (w %.3f, th %d, yaw %.0f): bottom at %.3f%s%s' % (
-        q['prompt'], kind, k, ' CENTRE' if centre else '', w, th, yaw_i, bottom, ' BLOCKED' if blocked else '', note))
+    E('pen %s in position %s%d (w %.3f, th %d, yaw %.0f): bottom at %.3f%s%s' % (
+        q['prompt'], kind, k, w, th, yaw_i, bottom, ' BLOCKED' if blocked else '', note))
     fu = LDIR.get('v') if ARMS['a'] == 'left' else None
     if fu is None:
         fu = far_dir()
-    if EARLY_RELEASE and ARMS['a'] == 'left' and HOLD and not HOLD.get('released') and CNT['in'] >= 3:
-        E('last pen: the holder is let go before the pen')
-        release_holder()
     leaned = False
-    if ARMS['a'] == 'left' and far_dir() is not None:
+    if not preleaned and not (kind=='thick' and (k>=2 or corrected_broad or passage is not None)) and ARMS['a'] == 'left' and far_dir() is not None:
 
-        ld = far_dir() if centre else (LDIR.get('v') if LDIR.get('v') is not None else far_dir())
+        ld = LDIR['v']
         lean_far(th, delta, below, phi, yaw_i, ld, 10.0 if kind == 'thick' else 8.0, corr=corr)
-    grip(ARMS['a'], robo.OPEN)
+    tight_release=k>=2 or (early_pair and passage is not None)
+    if tight_release:
+        release_opening = min(1.0, max(0.25, (w + 0.018 - 0.007) / 0.071))
+        grip(ARMS['a'], robo.OPEN, opening=release_opening)
+    else:
+        grip(ARMS['a'], robo.OPEN)
     if leaned:
 
         c = ME().tcp_pos
         mv([c[0] + 0.025 * fu[0], c[1] + 0.025 * fu[1], c[2]], ARMS['a'], path='line', tag='unlean')
-    leave_pen(fz)
+    if tight_release:
+        if (kind=='thin' and HG.get('long_first') and wrist_view is not None
+                and 'before_grasp_rgb' in HG and any(r<.0105 for _,r in PLACED_OFFSETS[:-1])):
+            views=[wrist_view,(HG['before_grasp_rgb'],CAM['E'],CAM['K'])]
+            withdraw_before_lifting(views,ME(),.007+.071*release_opening)
+        leave_pen_lift(fz)
+    else:
+        leave_pen(fz)
     grip(ARMS['a'], robo.OPEN)
     return True
 
@@ -1240,11 +2391,17 @@ def is_thick(q):
     return ('highlighter' in p) or (p == 'purple marker')
 
 def pen_order(q):
-    if not is_thick(q) and (q['L'] or 0) >= 0.165:
-        return (-1, -(q['L'] or 0), q['y'])
+    if not is_thick(q) and (q['L'] or 0) >= .165:
+        return (-1, -q['L'], q['y'])
     if is_thick(q):
-        return (0, -(q['W'] or 0.03), q['y'])
-    return (1, q['L'] or 0.15, q['y'])
+        # Under load, the purple and blue marker widths measured 32 and 30 mm.
+        width = q['W'] or (0.032 if 'purple' in q['prompt'] else 0.030)
+        if PLACED_OFFSETS and all(rad<.0105 for _,rad in PLACED_OFFSETS):
+            # Place the narrower marker before the remaining broad marker when
+            # a slender shaft already projects into the approach corridor.
+            return (0,width,q['y'])
+        return (0,-width,q['y'])
+    return (1, -(q['L'] or 0.15), q['y'])
 
 PARK_R = (0.48, -0.18, 0.95)
 
@@ -1255,11 +2412,7 @@ def park_right():
 
 def still_running():
     h = home('both')
-    if h is not None and h.truncated:
-        return False
-    g = robo.set_gripper('left', robo.OPEN)
-    ST['steps'] += g.steps_used
-    return not bool(g.truncated)
+    return h is not None and not h.truncated
 
 COLS = {'light blue highlighter': ((85, 18, 170), (105, 255, 255), 0.05, 0.018),
         'purple marker': ((120, 60, 40), (170, 255, 255), 0.05, 0.018),
@@ -1380,24 +2533,14 @@ def lying_pens(hxy):
     for q in out:
         dh = math.hypot(q['x'] - hx, q['y'] - hy)
         kn = known_near(q)
-        if kn is not None and dh >= 0.12:
-
+        if kn is not None:
             q['d'] = dir_from(q['axis'], kn['d'])
             q['sure'] = bool(kn.get('sure'))
             how = 'known'
-        elif dh > 0.20:
-
-            q['d'] = dir_from(q['axis'])
-            q['sure'] = False
-            how = 'new'
         else:
-
-            u = unit(q['axis'])
-            if float(np.dot(u, [q['x'] - hx, q['y'] - hy])) < 0:
-                u = -u
-            q['d'] = math.degrees(math.atan2(u[1], u[0]))
-            q['sure'] = True
-            how = 'fell'
+            q['d'] = easy_dir(q)
+            q['sure'] = False
+            how = 'untracked'
         q['how'] = how
         P('lying %-22s (%.3f,%.3f) d %.0f (%s) L %.3f W %s v%d, %.0f mm from the holder' % (
             q['prompt'], q['x'], q['y'], q['d'], how, q['L'], None if q['W'] is None else round(q['W'], 3), q['v'],
@@ -1495,11 +2638,33 @@ def push_away(q, hxy, arm):
     grip(arm, robo.OPEN)
     return None
 
-STAGE = ((0.00, -0.20), (-0.04, -0.19), (0.03, -0.21), (-0.07, -0.20), (0.00, -0.17), (-0.03, -0.15))
+STAGE = ((-0.085, -0.17), (-0.06, -0.16), (-0.04, -0.19), (0.00, -0.20), (0.03, -0.21), (-0.07, -0.20), (0.00, -0.17), (-0.03, -0.15))
+
+def clear_angled_grasp(q,hxy):
+    """Find a jaw direction and shaft contact that leave the observed cup clear."""
+    half=min(.055,(q['L'] or .15)/2-.023)
+    if half<=0:return
+    center=np.array([q['x'],q['y']])
+    heading=unit(q['d'])
+    nat=right_yaw_to(*center)
+    options=[]
+    for fraction in (0.,.5,-.5,1.,-1.):
+        along=half*fraction
+        point=center+along*heading
+        for skew in (-40.,-20.,20.,40.):
+            across=unit(q['d']+90.+skew)
+            dist=seg_point_dist(np.asarray(hxy),point-.09*across,point+.09*across)
+            if dist<.070:continue
+            turn=abs(nang(q['d']-90.+skew-nat))
+            cost=.3*abs(along)-min(.095,dist)+.0003*turn
+            options.append((cost,along,skew,dist))
+    if options:return min(options)[1:]
+
 
 def relocate_right(q, hxy, others):
     ARMS['a'] = 'right'
     try:
+        skew=0.
         s0 = 0.0
         if rail_dist(q, hxy, 0.0) < 0.065:
 
@@ -1513,13 +2678,31 @@ def relocate_right(q, hxy, others):
                 if s0 is not None:
                     break
             if s0 is None:
-                E('relocate: the rail would land on the holder at every grasp point')
-                return None
-        gr = try_top_grasp(q, s0, pitches=(90, 80, 70, 60))
+                safe=clear_angled_grasp(q,hxy) if not is_thick(q) else None
+                if safe is None:
+                    E('relocate: rail clearance insufficient')
+                    return None
+                s0,skew,margin=safe
+                E('right angled grasp, observed rail clearance %.0f mm' % (1000*margin))
+        gr = try_top_grasp(q,s0,pitches=(90,80,70,60),yaw_offset=skew,avoid_cup=hxy)
         flip = False
         if gr == 'far':
-            gr = try_top_grasp(dict(q, d=nang(q['d'] + 180.0)), -s0, pitches=(90, 80, 70, 60))
+            gr = try_top_grasp(dict(q, d=nang(q['d'] + 180.0)), -s0, pitches=(90,80,70,60),yaw_offset=skew,avoid_cup=hxy)
             flip = True
+        if gr=='far' and not is_thick(q):
+            # A narrow shaft can be grasped obliquely while the pad still
+            # spans its width. Rotate toward the measured right-arm approach.
+            flip=False
+            nat=right_yaw_to(q['x'],q['y'])
+            direction=1. if nang(nat-(q['d']-90.))>=0 else -1.
+            point=np.array([q['x'],q['y']])+s0*unit(q['d'])
+            for skew in (20.*direction,40.*direction):
+                across=unit(q['d']+skew+90.)
+                if seg_point_dist(np.asarray(hxy),point-.09*across,point+.09*across)<.065:continue
+                gr=try_top_grasp(q,s0,pitches=(50,35),yaw_offset=skew,avoid_cup=hxy)
+                if isinstance(gr,dict):
+                    E('right hand recovered thin pen with %.0f degree oblique approach' % skew)
+                    break
         if not isinstance(gr, dict):
             E('relocate: no grasp (%s)' % gr)
             grip('right', robo.OPEN)
@@ -1539,10 +2722,36 @@ def relocate_right(q, hxy, others):
                 break
         if zc is None:
             zc = robo.state().right.tcp_pos[2]
-        if gr['gy'] > -0.17:
-            m = mv([gr['gx'], -0.21, zc], 'right', gripper=robo.CLOSE, path='line', tag='rway')
-            if not moved(m, 0.03):
-                E('relocate: no way towards the robot at z %.3f' % zc)
+        center=np.asarray(hxy)+HG.get('empty_rim_offset',0.)
+        clearance=HG.get('empty_radius',RIM_RADIUS)+.5*(q['L'] or .15)+.034
+        front_y=min(-.18,center[1]-clearance-.020)
+        if gr['gy'] > front_y:
+            current=np.asarray(robo.state().right.tcp_pos)
+            goal=np.array([current[0],front_y])
+            direct=seg_point_dist(center,current[:2],goal)>=clearance
+            passed=False
+            if direct:
+                m=mv([goal[0],goal[1],zc],'right',gripper=robo.CLOSE,path='line',tag='rway')
+                passed=moved(m,.018)
+            if not passed:
+                outer=max(current[0],center[0]+clearance+.012)
+                height=max(zc,RIMZ()+.030)
+                for pitch,yaw in ((65.,35.),(50.,0.)):
+                    first=mv([outer,current[1],height],'right',gripper=robo.CLOSE,pitch=pitch,yaw=yaw,
+                             roll=0,path='auto',tag='right-outside')
+                    if not moved(first,.018):continue
+                    front=mv([outer,front_y,height],'right',gripper=robo.CLOSE,path='line',tag='right-front')
+                    if moved(front,.018):
+                        passed=True
+                        zc=front.final_xyz[2]
+                        E('right wrist passed around occupied holder at %.0f mm clearance' % (1000*clearance))
+                        break
+                if not passed:
+                    current=robo.state().right.tcp_pos
+                    mv([current[0],current[1],gr['zg']+.012],'right',gripper=robo.CLOSE,path='line',tag='right-return')
+                    grip('right',robo.OPEN)
+                    E('right staging detour unavailable')
+                    return None
         fx = fy = None
         for zc2 in (zc, zc - 0.025, zc - 0.05):
             if zc2 < zc - 1e-3:
@@ -1564,6 +2773,9 @@ def relocate_right(q, hxy, others):
         mv([fx, fy, gr['zg'] + 0.07], 'right', path='line', tag='rclear')
         nq = dict(q, x=q['x'] + (fx - gr['gx']), y=q['y'] + (fy - gr['gy']),
                   d=nang(gr['d'] + 180.0) if flip else gr['d'], top=None, v=0)
+        if math.hypot(nq['x']-q['x'],nq['y']-q['y'])<.045:
+            E('right hand could not move the loose pen clear')
+            return None
         E('relocated %s to (%.3f,%.3f)' % (q['prompt'], nq['x'], nq['y']))
         return nq
     finally:
@@ -1574,6 +2786,26 @@ MISSES = {}
 
 def regrab_holder(hxy):
     hx, hy = hxy
+    poly=HG.get('empty_polygon')
+    if poly is not None and 'initial_rim_offset' in HG:
+        center=np.asarray(hxy)+HG.get('empty_rim_offset',0.)
+        head=np.asarray(robo.image('cam_head'))[:,:,:3].astype(np.uint8)
+        hit=register_rim((head,CAM['E'],CAM['K']),center,HG.get('empty_radius',RIM_RADIUS),poly,RIMZ())
+        if hit is not None and hit[2]>.80:
+            center=hit[0]
+            HG['empty_rim_offset']=center-np.asarray(hxy)
+        foot=body_edge(head,center,CAM['K'],CAM['E'],TABLE_Z,RIMZ()) if 'foot_to_rim' in HG else None
+        if foot is not None:
+            body_center=foot+HG['foot_to_rim']
+            shift=np.linalg.norm(body_center-center)
+            if .012<shift<.090:
+                center=center+(.7 if hit is None or hit[2]<.83 else .4)*(body_center-center)
+                HG['empty_rim_offset']=center-np.asarray(hxy)
+                E('visible holder body shifted regrasp by %.0f mm' % (1000*shift))
+        goal=center-HG['initial_rim_offset']
+        if .005<np.linalg.norm(goal-np.asarray(hxy))<.075:
+            hx,hy=goal
+            E('regrasp target updated from observed rim')
     grip('right', robo.OPEN)
     tries = []
     if HOLD.get('pitch') is not None:
@@ -1619,6 +2851,46 @@ def regrab_holder(hxy):
     home('right')
     return False
 
+def inspect_for_fallen_pen(hxy):
+    if HG.get('repair_inspected') or budget() < 220:
+        return []
+    HG['repair_inspected'] = True
+    if not look_into_holder(hxy):
+        return []
+    img, pose, K = HG.pop('wrist_view')
+    points = []
+    colors = []
+    try:
+        for end in (0,1):
+            obs = robo.segment('pen holder tabletop endpoint %d' % end, camera=WRIST())
+            if not obs.found or obs.centroid is None:
+                return []
+            row,col = obs.centroid
+            d = pose[:3,:3] @ np.array([(col-K[0,2])/K[0,0],-(row-K[1,2])/K[1,1],-1])
+            if d[2] >= -.1:
+                return []
+            points.append((pose[:3,3] + d*((TABLE_Z+.007-pose[2,3])/d[2]))[:2])
+            colors.append([col,row])
+        a,b = points
+        mid = (a+b)/2
+        length = float(np.linalg.norm(b-a))
+        if not (.085 <= length <= .24 and .052 < np.linalg.norm(mid-hxy) < .32):
+            return []
+        if not (TABLE_X[0]<mid[0]<TABLE_X[1] and TABLE_Y[0]<mid[1]<TABLE_Y[1]):
+            return []
+        cols,rows=np.rint(np.linspace(colors[0],colors[1],25)).astype(int).T
+        hsv=cv2.cvtColor(img,cv2.COLOR_RGB2HSV)[rows,cols]
+        votes={name:int(np.all((hsv>=lo)&(hsv<=hi),axis=1).sum()) for name,(lo,hi,_,_) in COLS.items()}
+        name=max(votes,key=votes.get)
+        axis=math.degrees(math.atan2(b[1]-a[1],b[0]-a[0]))%180
+        q=dict(x=float(mid[0]),y=float(mid[1]),axis=axis,L=length,W=None,top=None,
+               sc=.5,v=0,prompt=name if votes[name]>=5 else 'pen',sure=False,how='wrist')
+        q['d']=easy_dir(q)
+        E('wrist saw fallen %s at (%.3f,%.3f)' % (q['prompt'],q['x'],q['y']))
+        return [q]
+    finally:
+        park()
+
 def repair(hxy):
     done = 0
 
@@ -1636,7 +2908,9 @@ def repair(hxy):
             cands = lying_pens(hxy)
             cands = [q for q in cands if tried.get((round(q['x'], 2), round(q['y'], 2)), 0) < 1]
 
-            cands = [q for q in cands if not (q['x'] > 0.025 and q['y'] > hy + 0.02 and q['x'] < hx + 0.10)]
+            # lying_pens checks the RGB rays; destination clearance is tested at the actual grasp.
+            if not cands:
+                cands = inspect_for_fallen_pen(hxy)
             if not cands:
                 E('repair: no lying pen seen')
                 break
@@ -1647,7 +2921,11 @@ def repair(hxy):
             E('REPAIR %d: %s at (%.3f,%.3f) d %.0f (%d lying)' % (rnd + 1, q['prompt'], q['x'], q['y'], q['d'],
                                                                  len(cands)))
             others = [o for o in cands if o is not q]
-            if q['x'] > 0.025:
+            retry_xy=HG.get('right_recovery')
+            right_needed=retry_xy is not None and np.linalg.norm(np.array([q['x'],q['y']])-retry_xy)<.055
+            if q['x'] > 0.025 or right_needed:
+                if right_needed:
+                    HG.pop('right_recovery')
                 if held:
                     release_holder()
                     held = False
@@ -1657,7 +2935,9 @@ def repair(hxy):
                 q2 = relocate_right(q, hxy, others)
                 if q2 is None:
                     continue
-                q = q2
+                fresh = detect_pens(hxy, quiet=True)
+                close = [t for t in fresh if math.hypot(t['x']-q2['x'],t['y']-q2['y']) < .075]
+                q = min(close, key=lambda t:math.hypot(t['x']-q2['x'],t['y']-q2['y'])) if close else q2
             elif rail_conflict(q, hxy) and clear_offset(q, hxy) is None:
                 q2 = push_away(q, hxy, 'left')
                 park()
@@ -1681,8 +2961,15 @@ def repair(hxy):
                 if so2 is not None:
                     E('repair: grasp %.0f mm off the usual point (rail clear of the holder)' % (1000 * (so2 - so)))
                     so = so2
+            if len(PLACED_OFFSETS)>=2 and budget()>190:
+                look_into_holder(hxy)
             tip_look(q)
             gr = try_top_grasp(q, so, pitches=(90, 80, 70, 60))
+            if gr == 'far':
+                reverse = dict(q, d=nang(q['d'] + 180))
+                gr = try_top_grasp(reverse, -so, pitches=(80,70,60,50))
+                if isinstance(gr, dict):
+                    q = reverse
             if not isinstance(gr, dict):
                 E('repair: pick failed (%s)' % gr)
                 grip('left', robo.OPEN)
@@ -1720,7 +3007,7 @@ def held_repair(hxy, fails):
         if PARKED.get('no'):
             park()
             PARKED['no'] = False
-        cands = [q for q in lying_pens(hxy) if q.get('how') == 'fell']
+        cands = [q for q in lying_pens(hxy) if q.get('how') == 'untracked' and PLACED_OFFSETS]
 
         cands = [q for q in cands if q['x'] < min(0.04 if q['y'] < hxy[1] - 0.05 else 0.02, hxy[0] - 0.045)
                  and not (q['y'] > hxy[1] + 0.02 and q['x'] > hxy[0] - 0.07)
@@ -1773,6 +3060,11 @@ def main():
         if len(more) > len(pens):
             pens = more
     remember(pens)
+    # Multiple long pens are difficult to pass through two protruding markers.
+    long_count = sum(not is_thick(q) and (q['L'] or 0) >= .165 for q in pens)
+    HG['long_pair'] = long_count >= 2
+    HG['long_first'] = long_count > 0
+    initial_dark=[q for q in pens if 'black' in q['prompt'] and (q['L'] or 0)>=.165]
     E('pens seen at the start: %d' % len(pens))
     if hxy is not None:
         target = pick_target(pens)
@@ -1802,6 +3094,14 @@ def main():
             if PARKED.get('no'):
                 park()
             pens = detect_pens(hxy, quiet=True)
+            if rounds==1:
+                missing=[q for q in initial_dark if all(math.hypot(q['x']-o['x'],q['y']-o['y'])>.035 for o in pens)]
+                if missing:
+                    frame=np.asarray(robo.image('cam_head'))[:,:,:3]
+                    for q in missing:
+                        if still_visible_on_table(frame,q,head_px,TABLE_Z):
+                            pens.append(q)
+                            E('confirmed earlier dark shaft still visible on table')
             remember(pens)
 
         cands = [q for q in pens if fails.get((round(q['x'], 2), round(q['y'], 2)), 0) < 2 and q['x'] < LEFT_X]
@@ -1828,9 +3128,28 @@ def main():
         E('ROUND %d: %s at (%.3f,%.3f) d %.0f L %.3f W %s v%d (%d on table)' % (
             rounds, q['prompt'], q['x'], q['y'], q['d'], q['L'], None if q['W'] is None else round(q['W'], 3), q['v'],
             len(pens)))
+        early_pair=len(PLACED_OFFSETS)==1 and is_thick(q) and bool(HG.get('broad_memory'))
+        if (len(PLACED_OFFSETS) >= 2 or early_pair or (PLACED_OFFSETS and HG.get('long_first'))) and budget() > 240:
+            look_into_holder(hxy)
         tip_look(q)
         st = s_top(q)
         gr = try_top_grasp(q, st, pitches=(90, 80, 70, 60))
+        if gr is None and len(PLACED_OFFSETS)>=3 and is_thick(q) and not q.get('sure') and budget()>180:
+            reverse=dict(q,d=nang(q['d']+180.))
+            if rail_dist(reverse,hxy,st)>max(.065,rail_dist(q,hxy,st)+.025):
+                opposite=try_top_grasp(reverse,st,pitches=(90,80,70),avoid_cup=hxy)
+                if isinstance(opposite,dict):
+                    E('recovered broad pen from its clearer end')
+                    gr,q=opposite,reverse
+        if not isinstance(gr,dict) and 'upper_grasp' in q and st>.012:
+            q.pop('upper_grasp')
+            gr=try_top_grasp(q,0.,pitches=(90,80,70,60))
+        if gr == 'far' and 285<budget()<360 and q['x']>-.09 and HOLD and not HOLD.get('released'):
+            # Left IK already rejected this measured grasp. Save time for the
+            # right arm to stage it instead of repeating the identical approach.
+            HG['right_recovery']=np.array([q['x'],q['y']])
+            E('switching unreachable table pen to right-arm recovery')
+            break
         if gr == 'far' and budget() < 360:
             E('too few steps left for a drag')
             gr = None
@@ -1878,6 +3197,8 @@ def main():
             PARKED['no'] = False
     grip('left', robo.OPEN)
     if HOLD and not HOLD.get('released'):
+        if len(PLACED_OFFSETS)>=3 and budget()>185 and 'right_recovery' not in HG:
+            settle_high_marker(hxy)
         release_holder()
     grip('right', robo.OPEN)
     if not still_running():

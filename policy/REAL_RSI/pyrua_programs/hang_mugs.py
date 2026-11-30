@@ -3,9 +3,9 @@ import numpy as np
 import cv2
 
 T0 = time.time()
-TABLE_Z = 0.765
-TABLE_X = (-0.55, 0.55)
-TABLE_Y = (-0.40, 0.30)
+TABLE_Z = MUG_GEOMETRY['table']
+TABLE_X = MUG_GEOMETRY['table_x']
+TABLE_Y = MUG_GEOMETRY['table_y']
 STEPS = [0]
 
 def say(*a):
@@ -15,8 +15,20 @@ def f3(v):
     return '(%s)' % ','.join('%.3f' % x for x in v)
 
 def cam_mats(name):
-    m = robo.camera_meta(name)
-    return np.array(m['intrinsic_matrix'], float), np.array(m['extrinsic_matrix'], float)
+    cal = MUG_CAMERAS[name]
+    if name == 'cam_head':
+        pose = np.array(cal['T'])
+    else:
+        arm = robo.state().arm(name.split('_')[1])
+        # Rotate the fitted camera mount using the observed flange quaternion.
+        w, x, y, z = np.asarray(arm.eef_quat) / np.linalg.norm(arm.eef_quat)
+        pose = np.eye(4)
+        pose[:3, :3] = [[1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w)],
+                        [2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w)],
+                        [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]]
+        pose[:3, 3] = arm.eef_pos
+        pose = pose @ cal['mount']
+    return np.array(cal['K']), pose
 
 def project(K, E, P):
     P = np.atleast_2d(np.asarray(P, float))
@@ -31,10 +43,9 @@ def on_plane(K, E, cols, rows, z):
     s = (z - E[2, 3]) / d[:, 2]
     return E[:2, 3][None, :] + d[:, :2] * s[:, None]
 
-POLE_R = 0.011
-BASE_H = 0.011
-PEG_R = 0.004
-RACK_MAX_H = 0.44
+POLE_R = MUG_GEOMETRY['pole_r']
+BASE_H = MUG_GEOMETRY['base_h']
+PEG_R = MUG_GEOMETRY['peg_r']
 
 def render_parts(K, E, H, pose, box, part='all'):
     hx, hy = pose[0], pose[1]
@@ -91,7 +102,7 @@ def loglik(L, g):
 def fit_base(im_rgb, K, E, init_xy, span=0.048, keep=8):
     lab = cv2.cvtColor(im_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
     hx0, hy0 = init_xy
-    pts = [(hx0 + dx, hy0 + dy, z) for dx in (-0.19, 0.19) for dy in (-0.19, 0.19) for z in (TABLE_Z, TABLE_Z + RACK_MAX_H)]
+    pts = [(hx0 + dx, hy0 + dy, z) for dx in (-0.19, 0.19) for dy in (-0.19, 0.19) for z in (TABLE_Z, E[2, 3])]
     uv, _ = project(K, E, pts)
     c0 = int(max(0, uv[:, 0].min())); c1 = int(min(im_rgb.shape[1], uv[:, 0].max()))
     r0 = int(max(0, uv[:, 1].min())); r1 = int(min(im_rgb.shape[0], uv[:, 1].max()))
@@ -131,7 +142,7 @@ def fit_base(im_rgb, K, E, init_xy, span=0.048, keep=8):
         return 0.5 * eb + 0.5 * ep + min(eb, ep) + 0.3 * min(contrast_score(L, sil), 5.0) + 0.5 * pole_score(x, y)
     allc = []
     n = int(round(span / 0.006))
-    for br in (0.05, 0.06, 0.07, 0.08, 0.09):
+    for br in np.arange(0.03, 0.131, 0.01):
         for i in range(-n, n + 1):
             for j in range(-n, n + 1):
                 p = (hx0 + i * 0.006, hy0 + j * 0.006, br)
@@ -181,7 +192,7 @@ def mask_lookup(Md, K, E, bx, P):
     return out
 
 def pole_top_of(Md, K, E, bx, hx, hy):
-    zs = np.arange(TABLE_Z + 0.06, TABLE_Z + RACK_MAX_H, 0.002)
+    zs = np.arange(TABLE_Z + 0.06, E[2, 3], 0.002)
     P = np.c_[np.full(len(zs), hx), np.full(len(zs), hy), zs]
     on = mask_lookup(Md, K, E, bx, P)
     top = zs[0]
@@ -223,11 +234,11 @@ def peg_scores(Md, K, E, bx, hx, hy, zt, rs, psis, slopes):
         tot = v if tot is None else tot + v
     return tot / (2.0 * len(PEG_T))
 
-def find_pegs(Md, K, E, bx, hx, hy, pole_top):
+def find_pegs(Md, K, E, bx, hx, hy, pole_top, base_r):
     zs = np.arange(TABLE_Z + 0.10, pole_top + 0.031, 0.004)
-    rs = np.arange(0.045, 0.1151, 0.005)
-    psis = np.radians(np.arange(-34.0, 34.1, 2.0))
-    slopes = np.radians(np.arange(4.0, 44.1, 5.0))
+    rs = np.arange(base_r * 0.5, base_r * 1.75, 0.005)
+    psis = np.radians(np.arange(-45.0, 45.1, 3.0))
+    slopes = np.radians(np.arange(0., 61., 6.))
     S = np.zeros((len(zs), len(psis)))
     A = {}
     for i, z in enumerate(zs):
@@ -301,12 +312,15 @@ def find_holder(im, K, E):
             continue
         if s.found and s.center_xyz is not None:
             x, y = s.center_xyz[0], s.center_xyz[1]
-            if -0.45 < x < 0.45 and -0.2 < y < 0.25:
+            if TABLE_X[0] < x < TABLE_X[1] and TABLE_Y[0] < y < TABLE_Y[1]:
                 inits.append((x, y))
                 if len(inits) >= 2:
                     break
-    if not inits:
-        inits = [(0.0, 0.0)]
+    if MUG_BASE_PIXEL is not None:
+        u, v = MUG_BASE_PIXEL
+        xy = on_plane(K, E, [u], [v], TABLE_Z + BASE_H)[0]
+        if TABLE_X[0] < xy[0] < TABLE_X[1] and TABLE_Y[0] < xy[1] < TABLE_Y[1]:
+            inits.insert(0, xy)
     cands = []
     tried = []
     for ini in inits:
@@ -325,11 +339,27 @@ def find_holder(im, K, E):
         Md = cv2.distanceTransform(cv2.dilate(m, np.ones((3, 3), np.uint8)), cv2.DIST_L2, 3)
         Md = (0.4 + 0.6 * np.minimum(Md, 3.0) / 3.0) * (Md > 0)
         ptop = pole_top_of(Md, K, E, bx, hx, hy)
-        pg = find_pegs(Md, K, E, bx, hx, hy, ptop)
+        pg = find_pegs(Md, K, E, bx, hx, hy, ptop, br)
         if pg is None:
             continue
         psi, lv = pg
         lv = like_pegs(Md, K, E, bx, hx, hy, ptop, psi, lv)
+        # The coarse score samples inside the rods. Locate their ends on the original
+        # wood mask; require both sides to support the same length before updating.
+        direction = np.array([math.cos(psi), math.sin(psi)])
+        for index, (score, tip_z, radius, slope) in enumerate(lv):
+            radii = np.arange(.85 * radius, 1.25 * radius, .001)
+            ends = []
+            for side in (-1, 1):
+                xy = [hx, hy] + side * radii[:, None] * direction
+                z = tip_z + (radii - radius) * math.tan(slope)
+                on = mask_lookup(m, K, E, bx, np.c_[xy, z]) > 0
+                exits = np.flatnonzero(on[:-1] & ~on[1:])
+                if on[0] and len(exits):
+                    ends.append(radii[exits[0]])
+            if len(ends) == 2 and abs(ends[0] - ends[1]) < 2 * PEG_R:
+                refined = float(np.mean(ends))
+                lv[index] = (score, tip_z + (refined - radius) * math.tan(slope), refined, slope)
 
         q = lv[0][0] + lv[1][0] - abs(lv[0][2] - lv[1][2]) / 0.02 - abs(lv[0][3] - lv[1][3]) / math.radians(15.0) \
             - max(0.0, (TABLE_Z + 0.25 - ptop) / 0.05) + 0.1 * min(s, 5.0)
@@ -367,7 +397,9 @@ def measure(tv):
     g['ok'] = (0.024 <= r <= 0.065) and (0.006 <= R - r <= 0.05) and tv['fit'] >= 0.3
     g['modes'] = ['body', 'rim45'] if 2.0 * g['rim_r'] <= GRIP_MAX else ['rim45', 'rim']
 
-    g['depth'] = 0.5 * H if 2.0 * g['rim_r'] < GRIP_MAX - 0.012 else 0.02
+    # Body grasps support the cup around its measured mid-height. Rim grasps
+    # have a separate approach and do not use this depth.
+    g['depth'] = 0.5 * H
     g['fwd'] = 0.003
     g['pitches'] = (30, 45)
     return g
@@ -391,7 +423,7 @@ def find_mugs(holder_xy, prompts_head=None, wrists=True):
             if not s.found or s.center_xyz is None or (s.score or 0) < 0.25:
                 continue
             x, y, z = s.center_xyz
-            if not (-0.6 < x < 0.6 and -0.38 < y < 0.12):
+            if not (TABLE_X[0] < x < TABLE_X[1] and TABLE_Y[0] < y < TABLE_Y[1]):
                 continue
             if math.hypot(x - holder_xy[0], y - holder_xy[1]) < 0.095:
                 continue
@@ -414,14 +446,19 @@ def find_mugs(holder_xy, prompts_head=None, wrists=True):
     clusters.sort(key=lambda cl: -(cl['score'] + 0.05 * min(cl['n'], 6)))
     return clusters
 
+def viewing_tcp(arm, target, distance, pitch, yaw):
+    mount = np.array(MUG_CAMERAS['cam_%s_wrist' % arm]['mount'])
+    state = robo.state().arm(arm)
+    tool_length = np.linalg.norm(np.asarray(state.tcp_pos) - state.eef_pos)
+    offset = np.array([tool_length, 0., 0.]) - mount[:3, 3]
+    return np.asarray(target) + rot(pitch, yaw) @ (distance * mount[:3, 2] + offset)
+
 def top_view(arm, gx, gy, top_guess, vyaw=0.0, weak=False):
     cam = 'cam_%s_wrist' % arm
-    zc = top_guess + 0.125
-    sy, cy_ = math.sin(math.radians(vyaw)), math.cos(math.radians(vyaw))
-    ox, oy = 0.014 * sy, -0.014 * cy_
-    m = mv(arm, [gx + ox, gy + oy, zc - 0.0775], pitch=60, yaw=vyaw, gripper=robo.OPEN)
+    tcp = viewing_tcp(arm, [gx, gy, top_guess], 0.125, 60, vyaw)
+    m = mv(arm, tcp, pitch=60, yaw=vyaw, gripper=robo.OPEN)
     if m.ik_error:
-        m = mv(arm, [gx + ox, gy + oy, zc - 0.0775 - 0.03], pitch=60, yaw=vyaw, gripper=robo.OPEN)
+        m = mv(arm, tcp - [0., 0., 0.03], pitch=60, yaw=vyaw, gripper=robo.OPEN)
         if m.ik_error:
             return None, 'view unreachable: %s' % m.ik_error[:60]
     K, E = cam_mats(cam)
@@ -517,6 +554,58 @@ def peg_point(Hm, hold, side, level, r):
     z = Hm[level] - (Hm['tip_' + level] - r) * Hm['tan_' + level]
     return np.array([hx + r * u[0], hy + r * u[1], z])
 
+def wrist_rack_scale(holder, pose, head, views):
+    # Scaling about the head camera preserves every head pixel. The wrists supply
+    # a second line of sight to choose the distance from visible shaft edges.
+    centre = head[:3, 3]
+    hx, hy, _ = pose
+    segments = [(np.array([hx, hy, TABLE_Z + BASE_H + 2 * POLE_R]),
+                 np.array([hx, hy, holder['pole_top'] - POLE_R]), POLE_R)]
+    for side in (-1, 1):
+        for level in ('low', 'high'):
+            start = peg_point(holder, pose, side, level, 2 * POLE_R)
+            end = peg_point(holder, pose, side, level, holder['tip_' + level] - PEG_R)
+            segments.append((start, end, PEG_R))
+
+    scales = np.linspace(.955, 1.045, 61)
+    costs = np.zeros(len(scales))
+    count = 0
+    for K, E, rgb in views:
+        colour = rgb.astype(np.int16)
+        wood = (colour[:, :, 0] - colour[:, :, 2] > 40) & (colour[:, :, 1] > 90)
+        edges = cv2.Canny(rgb, 40, 100)
+        distance = cv2.distanceTransform((edges == 0).astype(np.uint8), cv2.DIST_L2, 3)
+        for start, end, radius in segments:
+            axis = np.linspace(start, end, 30)
+            normal = np.cross(end - start, E[:3, 3] - axis)
+            normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-9)
+            sites = np.stack((axis, axis + normal * radius, axis - normal * radius))
+            world = centre + scales[:, None, None, None] * (sites - centre)
+            uv, depth = project(K, E, world.reshape(-1, 3))
+            pixels = np.rint(uv).astype(int).reshape(len(scales), 3, -1, 2)
+            x, y = pixels[..., 0], pixels[..., 1]
+            inside = ((depth.reshape(x.shape) > .07) & (x > 2) & (x < rgb.shape[1] - 3)
+                      & (y > 2) & (y < rgb.shape[0] - 3)).all(axis=(0, 1))
+            if inside.sum() < 6:
+                continue
+            x, y = x[:, :, inside], y[:, :, inside]
+            material = wood[y[:, 0], x[:, 0]]
+            if material.mean(axis=1).max() < .7:
+                continue
+            edge_error = np.minimum(distance[y[:, 1:], x[:, 1:]], 10).mean(axis=1)
+            costs += (edge_error + 4 * ~material).sum(axis=1)
+            count += int(inside.sum())
+    if count < 18:
+        return 1.0
+    costs /= count
+    best = int(np.argmin(costs))
+    initial = costs[len(scales) // 2]
+    say(' wrist rack fit: %d samples, depth scale %.4f, cost %.2f -> %.2f' %
+        (count, scales[best], initial, costs[best]))
+    if 0 < best < len(scales) - 1 and costs[best] < 3 and initial - costs[best] > .25:
+        return float(scales[best])
+    return 1.0
+
 def wrap(a):
     return (a + 180.0) % 360.0 - 180.0
 
@@ -560,9 +649,9 @@ def grasp_body(arm, geo, thd):
         return 'reach'
     pitch, gyaw, m2 = got
     g = grip(arm, robo.CLOSE)
-    say(' body p%d yaw%.0f blk=%s d=%.3f -> hold=%s w=%s' % (pitch, gyaw, m2.blocked, m2.dist_to_target_m, g.holding,
-                                                              None if g.width_m is None else round(g.width_m, 4)))
-    if not g.holding or (g.width_m or 0) < 0.03:
+    say(' body p%d yaw%.0f blk=%s d=%.3f -> hold=%s opening=%s' % (pitch, gyaw, m2.blocked, m2.dist_to_target_m, g.holding,
+                                                              g.opening))
+    if not g.holding or g.opening < 0.25:
         grip(arm, robo.OPEN)
         mv(arm, np.array(robo.state().arm(arm).tcp_pos) + [0, 0, 0.06], gripper=robo.OPEN, path='line')
         return 'nohold'
@@ -594,9 +683,9 @@ def grasp_rim(arm, geo, thd):
         return 'reach'
     pitch, gyaw, m2, G = got
     g = grip(arm, robo.CLOSE)
-    say(' rim p%d yaw%.0f blk=%s d=%.3f -> hold=%s w=%s' % (pitch, gyaw, m2.blocked, m2.dist_to_target_m, g.holding,
-                                                             None if g.width_m is None else round(g.width_m, 4)))
-    if not g.holding or not (0.002 <= (g.width_m or 0) <= 0.03):
+    say(' rim p%d yaw%.0f blk=%s d=%.3f -> hold=%s opening=%s' % (pitch, gyaw, m2.blocked, m2.dist_to_target_m, g.holding,
+                                                             g.opening))
+    if not g.holding or g.opening > 0.25:
         grip(arm, robo.OPEN)
         mv(arm, np.array(robo.state().arm(arm).tcp_pos) + [0, 0, 0.05], gripper=robo.OPEN, path='line')
         return 'nohold'
@@ -945,21 +1034,15 @@ def observe_once(holder, stn, Hs_pred, hp, hyaw, groll, psi, side, hole_g, geo, 
     got = None
     blocked = False
     for p, D in poses:
-        if True:
-            a30 = math.radians(p + 30)
-            v = np.array([math.cos(a30) * h[0], math.cos(a30) * h[1], -math.sin(a30)])
-            R = rot(p, Y, 0.0)
-            tcp = Hs_pred - D * v + 0.0601 * R[:, 0] - 0.0509 * R[:, 2]
-            m = mv(other, tcp, pitch=p, yaw=Y, roll=0, gripper=robo.KEEP)
-            if getattr(m, 'blocked', False) and not m.ik_error:
-                blocked = True
-                break
-            if m.ik_error or m.dist_to_target_m > 0.02 or m.orientation_error_deg > 8:
-                continue
-            got = (p, D)
+        tcp = viewing_tcp(other, Hs_pred, D, p, Y)
+        m = mv(other, tcp, pitch=p, yaw=Y, roll=0, gripper=robo.KEEP)
+        if getattr(m, 'blocked', False) and not m.ik_error:
+            blocked = True
             break
-        if got:
-            break
+        if m.ik_error or m.dist_to_target_m > 0.02 or m.orientation_error_deg > 8:
+            continue
+        got = (p, D)
+        break
     def back_off():
         cur_o = np.array(robo.state().arm(other).tcp_pos)
         mv(other, cur_o + [0, 0, 0.05], gripper=robo.KEEP, path='line')
@@ -1131,10 +1214,10 @@ def hang_rim45(arm, mug, tv, geo, Hm, hold, side, level, move_to_xy=None):
     pitch, m2 = got
     g = grip(arm, robo.CLOSE)
     st = robo.state().arm(arm)
-    say(' rim45 p%d yaw%.0f(%.0f) at %s blk=%s d=%.3f -> hold=%s w=%s' % (
+    say(' rim45 p%d yaw%.0f(%.0f) at %s blk=%s d=%.3f -> hold=%s opening=%s' % (
         pitch, st.yaw, gyaw, f3(st.tcp_pos), m2.blocked, m2.dist_to_target_m, g.holding,
-        None if g.width_m is None else round(g.width_m, 4)))
-    if not g.holding or not (0.003 <= (g.width_m or 0) <= 0.03):
+        g.opening))
+    if not g.holding or g.opening > 0.25:
         grip(arm, robo.OPEN)
         mv(arm, np.array(st.tcp_pos) + [0, 0, 0.06], gripper=robo.OPEN, path='line')
         return 'nohold'
@@ -1254,7 +1337,19 @@ def peg_occupied(peg, im_ref, hold, Hm):
         if dd < 0.05 or not (3 <= c < 637 and 3 <= r < 477):
             continue
         diffs.append(float(np.abs(im[r - 2:r + 3, c - 2:c + 3] - ref[r - 2:r + 3, c - 2:c + 3]).max(2).mean()))
-    v = float(np.mean(diffs)) if diffs else 99.0
+    v = float(np.mean(diffs)) if diffs else 0.0
+    # A mug resting near the base can change the lower patch while leaving a
+    # visible gap under the entire peg. Check for the handle beside the shaft.
+    if v >= EMPTY_CHANGE:
+        shaft = np.array([peg_point(Hm, hold, side, level, r) for r in np.linspace(POLE_R, tr, 16)])
+        uv, d = project(K, E, shaft - [0., 0., 2 * PEG_R])
+        touching = []
+        for (c, r), depth in zip(np.rint(uv).astype(int), d):
+            if depth > 0 and 2 <= c < im.shape[1] - 2 and 2 <= r < im.shape[0] - 2:
+                patch = np.abs(im[r-1:r+2, c-1:c+2] - ref[r-1:r+2, c-1:c+2])
+                touching.append(patch.max(2).mean() >= EMPTY_CHANGE)
+        if not any(a and b for a, b in zip(touching, touching[1:])):
+            v = 0.0
     say(' peg %s%s change %.0f' % ('L' if side < 0 else 'R', level[0], v))
     return v
 
@@ -1267,16 +1362,10 @@ def home_all(which='both'):
     STEPS[0] += h.steps_used
     return h
 
-def still_running():
+def prepare_reinspection():
     if RETRY[0] >= 2 or STEPS[0] > STEP_LIM[0] - 170:
         return False
-    h = home_all()
-    if h.truncated:
-        return False
-    g = robo.set_gripper('left', robo.OPEN)
-    STEPS[0] += g.steps_used
-    if g.truncated:
-        return False
+    home_all()
     RETRY[0] += 1
     return True
 
@@ -1314,6 +1403,7 @@ def plan_next(mugs, free, hx):
     return best[0], mi, side, level, ('left' if side == -1 else 'right')
 
 summary = []
+hung = 0
 try:
     say(robo.task)
     try:
@@ -1331,6 +1421,16 @@ try:
     if rack is None:
         raise RuntimeError('no mug rack seen')
     hold, Hm, fit_s = rack
+    wrists = [(*cam_mats(cam), robo.image(cam)) for cam in ('cam_left_wrist', 'cam_right_wrist')]
+    scale = wrist_rack_scale(Hm, hold, Eh, wrists)
+    if scale != 1.0:
+        origin = Eh[:3, 3]
+        xy = origin[:2] + scale * (np.asarray(hold[:2]) - origin[:2])
+        hold = (*xy, hold[2])
+        for level in ('low', 'high'):
+            Hm[level] = origin[2] + scale * (Hm[level] - origin[2])
+            Hm['tip_' + level] *= scale
+        Hm['pole_top'] = origin[2] + scale * (Hm['pole_top'] - origin[2])
     hx, hy, psi = hold
     say('rack x=%.3f y=%.3f yaw=%.1f base r=%.3f pole top=%.3f fit=%.2f (%.0fs)' % (
         hx, hy, math.degrees(psi), Hm['base_r'], Hm['pole_top'], fit_s, time.time() - T0))
@@ -1343,7 +1443,6 @@ try:
         raise RuntimeError('no pegs seen on the rack')
     known = []
     done_xy = []
-    hung = 0
     last_arm = None
     looks = 0
     blob_left = 2
@@ -1358,7 +1457,7 @@ try:
         if again or not free:
 
             again = False
-            if not still_running():
+            if not prepare_reinspection():
                 break
             chg = dict((p, peg_occupied(p, im0, hold, Hm)) for p in used)
             empt = [p for p in used if chg[p] < 2.4 * EMPTY_CHANGE]
@@ -1366,7 +1465,7 @@ try:
                 used.remove(p)
                 free.append(p)
                 hung -= 1
-            say(' still running (retry %d, hung %d, steps %d/%d): freed %s' % (RETRY[0], hung, STEPS[0], STEP_LIM[0], empt))
+            say(' visual reinspection (retry %d, hung %d, steps %d/%d): freed %s' % (RETRY[0], hung, STEPS[0], STEP_LIM[0], empt))
             if not free:
                 break
             for mm in known:

@@ -1,6 +1,6 @@
 import cv2
 TABLE = 0.765
-STAND = [-0.15, 0.10]
+STAND = []
 STAND_SEEN = [False]
 DRAWER = {"top": None, "x": None, "yf": None}
 FRAME = [None]
@@ -145,37 +145,25 @@ def grey_mask(x0, x1, y0, y1):
     m = ((hsv[..., 1] < 100) & (hsv[..., 2] > 100) & (hsv[..., 2] < 240)).astype(np.uint8)
     return m, r0, c0
 
-def see_stand(tag=""):
-    if STAND_SEEN[0]:
-        return True
-    try:
-        rad = 0.10
-        m, r0, c0 = grey_mask(STAND[0] - rad, STAND[0] + rad, STAND[1] - rad, STAND[1] + rad)
-        n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
-        best = None
-        for i in range(1, n):
-            x, y, w, h, a = [int(v) for v in st[i]]
-            if a < 40 or x == 0 or y == 0 or x + w >= m.shape[1] or y + h >= m.shape[0] or a < 0.7 * w * h:
-                continue
-            R = box_rect(c0 + x - 0.5, r0 + y - 0.5, c0 + x + w - 0.5, r0 + y + h - 0.5)
-            sx, sy = R[1] - R[0], R[3] - R[2]
-            if not (0.025 < sx < 0.12 and 0.025 < sy < 0.12):
-                continue
-            c = ((R[0] + R[1]) / 2, (R[2] + R[3]) / 2)
-            d = math.hypot(c[0] - STAND[0], c[1] - STAND[1])
-            if best is None or d < best[0]:
-                best = (d, c, sx, sy)
-        if best is None:
-            say("stand %s: not seen (hidden?); prior %s kept for now" % (tag, f3(STAND)))
+def identify_stand():
+    if ONLINE_STAND_PIXEL is not None:
+        col, row = ONLINE_STAND_PIXEL
+        xy = pix_to_z(row, col, TABLE)[:2]
+        source = "online RGB"
+    else:
+        s = loc1("small grey square display pad for the figurine on the tabletop")
+        if s is None or (s.score or 0) < 0.65:
             return False
-        STAND[0], STAND[1] = float(best[1][0]), float(best[1][1])
-        STAND_SEEN[0] = True
-        FIG_TOL[0] = float(min(0.03, max(0.012, min(best[2], best[3]) / 2)))
-        say("stand %s: seen at (%.3f,%.3f) size %.3f x %.3f" % (tag, STAND[0], STAND[1], best[2], best[3]))
-        return True
-    except Exception as e:
-        say("stand error", repr(e)[:100])
+        if not (0.025 < (s.length_m or 0) < 0.12 and 0.025 < (s.width_m or 0) < 0.12):
+            return False
+        xy = s.center_xyz[:2]
+        source = "RGB detector"
+    if not np.isfinite(xy).all():
         return False
+    STAND[:] = [float(v) for v in xy]
+    STAND_SEEN[0] = True
+    say("stand", source, STAND)
+    return True
 
 def see_frame():
     col, cands = None, []
@@ -827,7 +815,6 @@ def do_fig(prior=None, trust=False):
                 return False
             p, tcp, width = res2
             say("fig re-grasp p=%d tcp=%s w=%.3f" % (p, f3(tcp), width))
-    see_stand("fig held")
     target = np.array(STAND, float)
     wide = (FIG_L[0] is not None and FIG_L[0][0] > 0.13) or (tcp[2] - TABLE) > 0.165
     if wide:
@@ -1562,7 +1549,6 @@ def push_fig(c):
     if c is None:
         return False
     ey = half_ext(rect, 90.0)
-    see_stand("push")
     ym = min(-0.10, (DRAWER["yf"] - 0.03 if DRAWER["yf"] is not None else 0.0) - ey - 0.035)
     xt = wide_xt()
     if KB_END[0] is not None:
@@ -1588,7 +1574,6 @@ def main():
     try:
         see_drawer()
         see_frame()
-        see_stand("start")
     except Exception as e:
         say("scene error", repr(e)[:160])
     try:
@@ -1896,8 +1881,7 @@ def mouse_repair():
 def summary():
     say("SUMMARY calls %s native %d of %d | mouse %s" % (robo.state().step, NSTEP[0], STEP_LIM[0], MOUSE_END[0]))
 
-try:
+if identify_stand():
     main()
-except BaseException as e:
-    print("STOPPED:", repr(e)[:200])
-    raise
+else:
+    say("ORGANIZE_STAND_UNSEEN")

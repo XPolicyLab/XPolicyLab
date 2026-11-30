@@ -6,22 +6,21 @@ import cv2
 T0 = time.time()
 L, R = 'left', 'right'
 OPEN, CLOSE, KEEP = robo.OPEN, robo.CLOSE, robo.KEEP
-TZ = 0.765
-PH = 0.013
+TZ = STACK_FIT['table']
+PH = STACK_FIT['thickness']
 PTOP = TZ + PH
-PLATE = TZ + 0.0103
-GRASP_Z = 0.782
+PLATE = TZ + STACK_FIT['plate_height']
+GRASP_Z = PTOP + 0.005
 Z_TRAVEL = 0.865
 Z_CARRY = 0.90
 
 def carry_z(zm):
     return max(min(Z_TRAVEL, zm - 0.004), min(Z_CARRY, zm - 0.02))
 REL_GAP = 0.004
-POLE_SX = [-0.0975, -0.0325, 0.0325, 0.0975]
+POLE_SX = STACK_FIT['peg_offsets']
 
-TABLE_X = (-0.55, 0.55)
-TABLE_Y = (-0.40, 0.30)
-POLE_TOP = [0.0653, 0.0551, 0.0449, 0.0295]
+POLE_TOP = STACK_FIT['peg_heights']
+CAPACITY = [max(1, round((z - STACK_FIT['plate_height']) / PH)) for z in POLE_TOP]
 STEP = [0]
 BUDGET = 1200
 
@@ -42,7 +41,7 @@ def circle_poly(r, n=36):
     t = np.linspace(0, 2 * math.pi, n, endpoint=False)
     return np.stack([r * np.cos(t), r * np.sin(t)], 1)
 
-def star_poly(ro=0.0309, ri=0.0167):
+def star_poly(ro, ri):
     pts = []
     for k in range(10):
         a = math.radians(18 + 36 * k)
@@ -50,14 +49,24 @@ def star_poly(ro=0.0309, ri=0.0167):
         pts.append((r * math.cos(a), r * math.sin(a)))
     return np.array(pts)
 
+def rectangle(half_x, half_y):
+    return np.array([(-half_x, -half_y), (half_x, -half_y), (half_x, half_y), (-half_x, half_y)])
+
+HALF_X, HALF_Y = STACK_FIT['plate_half']
+PLATE_POLY = rectangle(HALF_X, HALF_Y)
+dims = STACK_FIT['shape']
 SHAPES = {
-    'square': np.array([(-0.0288, -0.0288), (0.0288, -0.0288), (0.0288, 0.0288), (-0.0288, 0.0288)]),
-    'rect': np.array([(-0.01445, -0.0289), (0.01445, -0.0289), (0.01445, 0.0289), (-0.01445, 0.0289)]),
-    'circle': circle_poly(0.0278),
-    'star': star_poly(),
+    'square': rectangle(*dims['square']),
+    'rect': rectangle(*dims['rect']),
+    'circle': circle_poly(dims['circle']),
+    'star': star_poly(*dims['star']),
 }
 SYM = {'square': 90.0, 'rect': 180.0, 'circle': 360.0, 'star': 72.0}
-WIDTH = {'square': (0.050, 0.066), 'rect': (0.022, 0.036), 'circle': (0.048, 0.062), 'star': (0.044, 0.058)}
+def width_window(half_width):
+    return (2 * half_width - 0.008, 2 * half_width + 0.008)
+
+WIDTH = {t: width_window(w) for t, w in [('square', dims['square'][0]), ('rect', dims['rect'][0]),
+                                        ('circle', dims['circle']), ('star', dims['star'][0] * 0.85)]}
 TYPES = ['star', 'square', 'rect', 'circle']
 
 def colour_mask(im, t):
@@ -143,6 +152,16 @@ def fill_holes(m):
     cv2.drawContours(out, cnts, -1, 1, thickness=-1)
     return out.astype(bool)
 
+def tabletop_pixels(img):
+    r, g, b = img.astype(np.int16).transpose(2, 0, 1)
+    wood = ((r - g > 12) & (g - b > 6)).astype(np.uint8)
+    contours, _ = cv2.findContours(wood, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    mask = np.zeros(wood.shape, np.uint8)
+    if contours:
+        hull = cv2.convexHull(max(contours, key=cv2.contourArea))
+        cv2.fillConvexPoly(mask, hull, 1)
+    return mask.astype(bool)
+
 def components(mask, min_px):
     n, lab, st, ce = cv2.connectedComponentsWithStats(mask.astype(np.uint8), 8)
     return [(lab == i, int(st[i, cv2.CC_STAT_AREA])) for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= min_px]
@@ -190,26 +209,29 @@ def fit_piece(K, E, m, other, t, down=1, fine=True):
     return (best[0], best[1], best[2], wrap180(best[3]) % sym, ratio)
 
 def base_parts():
-    plate = np.array([(-0.1296, -0.0324), (0.1296, -0.0324), (0.1296, 0.0324), (-0.1296, 0.0324)])
-    parts = [(plate, TZ, PLATE)]
+    parts = [(PLATE_POLY, TZ, PLATE)]
     for sx, top in zip(POLE_SX, POLE_TOP):
-        parts.append((circle_poly(0.0049, 12) + [sx, 0.0], PLATE, TZ + top))
+        parts.append((circle_poly(STACK_FIT['peg_radius'], 12) + [sx, 0.0], PLATE, TZ + top))
     return parts
 
 def fit_base(img, K, E):
-    wm = white_mask(img)
+    wm = white_mask(img) & tabletop_pixels(img)
     best = None
     for m, area in components(wm, 300):
         rr, cc = np.nonzero(m)
         xy = on_plane(K, E, rr, cc, TZ + 0.005)
         c = xy.mean(0)
-        if not (TABLE_X[0] < c[0] < TABLE_X[1] and TABLE_Y[0] < c[1] < TABLE_Y[1]):
-            continue
-        if best is None or area > best[1]:
-            best = (m, area, c)
+        _, _, width, height = cv2.boundingRect(m.astype(np.uint8))
+        span = np.sqrt(np.maximum(0, np.linalg.eigvalsh(np.cov(xy.T))) * 12)
+        error = np.linalg.norm(np.log(np.maximum(span, 1e-6) / [2 * HALF_Y, 2 * HALF_X]))
+        if ASTRA_AXIS is not None:
+            center = np.asarray(ASTRA_AXIS).mean(axis=0)
+            error += np.linalg.norm(center - [cc.mean(), rr.mean()]) / max(width, height)
+        if best is None or error < best[3]:
+            best = (m, area, c, error)
     if best is None:
         return None
-    m, area, c = best
+    m, area, c, _ = best
     rr, cc = np.nonzero(m)
     H, W = m.shape
     pad = 12
@@ -219,13 +241,25 @@ def fit_base(img, K, E):
     known = np.ones_like(obs)
     parts = base_parts()
     res = []
-    for flip in (0.0,):
-        starts = [(c[0], c[1], flip + a) for a in (-10.0, 0.0, 10.0)]
+    xy = on_plane(K, E, rr, cc, PLATE)
+    _, axes = np.linalg.eigh(np.cov(xy.T))
+    direction = axes[:, -1]
+    angles = [math.degrees(math.atan2(direction[1], direction[0])) + flip for flip in (0, 180)]
+    if ASTRA_AXIS is not None:
+        uv = np.asarray(ASTRA_AXIS)
+        ends = on_plane(K, E, uv[:, 1], uv[:, 0], PLATE)
+        delta = ends[1] - ends[0]
+        if (np.linalg.norm(ends.mean(0) - c) < HALF_Y * 2 and
+                abs(delta @ direction) > HALF_X * 0.7 and
+                abs(delta @ direction) > 2 * abs(delta @ axes[:, 0])):
+            angles = [angles[0] if delta @ direction > 0 else angles[1]]
+    for angle in angles:
+        starts = [(c[0], c[1], angle + a) for a in (-4.0, 0.0, 4.0)]
         b = search(K, E, parts, obs, known, box, 2, starts,
                    [(0.004, 2.5, 1, 1), (0.002, 1.0, 2, 2), (0.001, 0.4, 1, 2), (0.0005, 0.2, 1, 1)])
         res.append(b)
 
-    b = res[0]
+    b = max(res)
     return {'iou': b[0], 'x': b[1], 'y': b[2], 'phi': wrap180(b[3]), 'px': area}
 
 def refit_base(img, K, E, prev):
@@ -276,7 +310,7 @@ def measure_pegs(img, K, E, base):
         P = o + d * t[:, None]
         u = (P - p0) @ ax
         z = P[:, 2]
-        ok = (z > PLATE) & (z < TZ + 0.09) & (np.abs(u) < 0.13)
+        ok = (z > PLATE) & (z < TZ + 0.09) & (np.abs(u) < HALF_X)
         if ok.sum() < 5:
             continue
         uu = u[ok]
@@ -311,7 +345,8 @@ def poles_from(base):
     return [(base['x'] + c * sx, base['y'] + s * sx) for sx in POLE_SX]
 
 def survey(img, K, E):
-    masks = {t: colour_mask(img, t) for t in TYPES}
+    surface = tabletop_pixels(img)
+    masks = {t: colour_mask(img, t) & surface for t in TYPES}
     anyp = np.zeros(img.shape[:2], bool)
     for t in TYPES:
         anyp |= masks[t]
@@ -320,10 +355,6 @@ def survey(img, K, E):
         m0 = cv2.morphologyEx(masks[t].astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
         for m, area in components(m0, 25):
             m = fill_holes(m)
-            rr, cc = np.nonzero(m)
-            xy = on_plane(K, E, rr, cc, TZ + 0.006).mean(0)
-            if not (-0.55 < xy[0] < 0.55 and -0.32 < xy[1] < 0.02):
-                continue
             other = anyp & ~m
             f = fit_piece(K, E, m, other, t)
             if f is None:
@@ -345,7 +376,7 @@ def assign_poles(cnt):
     import itertools
     best = None
     for perm in itertools.permutations(range(4)):
-        cost = sum(abs(cnt[t] - (4 - perm[i])) for i, t in enumerate(TYPES))
+        cost = sum(abs(cnt[t] - CAPACITY[perm[i]]) for i, t in enumerate(TYPES))
         if best is None or cost < best[0]:
             best = (cost, perm)
     return {t: best[1][i] for i, t in enumerate(TYPES)}, best[0]
@@ -427,8 +458,8 @@ def raise_arm(arm):
         grip(arm, OPEN)
     if z < 0.93:
         mv([x, y, max(z, min(0.95, zmax(arm, x, y) - 0.01))], arm, gripper=OPEN, path='line', tag='up-clear')
-    hx = -0.30 if arm == L else 0.30
-    r = mv([hx, -0.207, 1.20], arm, gripper=OPEN, pitch=0, yaw=0, path='auto', tag='raise-out')
+    hx = ARM_BASES[arm][0][3]
+    r = mv([hx, G['home_tcp'][arm][1], 1.20], arm, gripper=OPEN, pitch=0, yaw=0, path='auto', tag='raise-out')
     if not r.reached:
         home_arm(arm)
         st = arm_state(arm)
@@ -490,7 +521,7 @@ def wrist_fit(arm, p, max_d=0.04):
         return None
     return {'iou': f[0], 'x': f[1], 'y': f[2], 'phi': f[3], 'ratio': f[4]}
 
-STAR_OFF = 0.0058
+STAR_OFF = (dims['star'][0] - dims['star'][1]) / 2
 
 def grasp_plan(t, phi, pyaw):
     if t == 'circle':
@@ -520,7 +551,7 @@ def place_yaw(t, gyaw, base_phi):
 BIAS = 0.0015
 
 CENTRE = ('circle', 'square', 'rect')
-WIDTH_A = {'circle': (0.048, 0.062), 'square': (0.050, 0.066), 'rect': (0.050, 0.066)}
+WIDTH_A = dict(WIDTH, rect=width_window(dims['rect'][1]))
 HELD = {}
 
 OTHERS = []
@@ -606,14 +637,6 @@ def pick(arm, p, base_phi):
         x, y, phi = w['x'], w['y'], w['phi']
     else:
         say(t, 'wrist fit rejected', None if w is None else (f3((w['x'], w['y'])), round(w['iou'], 2), round(w['ratio'], 2)))
-        if t != 'circle':
-            try:
-                s = robo.locate(PROMPT[t], camera='cam_%s_wrist' % arm)
-                if s.found and s.center_xyz is not None and math.hypot(s.center_xyz[0] - x, s.center_xyz[1] - y) < 0.02:
-                    x, y = s.center_xyz[0], s.center_xyz[1]
-                    say(t, 'locate', f3((x, y)), 'views', s.views)
-            except Exception as e:
-                say('locate error', str(e)[:60])
     opts = grasp_options(t, phi, pyaw0)
     g, s = opts[0]
     both = [o for o in opts if t in CENTRE and finger_clear(x - o[1][0], y - o[1][1], o[0])
@@ -707,7 +730,6 @@ def pick(arm, p, base_phi):
 
 HELD_TRUST = 0.005
 
-HOLE_R = {'star': 0.00523, 'circle': 0.00544, 'square': 0.00555, 'rect': 0.00555}
 
 def held_offset(arm, t):
     cam = 'cam_%s_wrist' % arm
@@ -719,8 +741,6 @@ def held_offset(arm, t):
     m = colour_mask(im, t)
     m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
 
-    dist = max(float(E[2, 3] - ztop), 0.02)
-    rpx = K[0, 0] * HOLE_R[t] / dist
     best = None
     for c, area in components(m, 1500):
         holes = fill_holes(c) & ~c
@@ -743,7 +763,7 @@ def held_offset(arm, t):
     if best[1] > HOLE_PX_MAX[t] or best[1] < HOLE_PX_MIN[t]:
         say(t, 'held hole %d px implausible: ignored' % best[1])
         return None
-    return best[0], best[1], ' rpx %.0f' % rpx
+    return best[0], best[1], 'visible hole'
 
 HOLE_PX_MAX = {'star': 1700, 'square': 2300, 'rect': 3000, 'circle': 2600}
 HOLE_PX_MIN = {'star': 200, 'square': 280, 'rect': 600, 'circle': 550}
@@ -805,7 +825,7 @@ def put_on_peg(arm, hold, k, layer, poles, base, slack=0.0):
 
     if POLE_TOP[k] - (PLATE - TZ + PH * (layer + 1)) < 0.008:
         zr = rest - 0.001
-    zchk = max(zr, rest + REL_GAP)
+    zchk = max(zr, rest + REL_GAP) + PH * 0.25 * layer
     r = mv([tx, ty, zr], arm, gripper=CLOSE, pitch=90, yaw=py, path='line', tag='lower')
     fz = r.final_xyz[2]
     ok = fz < zchk + 0.004 + slack
@@ -860,9 +880,6 @@ def put_down(arm, hold, hxy):
     return {'type': t, 'x': r.final_xyz[0] + hs[0], 'y': r.final_xyz[1] + hs[1], 'phi': hold['phi'], 'iou': 1.0,
             'ratio': 1.0, 'n': 1, 'px': 0}
 
-PROMPT = {'star': 'purple star stacking piece', 'square': 'yellow square stacking piece',
-          'rect': 'blue rectangular stacking piece', 'circle': 'orange circular stacking piece'}
-
 def can_pick(arm, p):
     return zmax(arm, p['x'], p['y']) >= 0.80
 
@@ -881,7 +898,7 @@ def handover_spot(pieces, used, base):
                 continue
             dx, dy = hx - base['x'], hy - base['y']
             lx, ly = c * dx + s * dy, -s * dx + c * dy
-            if math.hypot(max(abs(lx) - 0.13, 0.0), max(abs(ly) - 0.033, 0.0)) < 0.045:
+            if math.hypot(max(abs(lx) - HALF_X, 0.0), max(abs(ly) - HALF_Y, 0.0)) < 0.045:
                 continue
             free = min([math.hypot(hx - q['x'], hy - q['y']) for q in pieces] +
                        [math.hypot(hx - u[0], hy - u[1]) for u in used] + [0.2])
@@ -907,7 +924,7 @@ def candidates(cnt):
     out = []
     for perm in itertools.permutations(range(4)):
         m = {t: perm[i] for i, t in enumerate(TYPES)}
-        if all(cnt[t] <= 4 - m[t] for t in TYPES):
+        if all(cnt[t] <= CAPACITY[m[t]] for t in TYPES):
             out.append(m)
     return out
 
@@ -915,7 +932,7 @@ def on_base(x, y, base, margin=0.03):
     c, s = math.cos(math.radians(base['phi'])), math.sin(math.radians(base['phi']))
     dx, dy = x - base['x'], y - base['y']
     lx, ly = c * dx + s * dy, -s * dx + c * dy
-    return abs(lx) < 0.1296 + margin and abs(ly) < 0.0324 + margin
+    return abs(lx) < HALF_X + margin and abs(ly) < HALF_Y + margin
 
 G = {}
 
@@ -976,7 +993,7 @@ def squeeze(k, n, shift=0.0018):
     say('squeeze peg %d: no arm' % k)
     return None
 
-R_OUT = {'square': 0.0407, 'rect': 0.0323, 'circle': 0.0278, 'star': 0.0309}
+R_OUT = {t: np.linalg.norm(poly, axis=1).max() for t, poly in SHAPES.items()}
 
 def stack_region(K, E, shape_hw, px, py, r, ztop):
     a = np.linspace(0, 2 * math.pi, 24, endpoint=False)
@@ -987,22 +1004,21 @@ def stack_region(K, E, shape_hw, px, py, r, ztop):
     return m > 0
 
 def find_strays(img, K, E, poles, fixed, layers, margin=0.008, min_px=10):
+    surface = tabletop_pixels(img)
     out = []
     H, W = img.shape[:2]
     for t, k in fixed.items():
         px, py = poles[k]
         reg = stack_region(K, E, (H, W), px, py, R_OUT[t] + margin, PLATE + PH * max(layers[k], 1) + 0.006)
         m = cv2.morphologyEx(colour_mask(img, t).astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
-        m &= ~reg
+        m &= ~reg & surface
         if t in ('star', 'rect'):
 
             oth = colour_mask(img, 'rect' if t == 'star' else 'star').astype(np.uint8)
             m &= ~(cv2.dilate(oth, np.ones((9, 9), np.uint8)) > 0)
         for c, area in components(m, min_px):
             rr, cc = np.nonzero(c)
-            xy = on_plane(K, E, rr, cc, TZ + 0.006).mean(0)
-            if not (-0.55 < xy[0] < 0.55 and -0.34 < xy[1] < 0.03):
-                continue
+            xy = on_plane(K, E, rr, cc, TZ + PH / 2).mean(0)
             out.append((t, float(xy[0]), float(xy[1]), area))
     return out
 
@@ -1042,9 +1058,15 @@ def run():
     img = robo.image('cam_head')
     base = fit_base(img, K, E)
     if base is None:
-        say('base fit failed; locate')
-        s = robo.locate('white stacking toy base')
-        base = {'x': s.center_xyz[0], 'y': s.center_xyz[1], 'phi': s.long_axis_deg, 'iou': 0.0}
+        if ASTRA_AXIS is None:
+            raise ValueError('Could not localize the peg row in the head RGB')
+        uv = np.asarray(ASTRA_AXIS)
+        ends = on_plane(K, E, uv[:, 1], uv[:, 0], PLATE)
+        axis = ends[1] - ends[0]
+        if not HALF_X < np.linalg.norm(axis) < 2.5 * HALF_X:
+            raise ValueError('Inconsistent peg endpoints in the head RGB')
+        x, y = ends.mean(0)
+        base = {'x': x, 'y': y, 'phi': math.degrees(math.atan2(axis[1], axis[0])), 'iou': 0.0}
     global POLE_SX
     try:
         ps = measure_pegs(img, K, E, base)
@@ -1085,7 +1107,7 @@ def run():
         if force and len(fixed) < 4:
 
             ok = [c for c in cands if all(c[t] == v for t, v in fixed.items())] or cands
-            best = min(ok, key=lambda c: sum(abs(cnt[t] - (4 - c[t])) for t in TYPES))
+            best = min(ok, key=lambda c: sum(abs(cnt[t] - CAPACITY[c[t]]) for t in TYPES))
             for t in TYPES:
                 fixed.setdefault(t, best[t])
         return cnt
@@ -1122,7 +1144,7 @@ def run():
                     continue
                 if any(q['type'] == d['type'] and math.hypot(q['x'] - d['x'], q['y'] - d['y']) < 0.04 for q in known):
                     continue
-                if counts()[d['type']] >= 4 or len(known) >= 10:
+                if counts()[d['type']] >= max(CAPACITY) or len(known) >= sum(CAPACITY):
 
                     lost = [q for q in known if not q['done'] and q['type'] == d['type'] and id(q) not in used_q]
                     if lost and d['iou'] > 0.8:
@@ -1174,8 +1196,7 @@ def run():
             b = None
         switch_to(a)
         OTHERS[:] = [q for q in known if not q['done'] and q is not p]
-        BASEPOLY[:] = [(1000.0 * place_poly(np.array([(-0.1296, -0.0324), (0.1296, -0.0324), (0.1296, 0.0324),
-                                                       (-0.1296, 0.0324)]), base['x'], base['y'], base['phi'])
+        BASEPOLY[:] = [(1000.0 * place_poly(PLATE_POLY, base['x'], base['y'], base['phi'])
                         ).astype(np.float32).reshape(-1, 1, 2)]
         h = pick(a, p, base['phi'])
         if h is None:
@@ -1238,7 +1259,8 @@ def run():
     say('layers', layers)
     G.update(layers=layers, poles=poles, base=base, fixed=fixed, end=True, inv={v: t for t, v in fixed.items()})
 
-    home_check('1')
+    for arm in (L, R):
+        raise_arm(arm)
     strays_rounds(K, E, poles, fixed, layers, known, fails, do_piece, cur_arm, 2, 'a')
 
     G['sq_skipped'] = 0
@@ -1254,7 +1276,6 @@ def run():
 
 def squeeze_pass(fixed, layers, tag):
     inv = {v: t for t, v in fixed.items()}
-    did = False
     for k in (2, 1, 0):
         n = layers[k]
         if n < 2 or inv.get(k) == 'star':
@@ -1264,13 +1285,10 @@ def squeeze_pass(fixed, layers, tag):
             G['sq_skipped'] = G.get('sq_skipped', 0) + 1
             continue
         ws = squeeze(k, n)
-        did = True
         if ws is not None:
             G.setdefault('sqw', {})[k] = ws
         else:
             G['sq_skipped'] = G.get('sq_skipped', 0) + 1
-    if did:
-        home_check('squeeze %s' % tag)
 
 def strays_rounds(K, E, poles, fixed, layers, known, fails, do_piece, cur_arm, nr, tag):
     for rnd in range(nr):
@@ -1312,7 +1330,7 @@ def strays_rounds(K, E, poles, fixed, layers, known, fails, do_piece, cur_arm, n
             k = fixed[t]
             bx, by = x, y
 
-            ntot = 4 - k
+            ntot = CAPACITY[k]
             lay = max(0, min(layers[k], ntot - nfall[t])) + placed_now.get(t, 0)
             lay = min(lay, ntot - 1)
             cand = [d for d in dets if d['type'] == t and math.hypot(d['x'] - x, d['y'] - y) < 0.05]
@@ -1341,7 +1359,6 @@ def strays_rounds(K, E, poles, fixed, layers, known, fails, do_piece, cur_arm, n
             elif res == 'failed':
                 G.setdefault('sfail', []).append((t, bx, by))
             say('stray', t, 'peg', k, 'layer', lay, res)
-        home_check('strays %s%d' % (tag, rnd))
 
 try:
     run()
@@ -1350,12 +1367,5 @@ except BaseException as e:
 try:
     home_check('final')
 
-    n_idle = 0
-    while STEP[0] < BUDGET - 3 and n_idle < 150:
-        g_ = grip(L if n_idle % 2 == 0 else R, OPEN)
-        n_idle += 1
-        if g_.steps_used == 0 and g_.step is None:
-            break
-    say('idle to step', STEP[0])
 except BaseException as e:
     say('end:', repr(e)[:150])

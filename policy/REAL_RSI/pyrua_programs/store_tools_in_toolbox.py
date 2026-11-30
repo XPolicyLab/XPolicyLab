@@ -20,22 +20,22 @@ def flush_log(limit=7400):
         keep.add(i)
     print('\n'.join(t[:400] for i, (k, t) in enumerate(LOG) if k or i in keep))
 
-Z_TAB = 0.765
 SLOT_REL = {}
 DZ = {}
 PLACED = {}
 
-LEN = {'hammer': 0.23, 'wrench': 0.17, 'pliers': 0.15, 'tape': 0.06}
-HALF_W = {'hammer': 0.04, 'wrench': 0.02, 'pliers': 0.03, 'tape': 0.03}
+# Historical visible RGB extents, rounded to 1 cm (fit_toolbox_rgb.py).
+LEN = {'hammer': 0.22, 'wrench': 0.18, 'pliers': 0.16, 'tape': 0.07}
+HALF_W = {'hammer': 0.04, 'wrench': 0.02, 'pliers': 0.02, 'tape': 0.03}
 TOOL = {}
-GRASP = {
-    'hammer': dict(arm='left', gy=-0.012, sx=0.0005, gz=0.7810, open=0.40),
-    'wrench': dict(arm='left', gy=0.015, sx=-0.0037, gz=0.7795, open=0.40),
-    'pliers': dict(arm='right', gy=-0.022, sx=0.0, gz=0.7815, open=0.85),
-    'tape': dict(arm='right', pitch=60, gy=0.0, sx=0.003, gz=0.7830, open=0.80),
-}
-PITCHES = {'hammer': [80, 75, 70, 65], 'wrench': [70, 65, 60], 'pliers': [90, 85, 80, 75, 70]}
-TB_HALF_X = 0.137
+# 0.013 m rounds the alternate controller's measured close height above the public table.
+# The ARX forward tip extends 0.013 m past TCP. Its clearance check and IK tolerance each add 0.002 m.
+CONTACT_Z = Z_TAB + max(0.013, 0.013 + 0.002 + 0.002)
+GRASP = {name: dict(arm=arm, sx=0., gy=0., gz=CONTACT_Z, open=1.)
+         for name, arm in [('hammer','left'), ('wrench','left'), ('pliers','right'), ('tape','right')]}
+GRASP['tape']['pitch'] = 60
+PITCHES = {'hammer': [80, 75, 70, 65, 60], 'wrench': [70, 65, 60], 'pliers': [90, 85, 80, 75, 70]}
+TB_HALF_X = None
 WALL_CLEAR = 0.085
 HOVER = 0.006
 PROMPTS = {
@@ -49,11 +49,20 @@ PROMPTS = {
 STEP = 0.01
 
 NAT = [0, 900]
+short_retry = False
+wrench_lift_regrasp_used = False
+
+def reserve_final_motion():
+    if short_retry and steps_left() <= 55:
+        raise RuntimeError('short retry stopped to reserve final arm motion')
+
 def MOVE(*a, **k):
+    reserve_final_motion()
     m = robo.move_to(*a, **k)
     NAT[0] += int(m.steps_used or 0)
     return m
 def GRIP(*a, **k):
+    reserve_final_motion()
     g = robo.set_gripper(*a, **k)
     if g.step is not None:
         NAT[0] = int(g.step)
@@ -62,10 +71,19 @@ def GRIP(*a, **k):
     if g.step_limit:
         NAT[1] = int(g.step_limit)
     return g
-def HOME(*a, **k):
-    h = robo.home(*a, **k)
-    NAT[0] += int(h.steps_used or 0)
-    return h
+def retreat_for_view(arm):
+    target = initial_tcp[arm] + np.array([0.0, 0.055, 0.015])
+    return mv(arm, target, 60, robo.KEEP, path='auto', tag='clear camera')
+
+class SetdownBlocked(RuntimeError):
+    pass
+
+def propagate_stop(exc):
+    if isinstance(exc, SetdownBlocked):
+        raise exc
+    if 'EpisodeFinished' in repr(exc) or 'truncat' in repr(exc).lower():
+        raise exc
+
 def steps_left():
     return NAT[1] - NAT[0]
 
@@ -101,22 +119,19 @@ def pick_pitch(name, arm, pts, margin=0.012):
             return p
     return PITCHES[name][-1]
 
-def sight(name, camera='cam_head', near=None, avoid=(), xside=None, lmin=None, lmax=None, need2=False):
+def sight(name, camera='cam_head', near=None, avoid=(), lmin=None, lmax=None, need2=False):
     best = None
     for p in PROMPTS[name]:
         try:
             s = robo.locate(p, camera=camera, min_score=0.15)
         except Exception as e:
+            propagate_stop(e)
             log_('locate error', p, e)
             continue
         if not s.found or s.center_xyz is None:
             continue
         c = s.center_xyz
         why = ''
-        if xside == 'left' and c[0] > -0.12:
-            why = 'side'
-        if xside == 'right' and c[0] < 0.12:
-            why = 'side'
         if any(np.hypot(c[0] - a[0], c[1] - a[1]) < 0.035 for a in avoid):
             why = 'other tool'
         if name == 'wrench' and any(abs(c[0] - a[0]) < 0.04 and abs(c[1] - a[1]) < 0.12 for a in avoid):
@@ -141,10 +156,10 @@ def sight(name, camera='cam_head', near=None, avoid=(), xside=None, lmin=None, l
 def centre(name, s, use_far_end=False):
     cx, cy = s.center_xyz[0], s.center_xyz[1]
 
-    if name == 'hammer' and cx > -0.255 and s.length_m and s.length_m > 0.20:
+    if name == 'hammer' and s.length_m and s.length_m > 0.9 * LEN[name]:
         use_far_end = False
 
-    if name == 'wrench' and s.length_m and s.length_m < 0.15:
+    if name == 'wrench' and s.length_m and s.length_m < 0.85 * LEN[name]:
         use_far_end = True
     if use_far_end and s.length_m and abs(abs(s.long_axis_deg or 90) - 90) < 15:
         far = cy + s.length_m / 2
@@ -174,6 +189,10 @@ def line(arm, end, pitch, grip, step=STEP, tag='', stop_on_block=False, lost_che
             m = mv(arm, p, pitch, grip, path='auto', tag=tag + ' auto')
             if m.path is None:
                 return m, False
+        if (stop_open is not None and opening(arm) < 0.01
+                and robo.state().arm(arm).tcp_pos[2] - 0.013 > Z_RIM):
+            logk('empty grip above observed rim', tag)
+            return m, False
         if m.blocked and stop_on_block:
             return m, True
         if stop_open is not None and opening(arm) < stop_open:
@@ -182,6 +201,81 @@ def line(arm, end, pitch, grip, step=STEP, tag='', stop_on_block=False, lost_che
             log_('  %s: LOST the tool after %d/%d steps at %s' % (tag, k, n, np.round(p, 3).tolist()))
             return m, False
     return m, True
+
+def visible_contact(sil, name):
+    if sil is None or sil['cut']:
+        return None
+    mask = sil['mask'].astype(bool)
+    ys, xs = np.nonzero(mask)
+    if not len(ys):
+        return None
+    # The jaws close along world x. Require a solid cross-section over the contact band.
+    # 12 mm finger thickness and 89 mm full inner opening are public ARX gripper dimensions.
+    rows = np.unique(ys)
+    centre_row = np.mean(ys)
+    target_handle = name in ('hammer','wrench')
+    dark_rows = set()
+    if target_handle:
+        gray = sil.get('gray')
+        if gray is None:
+            return None
+        # The rubber grip forms the long dark component; the metal head may contain short dark details.
+        threshold, _ = cv2.threshold(gray[mask], 0, 255, cv2.THRESH_OTSU)
+        dark = np.array([np.median(gray[r, mask[r]]) <= threshold for r in rows])
+        runs = np.split(rows[dark], np.flatnonzero(np.diff(rows[dark]) != 1) + 1)
+        handle = max(runs, key=len)
+        if len(handle) < 13:
+            return None
+        dark_rows = set(handle.tolist())
+    candidates = []
+    for row in rows:
+        if row < 6 or row + 6 >= len(mask):
+            continue
+        if target_handle and (row-6 not in dark_rows or row+6 not in dark_rows):
+            continue
+        band = mask[row-6:row+7]
+        if not band.any(axis=1).all():
+            continue
+        left = np.argmax(band, axis=1)
+        right = band.shape[1]-1-np.argmax(band[:, ::-1], axis=1)
+        width = (right-left+1)
+        common = int(right.min()-left.max()+1)
+        if common <= 0 or np.any(width-band.sum(axis=1)>2):
+            continue
+        if target_handle and np.ptp(width) > 2:
+            # A one-pixel uncertainty on either edge still permits a two-cell width range.
+            continue
+        outer_span = int(right.max()-left.min()+1)
+        if outer_span + 24 > 89:
+            continue
+        candidates.append((row, float(np.median((left+right)/2)), outer_span, float(np.median(width))))
+    if not candidates:
+        return None
+    if name == 'wrench':
+        narrowest = min(section[3] for section in candidates)
+        neck = [section for section in candidates if section[3] <= narrowest + 1]
+        metal_rows = ys[sil['gray'][ys, xs] > threshold]
+        target = np.median(metal_rows) if len(metal_rows) else centre_row
+        row, col, width, _ = min(neck, key=lambda section: abs(section[0]-target))
+    else:
+        row, col, width, _ = min(candidates,key=lambda r:(abs(r[0]-centre_row), -r[3]))
+    return (sil['x0'] + col*.001 - sil['centre'][0],
+            sil['y1'] - row*.001 - sil['centre'][1], (width+24)/89)
+
+def update_contact(name, outline):
+    contact = visible_contact(outline, name)
+    g = GRASP[name]
+    g['sx'], g['gy'], g['open'] = contact if contact is not None else (0., 0., 1.)
+    if name == 'wrench':
+        g['pad_y'] = contact[1] if contact is not None else None
+        if g['pad_y'] is not None and 'carry_pitch' in g:
+            g['gy'] = g['pad_y'] - 0.013 * math.cos(math.radians(g['carry_pitch']))
+    return contact
+
+def held_displacement(arm, source):
+    # The observed pick-to-TCP displacement is valid while the rigid tool translates with the hand.
+    tcp = robo.state().arm(arm).tcp_pos
+    return np.asarray(tcp[:2], dtype=float) - np.asarray(source, dtype=float)
 
 def grasp(name, cx, cy, pitch):
     g = GRASP[name]
@@ -212,8 +306,8 @@ def place_direct(name, cx, cy, tb_c):
     if grasp(name, cx, cy, pitch) is None:
         return False
     ox, oy = SLOT_REL[name]
-    tx, ty = tb_c[0] + ox + g['sx'], tb_c[1] + oy + g['gy']
-    rz = g['gz'] + DZ[name] + 0.003
+    tx, ty = np.asarray(tb_c) + [ox, oy] + held_displacement(arm, (cx, cy))
+    rz = float(robo.state().arm(arm).tcp_pos[2]) + DZ[name] + 0.003
     hz = rz + 0.055
     cur = robo.state().arm(arm).tcp_pos
     m, ok = line(arm, [cur[0], cur[1], hz], pitch, robo.CLOSE, tag='lift ' + name)
@@ -249,6 +343,7 @@ def refine_from_above(name, cx, cy, arm, lmin, lmax):
         try:
             s = robo.locate(pr, camera='cam_%s_wrist' % arm, min_score=0.15)
         except Exception as e:
+            propagate_stop(e)
             continue
         if not s.found or s.center_xyz is None:
             continue
@@ -263,7 +358,36 @@ def refine_from_above(name, cx, cy, arm, lmin, lmax):
         return None
     return best.center_xyz[0], best.center_xyz[1]
 
+def wrench_wrist_patch():
+    try:
+        rgb = np.asarray(robo.image('cam_left_wrist'))
+        if rgb.ndim != 3 or rgb.shape[2] < 3 or min(rgb.shape[:2]) < 40:
+            return None
+        h, w = rgb.shape[:2]
+        return cv2.cvtColor(rgb[h//8:h//2, int(w*.45):int(w*.55), :3], cv2.COLOR_RGB2GRAY)
+    except Exception as e:
+        propagate_stop(e)
+        log_('wrench wrist image unavailable', repr(e)[:120])
+        return None
+
+def wrench_lift_similarity(before):
+    after = wrench_wrist_patch()
+    if before is None or after is None or before.shape != after.shape or min(before.std(), after.std()) < 8:
+        return None
+    return float(cv2.matchTemplate(after, before, cv2.TM_CCOEFF_NORMED)[0, 0])
+
+def set_wrench_on_stage(x, y, height, pitch):
+    motion, held = line('left', [x, y, height], pitch, robo.CLOSE,
+                        tag='return wrench to staging', stop_on_block=True)
+    tcp = robo.state().arm('left').tcp_pos
+    if (motion is None or motion.path is None or math.dist(tcp[:2], (x, y)) > 0.01
+            or abs(tcp[2] - height) > 0.01):
+        raise SetdownBlocked('unconfirmed staging pose; keep gripper closed')
+    GRIP('left', robo.OPEN)
+    return held
+
 def place_staged(name, cx, cy, tb_c):
+    global wrench_lift_regrasp_used
     g = GRASP[name]
     arm = g['arm']
     side = -1 if arm == 'left' else 1
@@ -277,9 +401,24 @@ def place_staged(name, cx, cy, tb_c):
     rz = g['gz'] + DZ[name] + 0.002
     pts = [(px, py, g['gz'] + 0.06), (sx_, sy_, zh), (tx, ty, zh), (tx, ty, rz)]
     pitch = pick_pitch(name, arm, pts)
+    if name == 'wrench' and g.get('pad_y') is not None:
+        g['carry_pitch'] = pitch
+        # The distal contact faces precede the TCP along the gripper's forward axis.
+        g['gy'] = g['pad_y'] - 0.013 * math.cos(math.radians(pitch))
+        logk('wrench neck and TCP offsets', round(g['pad_y'], 4), round(g['gy'], 4))
+    # Project the public 13 mm tip extension onto the table normal. The IK solver
+    # checks 2 mm of tip clearance and refines to 0.5 mm positional error.
+    g['gz'] = Z_TAB + 0.013 * math.sin(math.radians(pitch)) + 0.002 + 0.0005
+    zh = g['gz'] + WALL_CLEAR
     log_('  %s: now (%.4f, %.4f) staging (%.4f, %.4f) slot (%.4f, %.4f) pitch %d' % (name, px, py, sx_, sy_, tx, ty, pitch))
     if grasp(name, cx, cy, pitch) is None:
         return False
+    held_xy = held_displacement(arm, (cx, cy))
+    rz = float(robo.state().arm(arm).tcp_pos[2]) + DZ[name] + 0.002
+    tx, ty = np.asarray(tb_c) + [ox, oy] + held_xy
+    sx_ += held_xy[0] - g['sx']
+    sy_ = ty
+    px, py = np.asarray([cx, cy]) + held_xy
     hz = g['gz'] + HOVER
     m, ok = line(arm, [px, py, hz], pitch, robo.CLOSE, tag='hover-up ' + name)
     if ok:
@@ -292,12 +431,60 @@ def place_staged(name, cx, cy, tb_c):
 
     line(arm, [sx_, sy_, g['gz']], pitch, robo.CLOSE, tag='set ' + name, lost_check=False)
     GRIP(arm, robo.OPEN, opening=g['open'])
+    # Reaching the table with a held tool can stop the wrist above its commanded
+    # pose. Re-seat the open fingers before closing around the supported handle.
+    seat = mv(arm, [sx_, sy_, g['gz']], pitch, robo.KEEP, tag='seat open fingers ' + name)
+    if seat.path is None:
+        return False
+    contact_xyz = robo.state().arm(arm).tcp_pos
+    logk('supported close', name, 'target_z', round(g['gz'], 4),
+         'actual_z', round(contact_xyz[2], 4))
     gr = GRIP(arm, robo.CLOSE)
     log_('  %s regrip at staging: holding=%s width=%s' % (name, gr.holding, gr.width_m))
     if not gr.holding:
         GRIP(arm, robo.OPEN)
         return False
+    inspect = name == 'wrench' and not (short_retry or wrench_lift_regrasp_used) and steps_left() > 200
+    before = wrench_wrist_patch() if inspect else None
     m, ok = line(arm, [sx_, sy_, zh], pitch, robo.CLOSE, tag='lift ' + name)
+    if ok and before is not None:
+        similarity = wrench_lift_similarity(before)
+        logk('wrench lift wrist correlation', similarity)
+        if similarity is not None and similarity < 0.20:
+            wrench_lift_regrasp_used = True
+            supported = set_wrench_on_stage(sx_, sy_, g['gz'], pitch)
+            if not supported or steps_left() <= 160:
+                return False
+            expected = np.asarray([sx_, sy_]) - held_xy
+            view = look(arm, expected[0], expected[1], tag='staged wrench')
+            outline = silhouette(*view, expected) if view is not None else None
+            if not staged_wrench_matches(outline, expected, g) and view is not None and visible_tray_polygon is not None and name in TOOL:
+                outline = silhouette(*view, expected, staging_polygon=visible_tray_polygon)
+                reference = TOOL[name]
+                if outline is not None and staged_wrench_matches(outline, expected, g):
+                    if not 0.8 < outline['area'] / reference['area'] < 1.2:
+                        outline = None
+                    else:
+                        logk('confirmed staged wrench outside observed tray', outline['centre'])
+            if not staged_wrench_matches(outline, expected, g):
+                logk('no confirmed flat wrench at staging')
+                return False
+            cx, cy = outline['centre']
+            update_contact(name, outline)
+            if grasp(name, cx, cy, pitch) is None:
+                return False
+            held_xy = held_displacement(arm, (cx, cy))
+            rz = float(robo.state().arm(arm).tcp_pos[2]) + DZ[name] + 0.002
+            sx_, sy_ = np.asarray([cx, cy]) + held_xy
+            tx, ty = np.asarray(tb_c) + [ox, oy] + held_xy
+            before = wrench_wrist_patch()
+            m, ok = line(arm, [sx_, sy_, zh], pitch, robo.CLOSE, tag='lift reacquired wrench')
+            if ok:
+                second = wrench_lift_similarity(before)
+                logk('reacquired wrench lift wrist correlation', second)
+                if second is not None and second < 0.20:
+                    set_wrench_on_stage(sx_, sy_, g['gz'], pitch)
+                    return False
     if ok:
         m, ok = line(arm, [tx, ty, zh], pitch, robo.CLOSE, tag='over ' + name)
     o2 = opening(arm)
@@ -312,23 +499,62 @@ def place_staged(name, cx, cy, tb_c):
     o3 = opening(arm)
     logk('  %s: hover opening %.3f, over slot %.3f, lowered to z=%.4f (asked %.4f) blocked=%s opening %.3f' % (
         name, o1, o2, fz, rz, m.blocked if m else None, o3))
-    if stop_o is not None and o3 < stop_o:
-
-        line(arm, [tx, ty, fz + 0.006], pitch, robo.CLOSE, step=0.003, tag='ease ' + name, lost_check=False)
-        log_('  %s eased up: opening %.3f' % (name, opening(arm)))
-    PLACED[name] = list(robo.state().arm(arm).tcp_pos)
+    if name == 'wrench':
+        nominal = np.array([tx, ty])
+        for _ in range(2):
+            if not (ok and m is not None and m.blocked and fz - rz > 0.020 and o3 > o2 + 0.01):
+                break
+            actual = np.array(robo.state().arm(arm).tcp_pos, float)
+            deflection = actual[:2] - [tx, ty]
+            distance = np.linalg.norm(deflection)
+            if distance < 0.0006:
+                break
+            delta = deflection * min(2.0, 0.004 / distance)
+            next_xy = np.clip([tx, ty] + delta, nominal - 0.006, nominal + 0.006)
+            clearance = fz + 0.012
+            _, ok = line(arm, [actual[0], actual[1], clearance], pitch, robo.CLOSE,
+                         step=0.004, tag='unload wrench')
+            if ok:
+                tx, ty = next_xy
+                _, ok = line(arm, [tx, ty, clearance], pitch, robo.CLOSE,
+                             step=0.003, tag='align wrench')
+            if not ok:
+                break
+            m, ok = line(arm, [tx, ty, rz], pitch, robo.CLOSE, step=0.003,
+                         tag='reseat wrench', stop_on_block=True, stop_open=stop_o)
+            fz = robo.state().arm(arm).tcp_pos[2]
+            o3 = opening(arm)
+            logk('wrench contact correction: target', np.round(next_xy, 4).tolist(),
+                 'z', round(fz, 4), 'opening', round(o3, 3))
+    if name == 'wrench' and ok and m is not None and not m.blocked and fz - rz > 0.018 and o3 > 0.04:
+        # A width change high above the bed can come from the object turning in the jaws.
+        m, ok = line(arm, [tx, ty, rz], pitch, robo.CLOSE, step=0.004,
+                     tag='seat wrench', stop_on_block=True)
+        fz = robo.state().arm(arm).tcp_pos[2]
+        o3 = opening(arm)
+        logk('wrench seating height and opening:', fz, o3)
+    placed = np.array(robo.state().arm(arm).tcp_pos, float)
+    PLACED[name] = placed.tolist()
+    if name == 'wrench' and ok:
+        if o3 < o2 - 0.012:
+            for lift in (0.003, 0.006):
+                mv(arm, [tx, ty, placed[2] + lift], pitch, robo.CLOSE, tag='relieve wrench contact')
+                if opening(arm) >= 0.9 * o2:
+                    break
+        free_opening = min(1.0, 2.0 * max(o2, opening(arm)))
+        GRIP(arm, robo.OPEN, opening=free_opening)
+        GRIP(arm, robo.OPEN, opening=min(1.0, free_opening + 0.12))
+        logk('wrench loosened in place:', round(placed[2], 4), 'opening', round(opening(arm), 3))
     release_up(arm, pitch)
+    if not ok:
+        logk('  %s dropped during descent at z=%.4f, requested %.4f' % (name, fz, rz))
+        return 'dropped'
     return True
 
-STAND = {
-    'hammer': dict(arm='left', gy=0.080, sx=-0.001, by=-0.114, gz=0.781, open=0.45, low_hw=0.012, rigid=False, cp=40),
-    'pliers': dict(arm='right', gy=0.045, sx=0.0, by=-0.079, gz=0.781, open=0.55, low_hw=0.031, rigid=True),
-    'wrench': dict(arm='left', gy=0.050, sx=-0.0015, by=-0.0835, gz=0.780, open=0.55, low_hw=0.017, rigid=True),
-}
-Z_FLOOR = 0.770
-Z_RIM = 0.815
+STAND = {'pliers': dict(arm='right', sx=0.0, gz=GRASP['pliers']['gz'], open=0.55, rigid=True)}
+Z_FLOOR = Z_RIM = None
 LAY_LIFT = 0.010
-BOT_Z = 0.766
+BOT_Z = Z_TAB + 0.001
 
 def mvp(arm, xyz, pitch, grip, tag='', alts=True):
     cands = [pitch]
@@ -381,6 +607,210 @@ def arc(arm, piv, R, sgn, th0, th1, p0, p1, tag='', dth=5.0):
             log_('  %s: LOST at th %.0f' % (tag, th))
             return False
     return True
+
+def collar_pose(image, meta, centre, height, length, width):
+    intrinsic, extrinsic = meta
+    projection = intrinsic @ np.diag([1., -1., -1.]) @ np.linalg.inv(extrinsic)[:3]
+    plane = np.column_stack((projection[:, 0], projection[:, 1],
+                             projection[:, 2] * height + projection[:, 3]))
+    inverse = np.linalg.inv(plane)
+    hsv = cv2.cvtColor(image, cv2.COLOR_RGB2HSV)
+    yellow = cv2.inRange(hsv, (14, 100, 85), (40, 255, 255))
+    rows, cols = np.nonzero(yellow)
+    if len(cols) < 12:
+        return None
+    pixels = np.column_stack((cols, rows)).astype(float)
+    points = cv2.perspectiveTransform(pixels[None], inverse)[0]
+    inside = ((np.abs(points[:, 0] - centre[0]) < width * 0.65) &
+              (np.abs(points[:, 1] - centre[1]) < length * 0.25))
+    points = points[inside]
+    if len(points) < 12:
+        return None
+    lo, hi = np.quantile(points[:, 0], [0.30, 0.70])
+    endpoints = np.array([np.median(points[points[:, 0] <= lo], axis=0),
+                          np.median(points[points[:, 0] >= hi], axis=0)])
+    delta = endpoints[1] - endpoints[0]
+    if delta[0] < width * 0.15:
+        return None
+    neighbours = pixels[inside].mean(axis=0) + np.array([[-1,-1], [-1,1], [1,-1], [1,1]])
+    uncertainty = np.ptp(cv2.perspectiveTransform(neighbours[None], inverse)[0], axis=0)
+    return dict(uv=cv2.perspectiveTransform(endpoints[None], plane)[0], delta=delta,
+                error=uncertainty, span=float(delta[0]))
+
+def collar_bounds(pose):
+    dx, dy = pose['delta']
+    ex, ey = pose['error']
+    angles = [math.atan2(dy + sy*ey, dx + sx*ex) for sx in (-1, 1) for sy in (-1, 1)]
+    return min(angles), max(angles)
+
+def collars_tilted(first, current):
+    if first is None or current is None or current['span'] >= first['span']:
+        return False
+    first_lo, first_hi = collar_bounds(first)
+    now_lo, now_hi = collar_bounds(current)
+    return first_lo > now_hi or now_lo > first_hi
+
+def handle_channel_adjustment(profiles, width, res):
+    if len(profiles) != 3 or any(p is None for p in profiles):
+        return None
+    scores = np.asarray(profiles)
+    zero = scores.shape[1] // 2
+    peaks = scores.argmax(axis=1) - zero
+    if np.ptp(peaks) > 2 or not np.all(np.sign(peaks) == np.sign(peaks[0])):
+        return None
+    step = int(min(np.min(np.abs(peaks)) // 2, width / (8 * res)))
+    row = int(np.sign(peaks[0])) * step
+    gain = scores[:, zero + row] - scores[:, zero]
+    if step == 0 or gain.min() < 1:
+        return None
+    return dict(world_y_m=-row*res, peak_rows=peaks.tolist(), gain_layers=gain.tolist())
+
+def channel_offset(height_map_, kernel, centre):
+    rows, cols, groups = [], [], []
+    paired_rows = 0
+    for row, occupied in enumerate(kernel):
+        solid = np.flatnonzero(occupied)
+        breaks = np.flatnonzero(np.diff(solid) > 2)
+        if len(breaks) != 1:
+            continue
+        left, right = np.split(solid, breaks + 1)
+        if min(len(left), len(right)) < 2 or right[0] - left[-1] < 4:
+            continue
+        paired_rows += 1
+        gap = np.arange(left[-1] + 1, right[0])
+        for group, xs in enumerate((left, right, gap)):
+            cols.extend(xs - kernel.shape[1] // 2)
+            rows.extend([row - kernel.shape[0] // 2] * len(xs))
+            groups.extend([group] * len(xs))
+    if paired_rows < 6:
+        return None
+    x = centre[1] + np.asarray(cols)
+    y = centre[0] + np.asarray(rows)
+    groups = np.asarray(groups)
+    scores = []
+    for offset in range(-8, 9):
+        yy = y + offset
+        if x.min() < 0 or x.max() >= height_map_.shape[1] or yy.min() < 0 or yy.max() >= height_map_.shape[0]:
+            return None
+        values = height_map_[yy, x]
+        if np.any(values == 255):
+            return None
+        values = np.clip(values, *np.percentile(values, [10, 85]))
+        handles = max(values[groups == i].mean() for i in (0, 1))
+        scores.append(values[groups == 2].mean() - handles)
+    return np.asarray(scores)
+
+def stereo(metas, uvs):
+    rays, origins = [], []
+    for (intrinsic, extrinsic), uv in zip(metas, uvs):
+        camera_ray = np.linalg.solve(intrinsic, [*uv, 1.]) * [1, -1, -1]
+        ray = extrinsic[:3, :3] @ camera_ray
+        rays.append(ray / np.linalg.norm(ray))
+        origins.append(extrinsic[:3, 3])
+    system = np.column_stack((rays[0], -rays[1]))
+    lengths = np.linalg.lstsq(system, origins[1] - origins[0], rcond=None)[0]
+    points = np.asarray(origins) + lengths[:, None] * np.asarray(rays)
+    gap = np.linalg.norm(points[0] - points[1]) if lengths.min() > 0 else np.inf
+    return points.mean(axis=0), float(gap), float(np.linalg.cond(system))
+
+def pliers_camera(name):
+    meta = robo.camera_meta(name)
+    return (np.asarray(meta['intrinsic_matrix'], float), np.asarray(meta['extrinsic_matrix'], float))
+
+def pliers_collars(camera, centre, height, sil):
+    meta = pliers_camera(camera)
+    image = np.asarray(robo.image(camera))[:, :, :3]
+    return meta, collar_pose(image, meta, centre, height, sil['L'], sil['W'])
+
+def pliers_seating_offset(sil, slot):
+    ker = kernel_of(sil)
+    if ker.shape[0] > 101:
+        return None
+    # Only downward-looking views directly observing the empty tray.
+    down = [view for view in views if view[1][2, 2] >= math.cos(math.radians(0.6))]
+    if len(down) < 6:
+        return None
+    width, height = 45, 100
+    x0, y1 = slot[0] - width*RES/2, slot[1] + height*RES/2
+    profiles = []
+    for subset in (down, down[::2], down[1::2]):
+        z = height_map(subset, x0, y1, width, height, np.arange(Z_TAB, 0.827, RES))
+        profiles.append(channel_offset(z, ker, (height//2, width//2)))
+    return handle_channel_adjustment(profiles, sil['W'], RES)
+
+def seat_raised_pliers(sil, slot, surface, first):
+    if first is None or steps_left() < 120:
+        return
+    head_meta, head = pliers_collars('cam_head', slot, surface, sil)
+    if not collars_tilted(first, head):
+        return
+    wrist_meta, wrist = pliers_collars('cam_right_wrist', slot, surface, sil)
+    if wrist is None:
+        return
+    contacts = [stereo((head_meta, wrist_meta), pair) for pair in zip(head['uv'], wrist['uv'])]
+    high, low = sorted(contacts, key=lambda c: c[0][2], reverse=True)
+    separation = high[0][2] - low[0][2]
+    error = max(max(head['error']), max(wrist['error']))
+    if (max(high[2], low[2]) > 4 or max(high[1], low[1]) > error
+            or separation <= high[1] + low[1] + 2*error
+            or math.dist(high[0][:2], low[0][:2]) > sil['W']
+            or min(high[0][2], low[0][2]) <= Z_TAB
+            or high[0][2] > Z_RIM + sil['W']/2):
+        return
+    shift = pliers_seating_offset(sil, slot)
+    logk('pliers after release: observed collar heights', high[0][2], low[0][2],
+         'ray gaps', high[1], low[1], 'channel adjustment', shift)
+    if not shift:
+        return
+    arm, pitch = 'right', 85
+    grip = high[0].copy()
+    grip[2] -= 2*RES
+    delta = shift['world_y_m']
+    bound = abs(delta)
+    start = robo.state().arm(arm).tcp_pos
+    # The gripper is already open above the tray from its normal release retreat.
+    pre = [grip[0], grip[1], max(start[2], grip[2] + bound*2)]
+    m = mv(arm, pre, pitch, robo.OPEN, path='auto', tag='above raised pliers collar')
+    if m.path is None or not m.reached:
+        return
+    GRIP(arm, robo.OPEN, opening=0.40)
+    m, _ = line(arm, grip, pitch, robo.KEEP, step=0.008, tag='approach raised collar',
+                stop_on_block=True, lost_check=False)
+    actual = np.array(robo.state().arm(arm).tcp_pos, dtype=float, copy=True)
+    if m is None or m.path is None or np.linalg.norm(actual-grip) > max(error, 2*RES):
+        retreat_for_view(arm)
+        return
+    try:
+        g = GRIP(arm, robo.CLOSE)
+        logk('pliers collar reacquisition', g.holding, g.width_m)
+        if not g.holding:
+            GRIP(arm, robo.OPEN)
+            retreat_for_view(arm)
+            return
+        raised = actual + [0, 0, bound]
+        m, held_now = line(arm, raised, pitch, robo.CLOSE, step=RES*2, tag='lift pliers collar')
+        if held_now and m is not None and m.reached:
+            m, held_now = line(arm, raised+[0,delta,0], pitch, robo.CLOSE,
+                               step=RES*2, tag='centre pliers collar')
+        if not held_now and opening(arm) < 0.01:
+            logk('pliers collar slipped during bounded motion')
+            retreat_for_view(arm)
+            return
+        now = np.asarray(robo.state().arm(arm).tcp_pos, float)
+        goal = [now[0], now[1], actual[2]-min(bound, separation/2)]
+        m, _ = line(arm, goal, pitch, robo.CLOSE, step=RES*2, tag='support pliers collar',
+                    stop_on_block=True, lost_check=False)
+        actual_z = robo.state().arm(arm).tcp_pos[2]
+        if m is None or m.path is None or actual_z > actual[2]+RES:
+            raise SetdownBlocked('unconfirmed pliers setdown; keep gripper closed')
+        GRIP(arm, robo.OPEN)
+    except Exception as e:
+        propagate_stop(e)
+        raise SetdownBlocked('pliers reacquisition interrupted; retain last gripper command') from e
+    retreat_for_view(arm)
+    _, after = pliers_collars('cam_head', slot, surface, sil)
+    logk('pliers after bounded correction: observed', after is not None,
+         'tilt still visible', collars_tilted(first, after) if after else None)
 
 def place_stand(name, cx, cy, tb_c, grip_pitch=85, carry_pitch=None, lay_pitch=None, obstacle=None, open_=None):
     g = dict(STAND[name])
@@ -501,11 +931,17 @@ def place_stand(name, cx, cy, tb_c, grip_pitch=85, carry_pitch=None, lay_pitch=N
     GRIP(arm, robo.OPEN)
     cur = robo.state().arm(arm).tcp_pos
     mvp(arm, [cur[0], cur[1], cur[2] + 0.06], lay_pitch, robo.OPEN, tag='up')
+    if ok and name == 'pliers' and pliers_reference is not None:
+        try:
+            seat_raised_pliers(TOOL[name], (sx_, sy_), pliers_surface, pliers_reference)
+        except Exception as e:
+            propagate_stop(e)
+            logk('pliers pose check ended:', repr(e)[:120])
     return 'placed' if ok else 'lost laying'
 
-P_HALF = [0.03, 0.075]
+P_HALF = [HALF_W["pliers"], LEN["pliers"] / 2]
 HOVER_OUT = 0.010
-T_HALF = [0.03, 0.03]
+T_HALF = [max(HALF_W['tape'], LEN['tape'] / 2)] * 2
 
 def pliers_staging(tb_c):
     st = STAND['pliers']
@@ -546,12 +982,15 @@ def place_pliers_hover(cx, cy, tb_c, tape_c):
     log_('  pliers hover: from (%.4f, %.4f) to (%.4f, %.4f) via %d legs, pitch %d' % (cx, cy, stx, tcy, len(route) - 1, pitch))
     if grasp('pliers', cx, cy, pitch) is None:
         return 'missed'
+    held_xy = held_displacement(arm, (cx, cy))
+    px, py = np.asarray([cx, cy]) + held_xy
+    qx, qy = np.asarray([stx, tcy]) + held_xy
     hz = g['gz'] + HOVER
     m, ok = line(arm, [px, py, hz], pitch, robo.CLOSE, tag='p-hover-up')
     for (rx, ry) in route[1:]:
         if not ok:
             break
-        m, ok = line(arm, [rx + g['sx'], ry + g['gy'], hz], pitch, robo.CLOSE, tag='p-hover')
+        m, ok = line(arm, [rx + held_xy[0], ry + held_xy[1], hz], pitch, robo.CLOSE, tag='p-hover')
     o1 = opening(arm)
     if not ok:
         log_('  pliers hover failed, opening %.3f' % o1)
@@ -561,12 +1000,12 @@ def place_pliers_hover(cx, cy, tb_c, tape_c):
     GRIP(arm, robo.OPEN)
     cur = np.array(robo.state().arm(arm).tcp_pos, float)
     mv(arm, [cur[0], cur[1], cur[2] + 0.04], pitch, robo.OPEN, tag='p-up')
-    ncx, ncy = cur[0] - g['sx'], cur[1] - g['gy']
+    ncx, ncy = cur[:2] - held_xy
     log_('  pliers set down at staging: centre (%.4f, %.4f) by reckoning, hover opening %.3f' % (ncx, ncy, o1))
     r = place_stand('pliers', ncx, ncy, tb_c, obstacle=None)
     if r in ('bad grip', 'missed'):
-        HOME(arm)
-        s5 = sight('pliers', xside='right', lmin=0.12, lmax=0.19, avoid=[tape_c] if tape_c else [])
+        retreat_for_view(arm)
+        s5 = sight('pliers', lmin=0.12, lmax=0.19, avoid=[tape_c] if tape_c else [])
         if s5 is not None:
             c5 = centre('pliers', s5)
             ax5 = s5.long_axis_deg if s5.long_axis_deg is not None else 0.0
@@ -589,10 +1028,12 @@ def head_point(rc, z):
 
 def seen_in_tray(name):
     best = None
-    for p in PROMPTS[name][:3]:
+    prompts = ('adjustable wrench', 'silver wrench with black handle', 'spanner') if name == 'wrench' else PROMPTS[name][:3]
+    for p in prompts:
         try:
             s = robo.segment(p, camera='cam_head', min_score=0.3)
         except Exception as e:
+            propagate_stop(e)
             continue
         if s.found and s.centroid is not None and (best is None or (s.score or 0) > (best.score or 0)):
             best = s
@@ -619,13 +1060,14 @@ def replace_in_tray(name, at):
     GRIP(arm, robo.OPEN, opening=g['open'] if name in ('pliers', 'tape') else 0.30)
     m = mv(arm, [ax_, ay_, zs + 0.05], pitch, robo.KEEP, path='auto', tag='re-place above ' + name)
     if m.path is None:
-        HOME(arm)
+        retreat_for_view(arm)
         return 'unreachable'
     line(arm, [ax_, ay_, zs], pitch, robo.KEEP, step=0.01, tag='re-place down ' + name, stop_on_block=True, lost_check=False)
     zb = robo.state().arm(arm).tcp_pos[2]
     gr = GRIP(arm, robo.CLOSE)
     res = 'held' if gr.holding else 'missed'
     if gr.holding:
+        tx, ty = np.asarray(tb_c) + SLOT_REL[name] + held_displacement(arm, at)
         line(arm, [ax_, ay_, zb + 0.02], pitch, robo.CLOSE, step=0.005, tag='re-place lift', lost_check=False)
         line(arm, [tx, ty, zb + 0.02], pitch, robo.CLOSE, step=0.01, tag='re-place carry', lost_check=False)
         line(arm, [tx, ty, zs], pitch, robo.CLOSE, step=0.004, tag='re-place set', stop_on_block=True, lost_check=False)
@@ -638,13 +1080,10 @@ def replace_in_tray(name, at):
             mv(arm, cur + back * d, pitch, robo.OPEN, tag='re-place back out')
     else:
         mv(arm, [cur[0], cur[1], cur[2] + 0.05], pitch, robo.OPEN, tag='re-place up')
-    h = HOME('both')
-    if not h.reached:
-        HOME('both')
+    retreat_for_view(arm)
     return res
 
 KW = np.array([[397.0413, 0, 320], [0, 397.0413, 240], [0, 0, 1.]])
-Z_TAB = 0.765
 RES = 0.002
 
 def plane_h(ext, z, K=KW):
@@ -715,7 +1154,16 @@ def not_wood(rgb):
     wood = ((h <= 15) | (h >= 175)) & (s >= 40) & (s <= 170) & (v >= 80)
     return ~wood
 
-def silhouette(img, ext, near, half=0.16):
+visible_tray_polygon = None
+
+def staged_wrench_matches(outline, expected, g):
+    return (outline is not None and not outline['cut'] and math.dist(outline['centre'], expected) <= 0.04
+            and 0.8*LEN['wrench'] < outline['L'] < 1.2*LEN['wrench']
+            and 1.4*HALF_W['wrench'] < outline['W'] < 2.8*HALF_W['wrench']
+            and abs(outline['axis']-90) <= 8
+            and (outline['shift'] <= 0.004 or ('wrench' in TOOL and outline['heavy'][1] * TOOL['wrench']['heavy'][1] >= 0)))
+
+def silhouette(img, ext, near, half=0.16, staging_polygon=None):
     res = 0.001
     n = int(2 * half / res)
     x0, y1 = near[0] - half, near[1] + half
@@ -724,7 +1172,17 @@ def silhouette(img, ext, near, half=0.16):
     seen = ortho(own_fingers_mask(), ext, z, x0, y1, res, n, n) > 0.99
     hsv = cv2.cvtColor(o, cv2.COLOR_RGB2HSV)
     teal = (np.abs(hsv[..., 0].astype(int) - 95) < 12) & (hsv[..., 1] > 40)
-    m = (not_wood(o) & seen & ~teal).astype(np.uint8)
+    foreground = not_wood(o) & ~teal
+    if staging_polygon is not None:
+        if cv2.pointPolygonTest(staging_polygon, tuple(map(float, near)), False) >= 0:
+            return None
+        corners = (staging_polygon - [x0, y1]) / [res, -res]
+        excluded = np.zeros_like(seen, dtype=np.uint8)
+        cv2.fillConvexPoly(excluded, np.rint(corners).astype(np.int32), 1)
+        seen &= excluded == 0
+        wood_hue = (hsv[..., 0] <= 15) | (hsv[..., 0] >= 175)
+        foreground &= ~(wood_hue & (hsv[..., 1] >= 40))
+    m = (foreground & seen).astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     k, lab, stats, cen = cv2.connectedComponentsWithStats(m, connectivity=8)
@@ -755,7 +1213,7 @@ def silhouette(img, ext, near, half=0.16):
     heavy = u if float(off @ u) >= 0 else -u
     w /= res; h /= res
     touches = bool(mk[0].any() or mk[-1].any() or mk[:, 0].any() or mk[:, -1].any() or ((cv2.dilate(mk, np.ones((5, 5), np.uint8)) > 0) & ~seen).any())
-    return dict(mask=mk, x0=x0, y1=y1, centre=(x0 + rc * res, y1 - rr * res), L=w * res, W=h * res, axis=ax,
+    return dict(mask=mk, gray=cv2.cvtColor(o, cv2.COLOR_RGB2GRAY), x0=x0, y1=y1, centre=(x0 + rc * res, y1 - rr * res), L=w * res, W=h * res, axis=ax,
                 heavy=heavy, shift=float(abs(off @ u)), cut=touches, area=int(mk.sum()))
 
 def tray_mask(tv):
@@ -856,7 +1314,7 @@ def finger_kernel(ker, gx, gy):
     f[max(0, r0 - hl):r0 + hl + 1, max(0, c0 - hw):c0 + hw + 1] = 1
     return f
 
-def assign(zh, kers, order, nlev, region, grip, k=12):
+def assign(zh, kers, order, nlev, region, grip, hints, k=12):
     cands = {}
     for n in order:
         sup = support_map(zh, kers[n], nlev)
@@ -880,7 +1338,13 @@ def assign(zh, kers, order, nlev, region, grip, k=12):
             if (occ & m).sum() > 4:
                 continue
             chosen[n] = (lv, r, c)
-            rec(i + 1, chosen, occ | m, tot + lv)
+            # All support levels are integers. Across all tools the hint
+            # penalty stays below one level, so it can only resolve ties.
+            penalty = 0.0
+            if n in hints:
+                hr, hc = hints[n]
+                penalty = min(1.0, math.hypot(r - hr, c - hc) * RES / 0.10) / (len(order) + 1)
+            rec(i + 1, chosen, occ | m, tot + lv + penalty)
 
         chosen.pop(n, None)
         rec(i + 1, chosen, occ, tot + 100)
@@ -953,14 +1417,13 @@ def scan_tray(c):
                         reorient(name, arm, s['centre'], s['axis'])
                         measure_tool(name, arm, s['centre'])
                 except Exception as e:
-                    if 'EpisodeFinished' in repr(e):
-                        raise
+                    propagate_stop(e)
                     log_('measure error', name, repr(e)[:120])
-        HOME(arm)
+        retreat_for_view(arm)
     return views
 
 def find_recesses(views, c, top_z):
-    global TB_HALF_X, Z_RIM, Z_FLOOR, WALL_CLEAR
+    global TB_HALF_X, Z_RIM, Z_FLOOR, WALL_CLEAR, pliers_surface, visible_tray_polygon
     W = H = 160
     x0, y1 = c[0] - 0.16, c[1] + 0.16
     zs = np.arange(Z_TAB, 0.827, 0.002)
@@ -985,6 +1448,7 @@ def find_recesses(views, c, top_z):
     if not (0.10 < half_x < 0.18) or math.hypot(tc[0] - c[0], tc[1] - c[1]) > 0.03:
         logk('tray outline does not agree with the head sighting: not used')
         return None
+    visible_tray_polygon = (cv2.boxPoints(rect) * [RES, -RES] + [x0, y1]).astype(np.float32)
     TB_HALF_X = half_x
     Z_RIM = min(max(rim, top_z), Z_TAB + 0.06)
     Z_FLOOR = min(max(floor, Z_TAB + 0.003), Z_TAB + 0.012)
@@ -1004,12 +1468,32 @@ def find_recesses(views, c, top_z):
             kers[name] = k
     order = sorted(kers, key=lambda n: -int(kers[n].sum()))
 
-    cols_ = (np.arange(W) * RES + x0 - tc[0]) / half_x
-    rows_ = (y1 - np.arange(H) * RES - tc[1]) / ((by1 - by0) * RES / 2.0)
-    U, Vv = np.meshgrid(cols_, rows_)
-    region = {'hammer': U < -1.0 / 3, 'wrench': np.abs(U) <= 1.0 / 3, 'pliers': U > 1.0 / 3, 'tape': (U > 1.0 / 3) & (Vv > 0)}
+    # Project the current image hints onto the reconstructed tray. The matching
+    # search below still rejects placements without physical support.
+    region = {name: inner.astype(bool) for name in order}
+    hints = {}
+    for name in order:
+        uv = ASTRA_RECESSES.get(name)
+        if uv is None:
+            continue
+        x, y = head_point(uv[::-1], top_z)
+        col, row = int(round((x - x0) / RES)), int(round((y1 - y) / RES))
+        if 0 <= row < H and 0 <= col < W and inner[row, col]:
+            hints[name] = (row, col)
+    logk('Astra recess hints in the visible tray:', hints)
+    rr, cc = np.indices(inner.shape)
+    for name, uv in VISIBLE_BEDS.items():
+        if name not in region:
+            continue
+        # Local RGB appearance identifies a bed. Depth and the live tool
+        # outline still determine the actual grasp-to-placement displacement.
+        x, y = head_point(uv[::-1], Z_FLOOR + 0.01)
+        row, col = (y1 - y) / RES, (x - x0) / RES
+        zone = (np.abs(cc-col)*RES < HALF_W[name] + 0.005) & (np.abs(rr-row)*RES < LEN[name]/3)
+        if np.any(zone & region[name]):
+            region[name] = region[name] & zone
     grip = {n: (GRASP[n]['sx'], GRASP[n]['gy']) for n in order if n in ('hammer', 'wrench')}
-    res, cands = assign(zh, kers, order, len(zs), region, grip)
+    res, cands = assign(zh, kers, order, len(zs), region, grip, hints)
     for name in ('wrench', 'hammer'):
         if name not in res:
             continue
@@ -1034,7 +1518,22 @@ def find_recesses(views, c, top_z):
         d = math.hypot((r2 - r0_) * RES, (c2 - c0_) * RES)
         logk('%s snug fit: (%+.3f %+.3f) vs lowest (%+.3f %+.3f), %.3f apart, level %d' % (
             name, x0 + c2 * RES - tc[0], y1 - r2 * RES - tc[1], x0 + c0_ * RES - tc[0], y1 - r0_ * RES - tc[1], d, sup[r2, c2]))
-        if d < 0.03:
+        use_fit = d < 0.03
+        if not use_fit and name in VISIBLE_BEDS:
+            # If the two geometric estimates disagree, compare both to the independent
+            # appearance match and require the proposed footprint to clear other beds.
+            uv = VISIBLE_BEDS[name]
+            hx, hy = head_point(uv[::-1], Z_FLOOR + 0.01)
+            hr, hc = (y1 - hy) / RES, (hx - x0) / RES
+            fit_distance = math.hypot(r2 - hr, c2 - hc)
+            joint_distance = math.hypot(r0_ - hr, c0_ - hc)
+            if fit_distance + 1 < joint_distance:
+                footprint = stamp(zh.shape, kers[name], r2, c2)
+                use_fit = all((footprint & stamp(zh.shape, kers[other], rr_, cc_)).sum() <= 4
+                              for other, (_, rr_, cc_) in res.items() if other != name)
+                if use_fit:
+                    logk('RGB bed agrees with stereo edge', name)
+        if use_fit:
             res[name] = (float(sup[r2, c2]), int(r2), int(c2))
     for name in order:
         if name not in res:
@@ -1044,14 +1543,18 @@ def find_recesses(views, c, top_z):
         sx_, sy_ = x0 + cc * RES, y1 - r * RES
         SLOT_REL[name] = (sx_ - tc[0], sy_ - tc[1])
         zsup = Z_TAB + 0.002 * lv
+        if name == 'pliers':
+            pliers_surface = zsup + 0.009
 
-        DZ[name] = min(max(Z_FLOOR - Z_TAB, zsup - Z_TAB - 0.016), 0.03)
+        DZ[name] = min(max(Z_FLOOR - Z_TAB, zsup - GRASP[name]['gz']), 0.03)
         logk('%s recess: (%.4f, %.4f) = tray centre %+.3f %+.3f, rests at %.3f (level %d), release rise %.3f; next best %s' % (
             name, sx_, sy_, SLOT_REL[name][0], SLOT_REL[name][1], zsup, lv, DZ[name],
             [(int(l), round(x0 + c_ * RES - tc[0], 3), round(y1 - r_ * RES - tc[1], 3)) for l, r_, c_, m_ in cands[name][:3]]))
     return tc
 
 try:
+    start_state = robo.state()
+    initial_tcp = {arm: np.array(start_state.arm(arm).tcp_pos, float) for arm in ('left', 'right')}
     logk('task:', robo.task)
     tb = sight('toolbox', lmin=0.25, lmax=0.30, need2=True)
     if tb is None:
@@ -1061,16 +1564,16 @@ try:
     tb_c = centre('toolbox', tb)
     logk('toolbox centre', np.round(tb_c, 4), 'views', tb.views, 'top', tb.top_z)
 
-    hammer = sight('hammer', xside='left', lmin=0.08, lmax=0.26)
+    hammer = sight('hammer', lmin=0.08, lmax=0.26)
     h_c = centre('hammer', hammer, use_far_end=True) if hammer else None
     avoid_h = [h_c] if h_c else []
-    wrench = sight('wrench', xside='left', avoid=avoid_h, lmin=0.10, lmax=0.20)
+    wrench = sight('wrench', avoid=avoid_h, lmin=0.10, lmax=0.20)
     if wrench is None:
-        wrench = sight('wrench', camera='cam_left_wrist', xside='left', avoid=avoid_h, lmin=0.10, lmax=0.20)
+        wrench = sight('wrench', camera='cam_left_wrist', avoid=avoid_h, lmin=0.10, lmax=0.20)
     w_c = centre('wrench', wrench) if wrench else None
-    pliers = sight('pliers', xside='right', lmin=0.10, lmax=0.19)
+    pliers = sight('pliers', lmin=0.10, lmax=0.19)
     p_c = centre('pliers', pliers) if pliers else None
-    tape = sight('tape', xside='right', avoid=[p_c] if p_c else [], lmin=0.04, lmax=0.08)
+    tape = sight('tape', avoid=[p_c] if p_c else [], lmin=0.04, lmax=0.08)
     t_c = centre('tape', tape) if tape else None
     log_('centres hammer', h_c, 'wrench', w_c, 'pliers', p_c, 'tape', t_c)
 
@@ -1079,8 +1582,7 @@ try:
     try:
         views = scan_tray(tb_c)
     except Exception as e:
-        if 'EpisodeFinished' in repr(e):
-            raise
+        propagate_stop(e)
         logk('scan error', repr(e)[:200])
     for name_ in list(TOOL):
         s_ = TOOL[name_]
@@ -1089,20 +1591,17 @@ try:
         ys_, xs_ = np.nonzero(s_['mask'])
         s_['moff'] = (s_['x0'] + xs_.mean() * 0.001 - s_['centre'][0], s_['y1'] - ys_.mean() * 0.001 - s_['centre'][1])
         CEN[name_] = (float(s_['centre'][0]), float(s_['centre'][1]))
-        if name_ in ('hammer', 'wrench') and s_['shift'] > 0.004 and s_['heavy'][1] < 0:
-
-            logk('%s lies head towards the robot: grip offsets mirrored' % name_)
-            GRASP[name_]['gy'] = -GRASP[name_]['gy']
+        update_contact(name_, s_)
     if 'pliers' in TOOL:
         P_HALF[0] = TOOL['pliers']['W'] / 2.0; P_HALF[1] = TOOL['pliers']['L'] / 2.0
     if 'tape' in TOOL:
         T_HALF[0] = T_HALF[1] = max(TOOL['tape']['L'], TOOL['tape']['W']) / 2.0
+    STAND['pliers'].update(by=-P_HALF[1], low_hw=P_HALF[0], gy=0.55 * P_HALF[1])
     h_c, w_c, p_c, t_c = CEN['hammer'], CEN['wrench'], CEN['pliers'], CEN['tape']
     try:
         tc_ = find_recesses(views, tb_c, tb.top_z or (Z_TAB + 0.04)) if len(views) >= 4 else None
     except Exception as e:
-        if 'EpisodeFinished' in repr(e):
-            raise
+        propagate_stop(e)
         logk('recess error', repr(e)[:200])
         tc_ = None
     if tc_ is not None:
@@ -1117,6 +1616,13 @@ try:
     if 'tape' not in SLOT_REL:
         t_c = None
 
+    pliers_reference = None
+    if p_c and 'pliers' in TOOL and 'pliers' in SLOT_REL:
+        try:
+            _, pliers_reference = pliers_collars('cam_head', p_c, Z_TAB + 0.01, TOOL['pliers'])
+        except Exception as e:
+            propagate_stop(e)
+            log_('no initial pliers collar measurement', repr(e)[:120])
     done = {}
 
     def park_tape(c, dest):
@@ -1124,16 +1630,17 @@ try:
         arm, pitch = g['arm'], g['pitch']
         if grasp('tape', c[0], c[1], pitch) is None:
             return None
+        held_xy = held_displacement(arm, c)
         cur = robo.state().arm(arm).tcp_pos
         m, ok = line(arm, [cur[0], cur[1], g['gz'] + 0.035], pitch, robo.CLOSE, tag='park-lift')
-        dx, dy = dest[0] + g['sx'], dest[1] + g['gy']
+        dx, dy = np.asarray(dest) + held_xy
         if ok:
             m, ok = line(arm, [dx, dy, g['gz'] + 0.035], pitch, robo.CLOSE, tag='park-carry')
         if ok:
             line(arm, [dx, dy, g['gz'] + 0.001], pitch, robo.CLOSE, tag='park-lower', stop_on_block=True, lost_check=False)
         release_up(arm, pitch)
-        HOME('right')
-        s2 = sight('tape', xside='right', near=dest, lmin=0.04, lmax=0.08)
+        retreat_for_view('right')
+        s2 = sight('tape', near=dest, lmin=0.04, lmax=0.08)
         nc = centre('tape', s2) if s2 is not None else None
         log_('  tape parked: ok %s, seen at %s (dest %s)' % (ok, nc, np.round(dest, 3).tolist()))
         return nc
@@ -1143,9 +1650,10 @@ try:
         arm, pitch = g['arm'], g['pitch']
         if grasp('tape', c[0], c[1], pitch) is None:
             return None
+        held_xy = held_displacement(arm, c)
         cur = robo.state().arm(arm).tcp_pos
         m, ok = line(arm, [cur[0], cur[1], g['gz'] + 0.035], pitch, robo.CLOSE, step=0.02, tag='park-lift')
-        dx, dy = dest[0] + g['sx'], dest[1] + g['gy']
+        dx, dy = np.asarray(dest) + held_xy
         if ok:
             m, ok = line(arm, [dx, dy, g['gz'] + 0.035], pitch, robo.CLOSE, step=0.05, tag='park-carry')
         if ok:
@@ -1155,8 +1663,8 @@ try:
         cur = np.array(robo.state().arm(arm).tcp_pos, float)
         back = np.array([0.0, -math.cos(math.radians(pitch)), math.sin(math.radians(pitch))])
         mv(arm, cur + back * 0.04, pitch, robo.OPEN, tag='park back out')
-        log_('  tape moved aside: ok %s, set down at (%.4f, %.4f)' % (ok, cur[0] - g['sx'], cur[1] - g['gy']))
-        return (cur[0] - g['sx'], cur[1] - g['gy']) if ok else None
+        log_('  tape moved aside: ok %s, set down at (%.4f, %.4f)' % (ok, cur[0] - held_xy[0], cur[1] - held_xy[1]))
+        return (cur[0] - held_xy[0], cur[1] - held_xy[1]) if ok else None
 
     use_hover = False
     if p_c is not None:
@@ -1170,6 +1678,7 @@ try:
             nc = park_tape_cheap(t_c, dest)
             t_c = nc if nc is not None else dest
         except Exception as e:
+            propagate_stop(e)
             log_('error moving the tape', repr(e))
     elif p_c is not None and t_c is not None and not use_hover:
         stx0 = tb_c[0] + TB_HALF_X + STAND['pliers']['low_hw'] + 0.015
@@ -1181,26 +1690,28 @@ try:
                 nc = park_tape(t_c, dest)
                 t_c = nc if nc is not None else dest
             except Exception as e:
+                propagate_stop(e)
                 log_('error parking tape', repr(e))
     if p_c is not None:
         try:
             r = place_pliers_hover(p_c[0], p_c[1], tb_c, t_c) if use_hover else place_stand('pliers', p_c[0], p_c[1], tb_c, obstacle=t_c)
             if use_hover and r in (None, 'missed'):
                 log_('  pliers hover %s: stand-up slide instead' % r)
-                HOME('right')
-                s3 = sight('pliers', xside='right', lmin=0.10, lmax=0.19, avoid=[t_c] if t_c else [])
+                retreat_for_view('right')
+                s3 = sight('pliers', lmin=0.10, lmax=0.19, avoid=[t_c] if t_c else [])
                 if s3 is not None:
                     p_c = centre('pliers', s3)
                 r = place_stand('pliers', p_c[0], p_c[1], tb_c, obstacle=t_c)
             done['pliers'] = r
             logk('pliers ->', r, 'native', NAT[0])
         except Exception as e:
+            propagate_stop(e)
             logk('error placing pliers', repr(e)[:200])
 
         if done.get('pliers') in ('lost over wall', 'lost regrip', 'lost hanging', 'lost standing', 'missed', 'lost hover', 'bad grip') and steps_left() > 470:
             try:
-                HOME('right')
-                s2 = sight('pliers', xside='right', lmin=0.12, lmax=0.19, avoid=[t_c] if t_c else [])
+                retreat_for_view('right')
+                s2 = sight('pliers', lmin=0.12, lmax=0.19, avoid=[t_c] if t_c else [])
                 if s2 is None:
                     log_('  retry pliers: not sighted')
                 else:
@@ -1213,6 +1724,7 @@ try:
                         if sh.found and sh.center_xyz is not None and math.hypot(sh.center_xyz[0] - c[0], sh.center_xyz[1] - c[1]) < 0.09:
                             flipped = sh.center_xyz[1] > c[1]
                     except Exception as e:
+                        propagate_stop(e)
                         log_('handles locate error', repr(e))
                     log_('  retry pliers: at (%.4f, %.4f) L %.3f axis %.0f inside %s flipped %s native %d' % (
                         c[0], c[1], s2.length_m or 0, ax, inside, flipped, NAT[0]))
@@ -1220,19 +1732,21 @@ try:
                         done['pliers'] = place_stand('pliers', c[0], c[1], tb_c, obstacle=t_c)
                         log_('  retry pliers -> %s' % done['pliers'])
             except Exception as e:
+                propagate_stop(e)
                 log_('error retrying pliers', repr(e))
     if t_c is not None:
         try:
-            HOME('right')
-            s4 = sight('tape', xside='right', near=t_c, lmin=0.04, lmax=0.08, avoid=[])
+            retreat_for_view('right')
+            s4 = sight('tape', near=t_c, lmin=0.04, lmax=0.08, avoid=[])
             if s4 is not None:
                 t_c = centre('tape', s4)
             done['tape'] = place_direct('tape', t_c[0], t_c[1], tb_c)
             logk('tape ->', done['tape'], 'native', NAT[0])
         except Exception as e:
+            propagate_stop(e)
             logk('error placing tape', repr(e)[:200])
     GRIP('right', robo.OPEN)
-    log_('home right', HOME('right').reached)
+    log_('right camera retreat', retreat_for_view('right').reached)
 
     order = []
     if h_c is not None:
@@ -1242,30 +1756,44 @@ try:
     order.sort(key=lambda t: -t[1][0])
     for k, (name, c) in enumerate(order):
         if k > 0:
-            HOME('left')
+            retreat_for_view('left')
             if name == 'wrench':
-                s2 = sight('wrench', xside='left', near=c, lmin=0.10, lmax=0.20)
+                s2 = sight('wrench', near=c, lmin=0.10, lmax=0.20)
                 if s2 is not None:
                     c = centre('wrench', s2)
             else:
-                s2 = sight('hammer', xside='left', near=c, lmin=0.08, lmax=0.26)
+                s2 = sight('hammer', near=c, lmin=0.08, lmax=0.26)
                 if s2 is not None:
                     c = centre('hammer', s2, use_far_end=True)
         try:
             done[name] = place_staged(name, c[0], c[1], tb_c)
             logk(name, '->', done[name], 'native', NAT[0])
         except Exception as e:
+            propagate_stop(e)
             logk('error placing', name, repr(e)[:200])
     GRIP('left', robo.OPEN)
 
     for name in ('wrench', 'hammer'):
-        if done.get(name) is not False or steps_left() < 240:
+        limited = steps_left() < 240
+        if done.get(name) is not False or (limited and (name != 'wrench' or steps_left() < 165)):
             continue
         try:
-            HOME('left')
+            retreat_for_view('left')
             lim = (0.10, 0.20) if name == 'wrench' else (0.12, 0.26)
-            s2 = sight(name, xside='left', lmin=lim[0], lmax=lim[1],
-                       avoid=[slot_grip('hammer')] if name == 'wrench' else [])
+            observed = None
+            if limited:
+                if steps_left() < 165 or name not in SLOT_REL:
+                    continue
+                seen = seen_in_tray(name)
+                if seen is None or (seen[2] or 0) < 0.5:
+                    continue
+                observed = seen[:2]
+                stage_x = tb_c[0] - TB_HALF_X - HALF_W[name] - 0.020
+                stage_y = tb_c[1] + SLOT_REL[name][1]
+                if observed[0] >= tb_c[0] - TB_HALF_X or math.dist(observed, (stage_x, stage_y)) > 0.10:
+                    continue
+            s2 = sight(name, near=observed, lmin=lim[0], lmax=lim[1],
+                       avoid=[slot_grip('hammer')] if name == 'wrench' and 'hammer' in SLOT_REL else [])
             if s2 is None:
                 log_('  retry %s: not sighted' % name)
                 continue
@@ -1275,32 +1803,35 @@ try:
             log_('  retry %s: at (%.4f, %.4f) axis %.0f inside box %s, native %d' % (name, c[0], c[1], ax, inside, NAT[0]))
             if inside or abs(abs(ax) - 90) > 8:
                 continue
-            done[name] = place_staged(name, c[0], c[1], tb_c)
+            if limited and (math.dist(c, observed) > 0.035 or math.dist(c, (stage_x, stage_y)) > 0.10):
+                continue
+            short_retry = limited
+            try:
+                done[name] = place_staged(name, c[0], c[1], tb_c)
+            finally:
+                short_retry = False
             log_('  retry %s -> %s' % (name, done[name]))
         except Exception as e:
+            propagate_stop(e)
             log_('error retrying', name, repr(e))
-            if 'EpisodeFinished' in repr(e):
-                break
     GRIP('left', robo.OPEN)
     try:
-        h = HOME('both')
-        if not h.reached:
-            h = HOME('both')
-        logk('home both', h.reached, 'done', done, 'native', NAT[0])
-        st = robo.state()
-        log_('final grippers', round(st.left.gripper, 3), round(st.right.gripper, 3), 'step', st.step)
-
+        retreat_for_view('left')
         for rnd in range(2):
             moved = 0
             for name in ('wrench', 'hammer', 'tape', 'pliers'):
-                if name not in SLOT_REL or done.get(name) not in (True, 'placed') or steps_left() < 75:
+                if name not in SLOT_REL or steps_left() < 75:
                     continue
                 try:
                     sn = seen_in_tray(name)
                 except Exception as e:
-                    if 'EpisodeFinished' in repr(e) or 'truncat' in repr(e):
-                        raise
+                    propagate_stop(e)
                     sn = None
+                if sn is None and done.get(name) is False and name in ('wrench', 'hammer'):
+                    detection = sight(name, lmin=0.65 * LEN[name], lmax=1.25 * LEN[name], need2=True)
+                    if detection is not None and abs(abs(detection.long_axis_deg or 0) - 90) <= 18:
+                        cx, cy = centre(name, detection)
+                        sn = (cx, cy, detection.score)
                 if sn is not None and name == 'wrench' and 'hammer' in SLOT_REL and math.hypot(
                         sn[0] - tb_c[0] - SLOT_REL['hammer'][0], sn[1] - tb_c[1] - SLOT_REL['hammer'][1]) < 0.035:
                     sn = None
@@ -1316,14 +1847,19 @@ try:
                     try:
                         res = replace_in_tray(name, sn)
                     except Exception as e:
-                        if 'EpisodeFinished' in repr(e) or 'truncat' in repr(e):
-                            raise
+                        propagate_stop(e)
                         res = 'error %r' % (e,)
                     moved += 1
                     logk('  re-placed %s -> %s; native %d / %d' % (name, res, NAT[0], NAT[1]))
             if not moved:
                 break
-    except BaseException as e:
-        logk('end:', repr(e)[:200])
+    except Exception as e:
+        propagate_stop(e)
+        logk('visual inspection ended:', repr(e)[:200])
+    final_home = robo.home('both')
+    NAT[0] += int(final_home.steps_used or 0)
+    logk('final home', final_home.reached, 'done', done, 'native', NAT[0])
+except SetdownBlocked as e:
+    logk(str(e))
 finally:
     flush_log()

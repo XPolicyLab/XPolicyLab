@@ -1,15 +1,14 @@
+import cv2
 import math
+from dataclasses import replace
 import time
 import numpy as np
 
-T0 = time.time()
-V = None
-TABLE = 0.765
-BELT = 0.772
 STEP = [0]
 VT = [0.0]
 VB = [None]
 
+START_STATE = robo.state()
 meta = robo.camera_meta('cam_head')
 KM = np.array(meta['intrinsic_matrix'], float)
 EM = np.array(meta['extrinsic_matrix'], float)
@@ -20,16 +19,16 @@ FX, FY, CX, CY = KM[0, 0], KM[1, 1], KM[0, 2], KM[1, 2]
 def log(*a):
     print(*a)
 
-def on_plane(r, c, z):
-    d = RM @ np.array([(c - CX) / FX, -(r - CY) / FY, -1.0])
-    return CM + d * ((z - CM[2]) / d[2])
-
 def mv(xyz, arm, pitch=None, yaw=None, roll=None, grip=0, path='auto'):
     m = robo.move_to([float(v) for v in xyz], arm=arm, gripper=grip, pitch=pitch, yaw=yaw, roll=roll, path=path)
     STEP[0] += m.steps_used
+    if grip == robo.CLOSE and m.steps_used:
+        CONTACT_TRACE.append(tuple(m.final_xyz))
     return m
 
 def grip(arm, cmd):
+    if cmd == robo.CLOSE:
+        CONTACT_TRACE.append(tuple(robo.state().arm(arm).tcp_pos))
     g = robo.set_gripper(arm, cmd)
     STEP[0] = g.step if g.step is not None else STEP[0] + g.steps_used
     return g
@@ -43,17 +42,6 @@ def go_home(arm):
     return h
 
 NSAM = [0, 0.0]
-
-def seg(p, cam='cam_head', ms=0.05):
-    t = time.time()
-    try:
-        s = robo.segment(p, camera=cam, min_score=ms)
-    except Exception as e:
-        log('seg err', repr(e)[:60])
-        return None
-    NSAM[0] += 1
-    NSAM[1] += time.time() - t
-    return s if (s.found and s.centroid is not None) else None
 
 def loc(p, cam='cam_head', ms=0.1):
     t = time.time()
@@ -72,83 +60,6 @@ def nyaw(a):
 def good2(o):
     return o is not None and o.views >= 2 and not (o.note and 'rough' in o.note)
 
-CATS = [
-    ('game_machine', ('bright green oval toy with a screen', 'green handheld game console')),
-    ('phone', ('blue mobile phone', 'smartphone', 'mobile phone lying flat')),
-    ('ice_cream', ('white cup with black speckles', 'paper cup')),
-    ('bottle', ('blue and silver Red Bull can', 'drink can')),
-    ('camera', ('black DSLR camera', 'black camera')),
-    ('garage', ('ninja figurine on a black base', 'action figure')),
-    ('puppet', ('green rattle', 'green baby rattle')),
-    ('headset', ('brown headphones', 'headphones')),
-    ('plate', ('white bowl with black radial stripes', 'white bowl')),
-    ('bag', ('handbag', 'bag')),
-]
-PROMPTS = dict(CATS)
-
-NOM_H = {'game_machine': 0.016, 'phone': 0.016, 'ice_cream': 0.10, 'bottle': 0.14, 'camera': 0.085,
-         'garage': 0.21, 'puppet': 0.045, 'headset': 0.07, 'plate': 0.032, 'bag': 0.08}
-
-R0, R1 = 62, 320
-
-def _px(P):
-    pc = (np.asarray(P, float) - CM) @ RM
-    d = -pc[2]
-    return (CY - FY * pc[1] / d, CX + FX * pc[0] / d)
-
-GRIP_PX = []
-for _a in ('left', 'right'):
-    _s = robo.state().arm(_a)
-    _t = np.array(_s.tcp_pos, float); _e = np.array(_s.eef_pos, float)
-    for _k in np.linspace(0.0, 1.5, 7):
-        GRIP_PX.append(_px(_t + _k * (_e - _t)))
-
-def in_ref_zone(rc):
-
-    if not (R0 <= rc[0] <= R1):
-        return False
-    return all(math.hypot(rc[0] - g[0], rc[1] - g[1]) > 45 for g in GRIP_PX)
-
-log('task:', robo.task)
-prof = {}
-REF_SC = {}
-REF_RC = {}
-for cat, ps in CATS:
-    sc = 0.0
-    for p in ps:
-        s = seg(p)
-        v = float(s.score) if (s is not None and in_ref_zone(s.centroid)) else 0.0
-        REF_SC[p] = v
-        if v > 0:
-            REF_RC[p] = s.centroid
-        sc = max(sc, v)
-    prof[cat] = sc
-order = sorted(prof, key=lambda c: -prof[c])
-REF_CAT = order[0]
-KNOWN = prof[REF_CAT] >= 0.5
-RPS = sorted(PROMPTS[REF_CAT], key=lambda p: -REF_SC[p])
-RPS = [p for i, p in enumerate(RPS) if i == 0 or REF_SC[p] >= 0.45]
-REF_P = RPS[0]
-REF_S = prof[REF_CAT]
-log('ref profile: ' + ' '.join('%s %.2f' % (c[:6], prof[c]) for c in order[:4]),
-    '| prompts ' + ' '.join('%.2f' % REF_SC[p] for p in RPS), '| sam %.2fs/call' % (NSAM[1] / max(1, NSAM[0])))
-o0 = loc(REF_P)
-REF_H, REF_L = None, None
-if o0 is not None and in_ref_zone(o0.centroid or (0, 0)):
-    log('ref locate: c %s h %.3f L %.3f W %.3f views %d %s' % (
-        tuple(round(v, 3) for v in o0.center_xyz), o0.height_m, o0.length_m, o0.width_m, o0.views, (o0.note or '')[:40]))
-    if o0.views >= 2 and o0.height_m is not None and o0.height_m > 0.004:
-        REF_H, REF_L = float(o0.height_m), float(o0.length_m)
-if REF_H is None:
-    REF_H = NOM_H.get(REF_CAT, 0.05)
-
-H_SAFE = max(REF_H, NOM_H.get(REF_CAT, 0.05)) if REF_CAT in ('bottle', 'garage') else REF_H
-
-DY = 0.0
-if REF_CAT == 'garage' and o0 is not None and o0.views >= 2 and REF_P in REF_RC:
-    _P = on_plane(REF_RC[REF_P][0], REF_RC[REF_P][1], BELT + 0.5 * H_SAFE)
-    DY = max(-0.06, min(0.06, float(o0.center_xyz[1] - _P[1])))
-    log('ray y bias from the reference: %.3f' % DY)
 
 def fg_mask(img, bg):
     a = img[R0:R1].astype(np.int16)
@@ -183,8 +94,6 @@ def plane_xy(rows, cols, z):
     t = (z - CM[2]) / w[2]
     return CM[0] + w[0] * t, CM[1] + w[1] * t
 
-BELT_Y = (float(plane_xy(np.array([R1 + 0.0]), np.array([CX]), BELT)[1][0]),
-          float(plane_xy(np.array([R0 + 0.0]), np.array([CX]), BELT)[1][0]))
 HUE_N, LUM_N = 12, 12
 
 def _hist(v, lo, hi, n):
@@ -244,14 +153,15 @@ W_SHAPE = 0.35
 
 def blobs(img, bg, minpx=120):
     M = fg_mask(img, bg)
-    Ms = M[0::2, 0::2] | M[1::2, 0::2] | M[0::2, 1::2] | M[1::2, 1::2]
+    padded = np.pad(M, ((0, M.shape[0] % 2), (0, M.shape[1] % 2)))
+    Ms = padded[0::2, 0::2] | padded[1::2, 0::2] | padded[0::2, 1::2] | padded[1::2, 1::2]
     lab = label(Ms)
     out = []
     ids, cnt = np.unique(lab[lab > 0], return_counts=True)
     for i, c in zip(ids, cnt):
         if c * 4 < minpx:
             continue
-        Lf = np.repeat(np.repeat(lab == i, 2, 0), 2, 1) & M
+        Lf = np.repeat(np.repeat(lab == i, 2, 0), 2, 1)[:M.shape[0], :M.shape[1]] & M
         rr, cc = np.nonzero(Lf)
         if len(rr) < minpx:
             continue
@@ -261,7 +171,7 @@ def blobs(img, bg, minpx=120):
 def whole(b):
     r0, r1, c0, c1 = b['box']
     x, _ = plane_xy(np.array([r1 + 0.0, r1 + 0.0]), np.array([c0 + 0.0, c1 + 0.0]), BELT)
-    return c0 > 3 and c1 < 636 and float(x[1] - x[0]) < 0.40
+    return c0 > 3 and c1 < W_IMG - 4 and float(x[1] - x[0]) < 0.40
 
 def colour_word(b):
     if b['chrom'] >= 0.3:
@@ -280,27 +190,74 @@ def speed_fit(hist):
     v = float(pb[0]) if res < 0.0025 else vc
     return v if 0.0005 < v < 0.02 else None
 
+def reference_flow_speed(frames, refs, history):
+    if len(refs) < 2:
+        return None
+    samples = dict(frames)
+    projections = []
+    for index in sorted(set([0, max(0, len(refs)//2-1)])):
+        start = history[index][0]
+        later = [j for j in range(index+1, len(history)) if 6 <= history[j][0]-start <= 20]
+        if not later:
+            continue
+        finish = history[later[-1]][0]
+        previous = cv2.cvtColor(samples[start], cv2.COLOR_RGB2GRAY)
+        current = cv2.cvtColor(samples[finish], cv2.COLOR_RGB2GRAY)
+        r0,r1,c0,c1 = refs[index]['box']
+        roi = np.zeros(previous.shape, np.uint8)
+        roi[r0:r1+1,c0:c1+1] = 255
+        feat = cv2.goodFeaturesToTrack(previous,180,0.008,2,mask=roi,blockSize=3)
+        if feat is None or len(feat) < 6:
+            continue
+        p,ok,err = cv2.calcOpticalFlowPyrLK(previous,current,feat,None,winSize=(19,19),maxLevel=3)
+        check,back,_ = cv2.calcOpticalFlowPyrLK(current,previous,p,None,winSize=(19,19),maxLevel=3)
+        ix,iy = plane_xy(feat[:,0,1],feat[:,0,0],BELT)
+        fx,fy = plane_xy(p[:,0,1],p[:,0,0],BELT)
+        velocities=(fx-ix)/(finish-start)
+        good=(ok[:,0]>0)&(back[:,0]>0)&(err[:,0]<18)&(np.linalg.norm(check[:,0]-feat[:,0],axis=1)<0.8)
+        good &= (np.abs(fy-iy)<0.005)&(velocities>0.0005)&(velocities<.02)
+        if good.sum()>=6:
+            projections.extend(velocities[good])
+    if len(projections)<8:
+        return None
+    return float(np.percentile(projections,20))
+
+
 FR = []
 for i in range(25):
     FR.append((STEP[0], np.array(robo.image('cam_head'))))
     tick()
     tick()
+R0 = 0
+R1, W_IMG = FR[0][1].shape[:2]
+BELT_Y = (float(plane_xy(np.array([R1 + 0.0]), np.array([CX]), BELT)[1][0]),
+          float(plane_xy(np.array([R0 + 0.0]), np.array([CX]), BELT)[1][0]))
 BG = np.median(np.stack([f[1][R0:R1] for f in FR]), axis=0).astype(np.int16)
-REFS = []
-rh = []
-for k, im in FR:
-    bs = [b for b in blobs(im, BG) if whole(b) and BELT_Y[0] < b['y'] < BELT_Y[1]]
-    if not bs:
-        continue
-    if rh:
-        bs = [b for b in bs if -0.01 < b['x'] - rh[-1][1] < 0.02 * max(1, k - rh[-1][0])]
+def reference_track(frames, background):
+    samples = []
+    history = []
+    for k, im in frames:
+        bs = [b for b in blobs(im, background) if whole(b) and BELT_Y[0] < b['y'] < BELT_Y[1]]
         if not bs:
             continue
-    b = max(bs, key=lambda q: q['n'])
-    if not rh and k > 8:
-        break
-    rh.append((k, b['x'], b['xb']))
-    REFS.append(b)
+        if history:
+            bs = [b for b in bs if -0.01 < b['x'] - history[-1][1] < 0.02 * max(1, k - history[-1][0])]
+            if not bs:
+                continue
+        b = max(bs, key=lambda q: q['n'])
+        if not history and k > 8:
+            break
+        history.append((k, b['x'], b['xb']))
+        samples.append(b)
+    return samples, history
+
+REFS, rh = reference_track(FR, BG)
+if not REFS:
+    later_background = np.median(np.stack([im[R0:R1] for _, im in FR[-4:]]), axis=0).astype(np.int16)
+    REFS, rh = reference_track(FR, later_background)
+REF_FLOW = None
+if REFS:
+    REF_FLOW = reference_flow_speed(FR, REFS, rh)
 FR = None
 if REFS:
     VB[0] = speed_fit(rh)
@@ -318,10 +275,15 @@ T_ACC = 0.40
 T_MAX = 0.75
 ZONE = (-0.46, 0.16)
 TRACKS = []
+RECENT_RGB = []
 
 def look():
     k = STEP[0]
-    bs = [b for b in blobs(np.array(robo.image('cam_head')), BG) if BELT_Y[0] < b['y'] < BELT_Y[1]]
+    image = np.asarray(robo.image('cam_head'))
+    if not RECENT_RGB or RECENT_RGB[-1][0] != k:
+        RECENT_RGB.append((k, image))
+        del RECENT_RGB[:-7]
+    bs = [b for b in blobs(image, BG) if BELT_Y[0] < b['y'] < BELT_Y[1]]
     for b in bs:
         best = None
         for t in TRACKS:
@@ -360,14 +322,39 @@ def find_target(k_end):
         t = live[0]
         d = tdist(t)
         d2 = tdist(live[1]) if len(live) > 1 else 9.0
-        if d <= T_ACC and d2 - d > 0.12:
+        if ASTRA_REFERENCE:
+            due = [q for q in live if tdist(q) <= T_MAX and k >= q.get('next_check', 0)]
+            if due:
+                seen = loc(ASTRA_REFERENCE['phrase'])
+                matches = [q for q in due if in_box(seen, q['b'], pad=2)]
+                if matches:
+                    q = min(matches, key=lambda q: math.hypot(q['b']['rc'][0] - seen.centroid[0],
+                                                               q['b']['rc'][1] - seen.centroid[1]))
+                    q['confirmed'] = (seen, k, ASTRA_REFERENCE['phrase'])
+                    q['ok'] = True
+                    log('match at k %d: RGB track %d x %.3f d %.2f' % (k, q['id'], q['x'], tdist(q)))
+                    return q
+                if any(q is t for q in due) and d < 0.15 and d2 - d > 0.20 and len(t['ds']) >= 4:
+                    phrase = '%s object' % colour_word(t['b'])
+                    seen = loc(phrase)
+                    if in_box(seen, t['b'], pad=2):
+                        t['confirmed'] = (seen, k, phrase)
+                        t['ok'] = True
+                        return t
+                for q in due:
+                    q['next_check'] = k + 8
+        elif d <= T_ACC and d2 - d > 0.12:
             t['ok'] = True
-            log('match (confident) at k %d: track %d x %.3f d %.2f, next %.2f' % (k, t['id'], t['x'], d, d2))
             return t
         for q in live:
             if q['x'] >= ZONE[1] - 0.02:
                 dq = tdist(q)
-                if q is t and dq <= T_MAX:
+                accept = q is t and dq <= T_MAX
+                if ASTRA_REFERENCE and dq <= T_MAX:
+                    seen = loc(ASTRA_REFERENCE['phrase'])
+                    accept = in_box(seen, q['b'], pad=2)
+                    log('  late reference phrase on track %d: %s' % (q['id'], accept))
+                if accept:
                     q['ok'] = True
                     log('match (best so far, leaving) at k %d: track %d x %.3f d %.2f, next %.2f' % (k, q['id'], q['x'], dq, d2))
                     return q
@@ -378,41 +365,6 @@ def find_target(k_end):
                     q['b']['major'], q['b']['minor']))
     return None
 
-def thr(p):
-    return max(0.4, min(0.75, 0.85 * REF_SC.get(p, REF_S)))
-
-def zc_for(cat, h):
-    return BELT + 0.5 * h
-
-def grasp_spec(cat, h):
-    if cat == 'game_machine':
-        return 'top', 0.784, 'x', 0.0
-    if cat == 'phone':
-        return 'top', 0.784, 'narrow', 0.0
-    if cat == 'puppet':
-
-        return 'top', 0.788, 'narrow', PUP_PART
-    if cat == 'bottle':
-        if h is None or h > 0.085:
-            return 'level', 0.845, 'x', 0.0
-        return 'top', 0.795, 'narrow', 0.0
-    if cat == 'ice_cream':
-        return 'cup', 0.810, 'y', 0.0
-    if cat == 'plate':
-        return 'rim', 0.783, 'x', 0.0
-    if cat == 'camera':
-        return 'top', 0.803, 'narrow', 0.04
-    if cat == 'garage':
-        if h is not None and h < 0.08:
-            return 'top', 0.79, 'narrow', 0.0
-        return 'level', 0.895, 'x', 0.0
-    if cat == 'headset':
-        return 'top', 0.805, 'narrow', 0.0
-    return 'top', 0.79, 'narrow', 0.0
-
-PUP_PART = 0.025
-TGT_B = [None]
-
 def yaw_for(mode, o):
     if mode == 'x':
         return 0.0
@@ -422,622 +374,17 @@ def yaw_for(mode, o):
         return nyaw(o.grasp_yaw)
     return 0.0
 
-def measure(arm, xp, yp, tol=0.07, head_first=False):
-    best = None
-    cams = ['cam_head', 'cam_%s_wrist' % arm] if head_first else ['cam_%s_wrist' % arm, 'cam_head']
-    for cam in cams:
-        for p in (RPS if cam != 'cam_head' else RPS[:1]):
-            o = loc(p, cam)
-            if o is None:
-                continue
-            cx, cy = o.center_xyz[0], o.center_xyz[1]
-            if REF_CAT == 'plate' and (o.length_m is None or not 0.11 <= o.length_m <= 0.15):
-                log('  %s locate of the bowl is partial: L %.3f' % (cam[4:9], o.length_m or 0))
-                continue
-            if abs(cx - xp) > tol or abs(cy - yp) > tol:
-                log('  %s locate far: (%.3f,%.3f) vs (%.3f,%.3f)' % (cam[4:9], cx, cy, xp, yp))
-                continue
-            g = good2(o)
-            if best is None or (g and not best[1]):
-                best = (o, g, STEP[0])
-            if g:
-                return best
-            break
-    return best
-
 def held(arm):
     try:
         return robo.state().arm(arm).gripper > 0.03
     except Exception:
         return False
 
-def lift(arm, md, kind):
-    fx = md.final_xyz
-    z0 = fx[2]
-    seq0 = (((0.0, 0.0, 0.15), None), ((0.0, 0.0, 0.12), None), ((0.0, 0.0, 0.105), None), ((0.0, -0.04, 0.11), 70.0), ((0.0, -0.06, 0.10), 50.0))
-    for dxyz, p in seq0:
-        if kind == 'level' and p is not None:
-            p = None
-        tgt = [fx[0] + dxyz[0], fx[1] + dxyz[1], z0 + dxyz[2]]
-        ml = mv(tgt, arm, p, None, None, robo.CLOSE, 'line')
-        log('  lift to z %.3f p %s: z %.3f steps %d %s' % (tgt[2], p, ml.final_xyz[2], ml.steps_used, (ml.ik_error or '')[:30]))
-        if ml.steps_used > 0 and ml.final_xyz[2] > z0 + 0.09:
-            break
-        if ml.steps_used > 0:
-            fx = ml.final_xyz
-    if not held(arm):
-        return
-
-    try:
-        yw = float(robo.state().arm(arm).yaw) if kind != 'level' else 0.0
-    except Exception:
-        yw = 0.0
-    sx = 1.0 if arm == 'right' else -1.0
-    seq = [(60.0, yw, 0.0, -0.18, 1.06, 'line'), (60.0, yw, 0.0, -0.18, 1.06, 'auto'),
-           (None, None, None, None, 1.0, 'auto'), (45.0, 0.0, 0.0, -0.20, 1.08, 'auto')]
-    if kind == 'level':
-        seq = [(None, None, None, None, 1.0, 'auto'), (60.0, 0.0, 0.0, -0.18, 1.06, 'auto')]
-    for pitch, yaw, roll, yy, zz, path in seq:
-        cur = robo.state().arm(arm).tcp_pos
-        x2 = cur[0] - sx * 0.04 if yy is not None else cur[0]
-        x2 = max(-0.5, min(0.5, x2))
-        hi = [x2, yy if yy is not None else max(-0.25, min(0.0, cur[1] - 0.08)), zz]
-        mh = mv(hi, arm, pitch, yaw, roll, robo.CLOSE, path)
-        log('  high lift p %s to (%.2f,%.2f,%.2f): z %.3f steps %d %s' % (pitch, hi[0], hi[1], hi[2], mh.final_xyz[2], mh.steps_used, (mh.ik_error or '')[:30]))
-        if not held(arm):
-            return
-        if mh.steps_used > 0 and mh.final_xyz[2] > zz - 0.03:
-            for _ in range(2):
-                grip(arm, robo.CLOSE)
-
-    hm = go_home(arm)
-    log('  home as lift: steps %d' % hm.steps_used)
-
-LENS_IN = 0.042
-
-def cam_tip(s):
-    img = robo.image('cam_head')
-    b = s.box
-    if b is None or len(b) != 4:
-        return None
-    c0, r0, c1, r1 = [int(round(float(v))) for v in b]
-    if c0 <= 2 or c1 >= 637:
-        return None
-    c0, c1 = max(0, c0 - 6), min(639, c1 + 6)
-    r0, r1 = max(0, r0), min(479, r1 + 8)
-    a = img[r0:r1 + 1, c0:c1 + 1].astype(np.int16)
-    M = a.max(2) < 22
-    M2 = M[1:] & M[:-1]
-    rr, cc = np.nonzero(M2)
-    if len(rr) < 40:
-        return None
-    rl = rr.max()
-    sel = (rr >= rl - 14) & (rr <= rl - 3)
-    if sel.sum() < 8:
-        return None
-    cmed = float(np.median(cc[sel]))
-    cs = cc[sel & (np.abs(cc - cmed) < 30)]
-    cm = 0.5 * (float(cs.min()) + float(cs.max()))
-    P = on_plane(r0 + rl + 1.5, c0 + cm + 0.5, 0.770)
-    log('  lens tip k %d: (%.3f,%.3f) row %d col %.0f box %s' % (STEP[0], P[0], P[1], r0 + rl + 1, c0 + cm, [c0, r0, c1, r1]))
-    return float(P[0]), float(P[1])
-
-def cam_tip_measure(xe, ye, n=2):
-    fits = []
-    for i in range(n + 2):
-        if len(fits) >= n:
-            break
-        k = STEP[0]
-        xq = xe + V * (k - K_E[0])
-        for p in RPS:
-            t = seg(p, ms=0.15)
-            if t is None:
-                continue
-            P = on_plane(t.centroid[0], t.centroid[1], zc_for(REF_CAT, H_SAFE))
-            if abs(P[0] - xq) < 0.12 and abs(P[1] - ye) < 0.12:
-                f = cam_tip(t)
-                if f is not None:
-                    fits.append((f[0] - V * k, f[1]))
-                break
-        if len(fits) < n:
-            tick('left')
-    if not fits:
-        return None
-    a = np.array(fits)
-    return float(np.median(a[:, 0])), float(np.median(a[:, 1]))
-
-def lens_wrist(arm, cx, cy):
-    cam = 'cam_%s_wrist' % arm
-    for p in ('camera lens', 'black camera lens', 'lens'):
-        t = seg(p, cam, ms=0.2)
-        if t is None:
-            continue
-        try:
-            sp = robo.back_project(int(t.centroid[0]), int(t.centroid[1]), camera=cam)
-        except Exception as e:
-            log('  bp err', repr(e)[:50])
-            continue
-        x, y, z = sp.xyz
-        log('  wrist "%s" %.2f area %d -> (%.3f,%.3f,%.3f) %s vs head (%.3f,%.3f)' % (
-            p, t.score, t.area_px, x, y, z, sp.surface, cx, cy))
-        if sp.surface == 'object' and abs(x - cx) < 0.035 and abs(y - cy) < 0.05 and 0.775 < z < 0.86:
-            return x, y
-    return None
-
-K_E = [0]
-
-def attempt(xk, yk, kk, oc, n_try):
-    h_meas = oc.height_m if good2(oc) else (oc.height_m if (oc is not None and REF_CAT == 'bottle') else None)
-    kind, zg, ymode, part = grasp_spec(REF_CAT, h_meas if h_meas is not None else (None if REF_CAT == 'bottle' else REF_H))
-    htop = h_meas if h_meas is not None else H_SAFE
-    if kind == 'top' and REF_CAT in ('bottle', 'garage', 'ice_cream') and h_meas is not None:
-        htop = h_meas
-    top = TABLE + htop
-    xnow = xk + VT[0] * (STEP[0] - kk)
-    tip = None
-    if REF_CAT == 'camera' and VT[0] > 0:
-
-        pa = 'left' if xnow + V * 10 < 0.0 else 'right'
-        mp = mv([-0.30 if pa == 'left' else 0.30, -0.207, 1.20], pa, 0.0, 0.0, 0.0, robo.OPEN)
-        log('  park %s: steps %d %s' % (pa, mp.steps_used, (mp.ik_error or '')[:30]))
-        K_E[0] = STEP[0]
-        xnow = xk + VT[0] * (STEP[0] - kk)
-        tip = cam_tip_measure(xnow, yk)
-        log('  lens tip:', None if tip is None else 's %.3f (x %.3f) y %.3f' % (tip[0], tip[0] + V * STEP[0], tip[1]))
-        xnow = xk + VT[0] * (STEP[0] - kk)
-    n_move = 22
-    xh = xnow + V * n_move + 0.05
-    if kind == 'rim':
-        xh += 0.05
-    if xh <= -0.12:
-        arm = 'left'
-        xh = max(xh, -0.58)
-    else:
-        arm = 'right'
-        xh = max(xh, 0.15)
-    if arm == 'right' and xh > 0.50:
-        log('too late: x %.2f' % xh)
-        return False
-    yaw0 = yaw_for(ymode, oc)
-    if tip is not None:
-        yaw0 = 0.0
-    if kind == 'level':
-        pitch, yawh, roll = 0.0, 0.0, 0.0
-        zh = max(zg + 0.08, top + 0.035)
-    elif kind == 'cup':
-        pitch, yawh, roll = 90.0, yaw0, 0.0
-        zh = 0.848
-    else:
-        pitch, yawh, roll = 90.0, yaw0, 0.0
-        zh = min(0.905, max(0.845, top + 0.045))
-        if REF_CAT == 'puppet':
-            zh = max(zh, 0.865)
-    yh = yk if tip is None else tip[1] + LENS_IN
-    m = mv([xh, yh, zh], arm, pitch, yawh, roll, robo.OPEN)
-    if m.ik_error is not None and kind != 'level':
-        for p2 in (75.0, 60.0):
-            m = mv([xh, yh, zh], arm, p2, 0.0, roll, robo.OPEN)
-            if m.ik_error is None:
-                pitch = p2
-                break
-    log('try %d %s %s hover (%.3f,%.3f,%.3f) p%.0f y%.0f: reached %s steps %d %s' % (
-        n_try, arm, kind, xh, yh, zh, pitch, yawh, m.reached, m.steps_used, (m.ik_error or m.note or '')[:50]))
-    if m.steps_used == 0:
-        return False
-    xp = xk + VT[0] * (STEP[0] - kk)
-    if kind == 'level' and good2(oc):
-        ms = (oc, True, kk)
-        xp = oc.center_xyz[0] + VT[0] * (STEP[0] - kk)
-    elif CUPFIT[0] and REF_CAT == 'ice_cream':
-        ms = None
-    else:
-        ms = measure(arm, xp, yk, 0.07, head_first=(kind == 'level'))
-        if kind == 'level' and ms is not None and not ms[1]:
-            log('  one-view fine locate ignored for a level grasp')
-            ms = None
-    if ms is None:
-        log('  no fine locate; coarse x %.3f y %.3f' % (xp, yk))
-        cx, cy, kl, of = xp, yk, STEP[0], oc
-    else:
-        of = ms[0]
-        cx, cy, kl = of.center_xyz[0], of.center_xyz[1], ms[2]
-        log('  fine: (%.3f,%.3f) top %.3f h %.3f L %.3f W %.3f ax %.0f gy %.0f v%d %s' % (
-            cx, cy, of.top_z, of.height_m, of.length_m, of.width_m, of.long_axis_deg, of.grasp_yaw, of.views,
-            (of.note or '')[:30]))
-        if ms[1]:
-            kind2, zg2, ymode2, part2 = grasp_spec(REF_CAT, of.height_m)
-            if kind2 != kind and n_try < 3:
-                log('  kind changed to', kind2)
-                return attempt(cx, cy, kl, of, n_try + 10)
-    yaw = yaw_for(ymode, of)
-    if REF_CAT == 'puppet' and n_try == 0 and of is not None and of.long_axis_deg is not None:
-        if abs(math.sin(math.radians(of.long_axis_deg))) < 0.5 or (of.width_m or 0) > 0.09:
-            yaw = nyaw(TGT_B[0]['ax'] + 90.0) if TGT_B[0] is not None else 0.0
-            if oc is not None and oc.long_axis_deg is not None and abs(math.sin(math.radians(oc.long_axis_deg))) >= 0.5:
-                yaw = yaw_for(ymode, oc)
-            log('  rattle yaw from the silhouette / coarse locate: %.0f' % yaw)
-    yg = cy
-    if tip is not None:
-        yaw = 0.0
-        kl = STEP[0]
-        cx, cy = tip[0] + V * kl, tip[1] + LENS_IN
-        part = 0.0
-        log('  lens grasp from the tip: (%.3f,%.3f) at step %d' % (cx, cy, kl))
-        yg = cy
-    def part_off(o):
-        if not part or o is None or o.long_axis_deg is None:
-            return 0.0, 0.0
-        a = math.radians(o.long_axis_deg)
-        ux, uy = math.cos(a), math.sin(a)
-        if uy > 0:
-            ux, uy = -ux, -uy
-        if REF_CAT == 'puppet':
-            sb = TGT_B[0]
-            if (o.width_m or 0) > 0.09 and sb is not None:
-                a = math.radians(sb['ax'])
-                ux, uy = math.cos(a), math.sin(a)
-            bulk = 0.0 if sb is None else sb['off'][0] * ux + sb['off'][1] * uy
-            if abs(bulk) < 0.002:
-                log('  rattle: bulky end not clear in the silhouette (%.4f), centre pinch' % bulk)
-                return 0.0, 0.0
-            sg = 1.0 if bulk > 0 else -1.0
-            log('  rattle: bulky end %.4f along (%.2f,%.2f)' % (bulk, sg * ux, sg * uy))
-            return part * sg * ux, part * sg * uy
-        return part * ux, part * uy
-    pdx, pdy = part_off(of)
-    if pdx or pdy:
-        cx, yg = cx + pdx, cy + pdy
-        log('  part offset (%.3f,%.3f)' % (pdx, pdy))
-    xoff = 0.0
-    if kind == 'rim':
-        R = 0.5 * REF_L if (REF_L is not None and 0.10 < REF_L < 0.15) else 0.064
-        xoff = R - 0.013
-
-    if kind != 'level' and abs(nyaw(yaw - yawh)) > 10:
-        mt = mv([m.final_xyz[0], yh, m.final_xyz[2]], arm, pitch, yaw, 0.0, robo.OPEN)
-        log('  turn to yaw %.0f: steps %d %s' % (yaw, mt.steps_used, (mt.ik_error or '')[:40]))
-        if mt.ik_error is not None:
-            yaw = yawh
-    hx = m.final_xyz[0]
-    zcur = m.final_xyz[2]
-    n_d = max(2, int(math.ceil(abs(zcur - zg) / 0.016)))
-    n_c = 2
-    waited = 0
-    lead_w, lead_g = n_d + n_c, n_d + n_c
-    if tip is not None:
-        lead_w, lead_g = 1, n_d + 2
-    while cx + xoff + VT[0] * (STEP[0] - kl + lead_w) < hx - 0.004 and waited < 30:
-        tick(arm)
-        waited += 1
-    if waited >= 4 and kind != 'level' and tip is None and not (CUPFIT[0] and REF_CAT == 'ice_cream'):
-        ms2 = measure(arm, cx + VT[0] * (STEP[0] - kl), cy, 0.05)
-        if ms2 is not None and ms2[1]:
-            o2 = ms2[0]
-            cx, cy, kl = o2.center_xyz[0], o2.center_xyz[1], ms2[2]
-            if not part:
-                yg = cy
-            elif REF_CAT == 'puppet':
-                pdx, pdy = part_off(o2)
-                cx, yg = cx + pdx, cy + pdy
-    xg = cx + xoff + VT[0] * (STEP[0] - kl + lead_g)
-    md = mv([xg, yg, zg], arm, None, None, None, robo.OPEN, 'line')
-    log('  waited %d, descend to (%.3f,%.3f,%.3f) obj %.3f: reached %s steps %d blocked %s %s' % (
-        waited, xg, yg, zg, cx + VT[0] * (STEP[0] - kl), md.reached, md.steps_used, md.blocked, (md.ik_error or '')[:40]))
-    if md.steps_used == 0:
-        md = mv([xg, yg, zg], arm, None, None, None, robo.OPEN, 'auto')
-        log('  descend auto: steps %d reached %s' % (md.steps_used, md.reached))
-    if md.steps_used == 0 and kind == 'level':
-
-        md = mv([xg + VT[0] * 4, yg, zg], arm, 20.0, 0.0, 0.0, robo.OPEN, 'auto')
-        log('  descend pitch 20: steps %d reached %s' % (md.steps_used, md.reached))
-    g = grip(arm, robo.CLOSE)
-    log('  close: holding %s width %s steps %d at step %d' % (g.holding, g.width_m, g.steps_used, STEP[0]))
-    lift(arm, md, kind)
-    log('  after lift: held %s step %d' % (held(arm), STEP[0]))
-    grip(arm, robo.OPEN)
-    cur = robo.state().arm(arm).tcp_pos
-    if cur[2] < 0.86:
-        mv([cur[0], cur[1], cur[2] + 0.05], arm, None, None, None, robo.OPEN, 'line')
-    go_home(arm)
-    return False
-
-CUP_R = 0.033791
-CUPFIT = [False]
-
-def white_px(a):
-    a = a.astype(np.int16)
-    return (a.min(2) > 105) & (a.max(2) - a.min(2) < 60)
-
-def circle_fit(pts, R, tag):
-    c = np.array([np.median(pts[:, 0]), pts[:, 1].min() + R])
-    use = np.ones(len(pts), bool)
-    for it in range(12):
-        P = pts[use]
-        d = P - c
-        n = np.linalg.norm(d, axis=1) + 1e-9
-        J = -d / n[:, None]
-        try:
-            dc = np.linalg.lstsq(J, -(n - R), rcond=None)[0]
-        except Exception:
-            return None
-        c = c + dc
-        if it >= 3:
-            d = pts - c
-            ra = np.linalg.norm(d, axis=1) - R
-            use = (np.abs(ra) < 0.004) & (d[:, 1] < 0.008)
-            if use.sum() < 8:
-                return None
-    d = pts[use] - c
-    rms = float(np.sqrt(np.mean((np.linalg.norm(d, axis=1) - R) ** 2)))
-    span = float(pts[use][:, 0].max() - pts[use][:, 0].min())
-    log('  %s fit k %d: (%.3f,%.3f) n %d/%d rms %.4f span %.3f' % (tag, STEP[0], c[0], c[1], int(use.sum()), len(pts), rms, span))
-    if rms > 0.003 or span < 0.04:
-        return None
-    return float(c[0]), float(c[1])
-
-def cup_fit(s, tag='cup'):
-    img = robo.image('cam_head')
-    b = s.box
-    if b is None or len(b) != 4:
-        return None
-    c0, r0, c1, r1 = [int(round(float(v))) for v in b]
-    if c0 <= 2 or c1 >= 637:
-        return None
-    c0, c1 = max(0, c0 - 6), min(639, c1 + 6)
-    r0, r1 = max(0, r0), min(479, r1 + 8)
-    M = white_px(img[r0:r1 + 1, c0:c1 + 1])
-    M2 = M[1:] & M[:-1]
-    cols, rows = [], []
-    for j in range(M2.shape[1]):
-        idx = np.nonzero(M2[:, j])[0]
-        if len(idx):
-            cols.append(c0 + j)
-            rows.append(r0 + idx.max() + 1)
-    if len(cols) < 10:
-        return None
-    rows = np.array(rows, float)
-    cols = np.array(cols, float)
-    keep = rows >= rows.max() - 20
-    pts = np.array([on_plane(r + 0.5, c + 0.5, 0.770)[:2] for r, c in zip(rows[keep], cols[keep])])
-    if len(pts) < 10:
-        return None
-    return circle_fit(pts, CUP_R, tag)
-
-def cup_measure(xe, ye, ke, n=2):
-    fits = []
-    for i in range(n + 3):
-        if len(fits) >= n:
-            break
-        k = STEP[0]
-        xq = xe + V * (k - ke)
-        for p in RPS:
-            t = seg(p, ms=0.15)
-            if t is None:
-                continue
-            P = on_plane(t.centroid[0], t.centroid[1], zc_for(REF_CAT, H_SAFE))
-            if abs(P[0] - xq) < 0.12 and abs(P[1] - ye) < 0.10:
-                f = cup_fit(t)
-                if f is not None and f[0] > -0.60:
-                    fits.append((f[0] - V * k, f[1]))
-                break
-        if len(fits) < n:
-            tick('left')
-    if not fits:
-        return None
-    a = np.array(fits)
-    return float(np.median(a[:, 0])), float(np.median(a[:, 1])), len(fits)
-
-def coarse(xk, yk, kk):
-    tall = REF_CAT in ('bottle', 'garage', 'camera')
-    best = None
-    for i in range(3):
-        o = loc(REF_P)
-        xp = xk + VT[0] * (STEP[0] - kk)
-        if o is not None and abs(o.center_xyz[0] - xp) < 0.10 and abs(o.center_xyz[1] - yk) < 0.08:
-            if best is None or (good2(o) and not good2(best[0])):
-                best = (o, STEP[0])
-            if good2(o):
-                break
-        if not tall or xp > -0.42:
-            break
-        while xk + VT[0] * (STEP[0] - kk) < -0.46 + 0.03 * i and STEP[0] < 600:
-            tick('left')
-    return best
-
-VG = None
-BASE_R = 0.065727
-BASE_Z = 0.771
-TORSO_OFF = (-0.017, 0.020)
-G_Z = 0.907
-G_PITCH = 20.0
-G_D = 0.10
-
-def dark_px(a):
-    a = a.astype(np.int16)
-    r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    mx = a.max(2)
-    return ((g - r > 14) & (b - r > 14) & (mx < 150)) | (mx < 26)
-
-def base_fit(s, tag=''):
-    img = robo.image('cam_head')
-    b = s.box
-    if b is not None and len(b) == 4:
-        c0, r0, c1, r1 = [int(round(float(v))) for v in b]
-    else:
-        r, c = s.centroid
-        c0, r0, c1, r1 = c - 60, r - 70, c + 60, r + 50
-    c0, c1 = max(0, c0 - 14), min(639, c1 + 14)
-    r0, r1 = max(0, r0), min(479, r1 + 14)
-    if c1 - c0 < 10 or r1 - r0 < 10:
-        return None
-    M = dark_px(img[r0:r1 + 1, c0:c1 + 1])
-    M2 = M[1:] & M[:-1]
-    cols, rows = [], []
-    for j in range(M2.shape[1]):
-        idx = np.nonzero(M2[:, j])[0]
-        if len(idx):
-            cols.append(c0 + j)
-            rows.append(r0 + idx.max() + 1)
-    if len(cols) < 12:
-        return None
-    rows = np.array(rows, float)
-    cols = np.array(cols, float)
-    rl = rows.max()
-    keep = rows >= rl - 32
-    pts = np.array([on_plane(r + 0.5, c + 0.5, BASE_Z)[:2] for r, c in zip(rows[keep], cols[keep])])
-    if len(pts) < 12:
-        return None
-    c = np.array([np.median(pts[:, 0]), pts[:, 1].min() + BASE_R])
-    use = np.ones(len(pts), bool)
-    for it in range(12):
-        P = pts[use]
-        d = P - c
-        n = np.linalg.norm(d, axis=1) + 1e-9
-        res = n - BASE_R
-        J = -d / n[:, None]
-        try:
-            dc = np.linalg.lstsq(J, -res, rcond=None)[0]
-        except Exception:
-            return None
-        c = c + dc
-        if it >= 3:
-            d = pts - c
-            res_all = np.linalg.norm(d, axis=1) - BASE_R
-            use = (np.abs(res_all) < 0.006) & (d[:, 1] < 0.015)
-            if use.sum() < 10:
-                return None
-    d = pts[use] - c
-    rms = float(np.sqrt(np.mean((np.linalg.norm(d, axis=1) - BASE_R) ** 2)))
-    span = float(pts[use][:, 0].max() - pts[use][:, 0].min())
-    log('  base fit%s k %d: (%.3f,%.3f) n %d/%d rms %.4f span %.3f box %s' % (
-        tag, STEP[0], c[0], c[1], int(use.sum()), len(pts), rms, span, [int(v) for v in (c0, r0, c1, r1)]))
-    if rms > 0.005 or span < 0.06 or use.sum() < 12:
-        return None
-    return float(c[0]), float(c[1]), int(use.sum()), rms
-
-def g_seg_near(xe, tol=0.14):
-    for p in RPS:
-        s = seg(p, ms=0.15)
-        if s is None:
-            continue
-        P = on_plane(s.centroid[0], s.centroid[1], zc_for(REF_CAT, H_SAFE))
-        if xe is None or abs(P[0] - xe) < tol:
-            return s, P
-    return None, None
-
-def g_measure(sb, yb, nframes=2):
-    fits = []
-    for i in range(nframes + 4):
-        if len(fits) >= nframes:
-            break
-        k = STEP[0]
-        xe = None if sb is None else sb + VG * k
-        s, P = g_seg_near(xe)
-        if s is not None:
-            f = base_fit(s)
-            if f is not None and (yb is None or abs(f[1] - yb) < 0.08):
-                fits.append((f[0] - VG * k, f[1]))
-        tick('left')
-        tick('left')
-    if not fits:
-        return None
-    a = np.array(fits)
-    return float(np.median(a[:, 0])), float(np.median(a[:, 1])), len(fits)
-
-def g_held(arm):
-    try:
-        return robo.state().arm(arm).gripper > 0.03
-    except Exception:
-        return False
-
-def g_attempt(sb, yb, n_try):
-    tx0, ty = TORSO_OFF[0], yb + TORSO_OFF[1]
-    k = STEP[0]
-    xt_now = sb + VG * k + tx0
-    n_app = int(math.ceil(G_D / 0.025)) + 1
-    lead = 22 + 6 + n_app + 3
-    xg = xt_now + VG * lead
-    arm = 'left' if xg < -0.08 else 'right'
-    if arm == 'right' and xg < 0.12:
-        xg = 0.12
-    if arm == 'left' and xg < -0.50:
-        xg = -0.50
-    if xg > 0.48:
-        log('  figurine too far: x %.2f' % xg)
-        return False
-    cp, sp = math.cos(math.radians(G_PITCH)), math.sin(math.radians(G_PITCH))
-    hov = [xg, ty - G_D * cp, G_Z + G_D * sp]
-    m = mv(hov, arm, G_PITCH, 0.0, 0.0, robo.OPEN)
-    log('g try %d %s hover (%.3f,%.3f,%.3f): reached %s steps %d %s' % (
-        n_try, arm, hov[0], hov[1], hov[2], m.reached, m.steps_used, (m.ik_error or m.note or '')[:50]))
-    if m.steps_used == 0:
-        return False
-    hx = m.final_xyz[0]
-    waited = 0
-    while sb + VG * (STEP[0] + n_app + 3) + tx0 < hx - 0.003 and waited < 40:
-        tick(arm)
-        waited += 1
-    tgt = [hx, ty + 0.006, G_Z]
-    md = mv(tgt, arm, G_PITCH, 0.0, 0.0, robo.OPEN, 'line')
-    xt = sb + VG * STEP[0] + tx0
-    log('  waited %d, in to (%.3f,%.3f,%.3f) torso x %.3f: final (%.3f,%.3f,%.3f) reached %s blocked %s steps %d' % (
-        waited, tgt[0], tgt[1], tgt[2], xt, md.final_xyz[0], md.final_xyz[1], md.final_xyz[2], md.reached, md.blocked,
-        md.steps_used))
-    g = grip(arm, robo.CLOSE)
-    log('  close: holding %s width %s at step %d' % (g.holding, g.width_m, STEP[0]))
-    fx = md.final_xyz if md.steps_used > 0 else m.final_xyz
-    for dz, p in ((0.14, G_PITCH), (0.12, None), (0.10, 45.0)):
-        ml = mv([fx[0], fx[1] - 0.02, fx[2] + dz], arm, p, 0.0 if p is not None else None, 0.0 if p is not None else None,
-                robo.CLOSE, 'line')
-        log('  lift +%.2f p %s: z %.3f steps %d held %s %s' % (dz, p, ml.final_xyz[2], ml.steps_used, g_held(arm),
-                                                             (ml.ik_error or '')[:30]))
-        if ml.steps_used > 0:
-            break
-    if g_held(arm):
-        for _ in range(3):
-            grip(arm, robo.CLOSE)
-        cur = robo.state().arm(arm).tcp_pos
-        mh = mv([cur[0], max(-0.25, cur[1] - 0.06), 1.08], arm, None, None, None, robo.CLOSE, 'auto')
-        log('  higher: z %.3f held %s' % (mh.final_xyz[2], g_held(arm)))
-        for _ in range(2):
-            grip(arm, robo.CLOSE)
-    grip(arm, robo.OPEN)
-    cur = robo.state().arm(arm).tcp_pos
-    mv([cur[0], cur[1] - 0.08, cur[2] + 0.03], arm, None, None, None, robo.OPEN, 'line')
-    go_home(arm)
-    return False
-
-def garage_main(cd):
-    xk, yk, kk = cd['P'][0], cd['P'][1], cd['k']
-
-    while xk + VG * (STEP[0] - kk) < -0.54 and STEP[0] < 600:
-        tick('left')
-    sb, yb = xk - VG * kk, yk
-    for n_try in range(4):
-        if STEP[0] > 620:
-            break
-        mres = g_measure(sb, yb if n_try == 0 else None, 2)
-        if mres is None:
-            log('  no base fit; ray estimate s %.3f y %.3f' % (sb, yb))
-            yb2 = yb - 0.02
-        else:
-            sb, yb2, nf = mres
-            yb = yb2
-            log('base: s %.3f (x now %.3f) y %.3f from %d frames' % (sb, sb + VG * STEP[0], yb2, nf))
-        g_attempt(sb, yb2, n_try)
-
-        s, P = g_seg_near(None)
-        if s is None:
-            log('figurine not seen after try', n_try)
-            return
-        f = base_fit(s, ' re')
-        if f is not None:
-            sb, yb = f[0] - VG * STEP[0], f[1]
-        else:
-            sb, yb = P[0] - VG * STEP[0], P[1] + DY
-
 def prompts(b):
-    return ['%s object' % colour_word(b), 'object', 'item']
+    words = ['%s object' % colour_word(b), 'object', 'item']
+    if ASTRA_REFERENCE:
+        words.insert(0, ASTRA_REFERENCE['phrase'])
+    return words
 
 def in_box(o, b, pad=12):
     if o is None or o.centroid is None:
@@ -1045,7 +392,309 @@ def in_box(o, b, pad=12):
     r0, r1, c0, c1 = b['box']
     return r0 - pad <= o.centroid[0] <= r1 + pad and c0 - pad <= o.centroid[1] <= c1 + pad
 
+PART = [None]
+CONTACT_TRACE = []
+PART_WIDTH = [None]
+
+def coloured_band(seg):
+    c0, r0, c1, r1 = np.rint(seg.box).astype(int)
+    patch = np.asarray(robo.image('cam_head'))[max(0, r0) : r1 + 1, max(0, c0) : c1 + 1].astype(float)
+    if not patch.size:
+        return None
+    value = patch.max(2)
+    rows, cols = np.where((value - patch.min(2) > 0.45 * value) & (value > 45))
+    if not 12 <= len(rows) <= 0.18 * patch.shape[0] * patch.shape[1]:
+        return None
+    colors = patch[rows, cols]
+    dominant = colors.argmax(1)
+    keep = dominant == np.bincount(dominant).argmax()
+    if keep.mean() < 0.8:
+        return None
+    pixels = np.column_stack([rows[keep] + max(0, r0), cols[keep] + max(0, c0)])
+    var, axes = np.linalg.eigh(np.cov(pixels.T))
+    if var[1] < 3 * max(var[0], 1):
+        return None
+    values = pixels @ axes[:, 1]
+    ends = np.percentile(values, [5, 95])
+    center = np.median(pixels, axis=0)
+    return center + (ends[:, None] - center @ axes[:, 1]) * axes[:, 1]
+
+
+def component_sight(whole, box, expected):
+    word = ASTRA_REFERENCE.get('part') if ASTRA_REFERENCE else None
+    if not word:
+        return None
+    head = robo.segment(word, camera='cam_head', min_score=0.2)
+    if not head.found or not head.centroid or not head.box:
+        return None
+    if box is not None and (not in_box(head, box, pad=2) or head.area_px > 0.6 * whole.area_px):
+        return None
+
+    def ray(camera, pixel):
+        meta = robo.camera_meta(camera)
+        k = np.asarray(meta['intrinsic_matrix'])
+        t = np.asarray(meta['extrinsic_matrix'])
+        r, c = pixel
+        v = t[:3, :3] @ np.array([(c - k[0, 2]) / k[0, 0], -(r - k[1, 2]) / k[1, 1], -1.0])
+        return t[:3, 3], v / np.linalg.norm(v)
+
+    a, u = ray('cam_head', head.centroid)
+    wrists = ['left', 'right'] if expected[0] < 0 else ['right', 'left']
+    for arm in wrists:
+        camera = 'cam_' + arm + '_wrist'
+        other = robo.segment(word, camera=camera, min_score=0.2)
+        if not other.found or not other.centroid:
+            continue
+        b, v = ray(camera, other.centroid)
+        mat = np.stack([u, -v], axis=1)
+        depths = np.linalg.lstsq(mat, b - a, rcond=None)[0]
+        if min(depths) <= 0 or abs(float(u @ v)) > 0.98:
+            continue
+        q, r = a + depths[0] * u, b + depths[1] * v
+        xyz = (q + r) / 2
+        if np.linalg.norm(xyz[:2] - expected) > 0.20:
+            continue
+        c0, r0, c1, r1 = head.box
+        width = min(c1 - c0, r1 - r0) * np.linalg.norm(xyz - a) / FX
+        if np.linalg.norm(q - r) > min(width, 0.035) or not BELT + 0.012 < xyz[2] < BELT + 0.32:
+            continue
+        yaw = 0.0
+        if width > 0.10:
+            band = coloured_band(head)
+            if band is not None:
+                xx, yy = plane_xy(band[:, 0], band[:, 1], xyz[2])
+                width = float(np.hypot(xx[1] - xx[0], yy[1] - yy[0]))
+                if np.hypot(xx.mean() - xyz[0], yy.mean() - xyz[1]) < 0.111 / 2:
+                    xyz[:2] = [xx.mean(), yy.mean()]
+                    yaw = math.degrees(math.atan2(yy[1] - yy[0], xx[1] - xx[0]))
+                else:
+                    continue
+        if not 0.008 < width < 0.111:
+            continue
+        PART_WIDTH[0] = float(width)
+        return replace(
+            whole,
+            center_xyz=tuple(xyz),
+            top_z=float(xyz[2]),
+            height_m=float(xyz[2] - BELT),
+            width_m=float(width),
+            length_m=float(width),
+            grasp_yaw=yaw,
+            views=2,
+            note='RGB part triangulation',
+            centroid=head.centroid,
+            area_px=head.area_px,
+        )
+    return None
+
+
+def moving_surface(current, previous, box, delta_x, cal, belt, background):
+    pose = np.asarray(cal['extrinsic_matrix'])
+    intrinsic = np.asarray(cal['intrinsic_matrix'])
+    r0, r1, c0, c1 = box
+    height_px, width_px = current.shape[:2]
+    mask = np.zeros((height_px, width_px), np.uint8)
+    r0, r1 = max(0, int(r0)), min(height_px, int(r1) + 1)
+    c0, c1 = max(0, int(c0)), min(width_px, int(c1) + 1)
+    if r1 <= r0 or c1 <= c0:
+        return None
+    diff = np.max(np.abs(current[r0:r1, c0:c1].astype(float) - background[r0:r1, c0:c1]), axis=2)
+    mask[r0:r1, c0:c1] = (diff > 14).astype(np.uint8)
+    current_gray = cv2.cvtColor(current, cv2.COLOR_RGB2GRAY)
+    previous_gray = cv2.cvtColor(previous, cv2.COLOR_RGB2GRAY)
+    features = cv2.goodFeaturesToTrack(current_gray, 400, 0.007, 2, mask=mask, blockSize=3)
+    if features is None or len(features) < 6:
+        return None
+
+    def rays(p):
+        v = np.column_stack(
+            [
+                (p[:, 0] - intrinsic[0, 2]) / intrinsic[0, 0],
+                -(p[:, 1] - intrinsic[1, 2]) / intrinsic[1, 1],
+                -np.ones(len(p)),
+            ]
+        )
+        return v @ pose[:3, :3].T
+
+    current_rays = rays(features[:, 0])
+    move = np.array([delta_x, 0.0, 0.0])
+    origin = pose[:3, 3]
+    plane_depth = (belt - origin[2]) / current_rays[:, 2]
+    past_camera_points = (current_rays * plane_depth[:, None] - move) @ pose[:3, :3]
+    guess = np.stack(
+        [
+            intrinsic[0, 2] - intrinsic[0, 0] * past_camera_points[:, 0] / past_camera_points[:, 2],
+            intrinsic[1, 2] + intrinsic[1, 1] * past_camera_points[:, 1] / past_camera_points[:, 2],
+        ],
+        axis=1,
+    ).astype(np.float32)[:, None, :]
+    lk = dict(
+        winSize=(13, 13),
+        maxLevel=2,
+        criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 25, 0.02),
+        flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
+    )
+    past_features, tracked, patch_error = cv2.calcOpticalFlowPyrLK(
+        current_gray, previous_gray, features, guess.copy(), **lk
+    )
+    check, returned, _ = cv2.calcOpticalFlowPyrLK(
+        previous_gray, current_gray, past_features, features.copy(), **lk
+    )
+    past_rays = rays(past_features[:, 0])
+    cross = np.cross(current_rays, past_rays)
+    denominator = (cross * cross).sum(1)
+    depth = (np.cross(move, past_rays) * cross).sum(1) / np.maximum(denominator, 1e-10)
+    xyz = origin + current_rays * depth[:, None]
+    ray_error = np.linalg.norm(np.cross(xyz - origin - move, past_rays), axis=1) / np.linalg.norm(
+        past_rays, axis=1
+    )
+    good = (
+        (tracked[:, 0] > 0)
+        & (returned[:, 0] > 0)
+        & (patch_error[:, 0] < 16)
+        & (np.linalg.norm(check[:, 0] - features[:, 0], axis=1) < 0.8)
+        & (ray_error < 0.003)
+        & (xyz[:, 2] > belt - 0.015)
+        & (xyz[:, 2] < belt + 0.34)
+    )
+    return (features[good, 0], xyz[good]) if good.sum() >= 6 else None
+
+
+def round_surface(image, cam, xy, z, wide=False):
+    intrinsic = np.asarray(cam['intrinsic_matrix'])
+    pose = np.asarray(cam['extrinsic_matrix'])
+    scale = 0.002
+    patch_size = 165 if wide else 141
+    midpoint = patch_size // 2
+    grid_x, grid_y = np.meshgrid(np.arange(patch_size), np.arange(patch_size))
+    world = np.stack(
+        [xy[0] + (grid_x - midpoint) * scale, xy[1] + (grid_y - midpoint) * scale, np.full(grid_x.shape, z)],
+        axis=-1,
+    )
+    ray = (world - pose[:3, 3]) @ pose[:3, :3]
+    cols = intrinsic[0, 2] - intrinsic[0, 0] * ray[:, :, 0] / ray[:, :, 2]
+    rows = intrinsic[1, 2] + intrinsic[1, 1] * ray[:, :, 1] / ray[:, :, 2]
+    patch = cv2.remap(image, cols.astype('f'), rows.astype('f'), cv2.INTER_LINEAR)
+    grey = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
+    grey = cv2.GaussianBlur(grey, (5, 5), 1.2)
+    circles = cv2.HoughCircles(grey, cv2.HOUGH_GRADIENT, 1, 10, param1=75, param2=19, minRadius=27 if wide else 8, maxRadius=52 if wide else 34)
+    if circles is None:
+        return []
+    edges = cv2.Canny(grey, 30, 75)
+    dist = cv2.distanceTransform(255 - edges, cv2.DIST_L2, 3)
+    angles = np.arange(48) * 2 * np.pi / 48
+    result = []
+    for x, y, radius_pixels in circles[0]:
+        if (
+            np.hypot(x - midpoint, y - midpoint) * scale > 0.105
+            or min(x, y, patch_size - x, patch_size - y) < radius_pixels + 3
+        ):
+            continue
+        dx, dy = np.cos(angles), np.sin(angles)
+        sample_cols = np.rint(x + radius_pixels * dx).astype(int)
+        sample_rows = np.rint(y + radius_pixels * dy).astype(int)
+        outer = grey[
+            np.rint(y + (radius_pixels + 2) * dy).astype(int), np.rint(x + (radius_pixels + 2) * dx).astype(int)
+        ].astype(float)
+        inner = grey[
+            np.rint(y + (radius_pixels - 2) * dy).astype(int), np.rint(x + (radius_pixels - 2) * dx).astype(int)
+        ].astype(float)
+        support = np.mean(dist[sample_rows, sample_cols] < 1.6)
+        contrast = np.mean(inner > outer + 10)
+        score = (support + contrast) / 2
+        if score > 0.58:
+            result.append(
+                (
+                    score,
+                    xy[0] + (x - midpoint) * scale,
+                    xy[1] + (y - midpoint) * scale,
+                    radius_pixels * scale,
+                    contrast,
+                )
+            )
+    return sorted(result, reverse=True)
+
+
+def moving_contact(t, whole, phrase):
+    if not VB[0] or len(RECENT_RGB) < 3:
+        return None
+    step, image = RECENT_RGB[-1]
+    earlier, previous = min(RECENT_RGB, key=lambda sample: abs(step - sample[0] - 20))
+    if step - earlier < 12:
+        return None
+    if good2(whole) and (whole.height_m or 0) < 0.055 and (whole.width_m or 0) < 0.111:
+        return None
+    mask = robo.segment(phrase, camera='cam_head', min_score=0.1)
+    if not mask.found or not mask.box or not in_box(mask, t['b'], pad=2):
+        return None
+    left, upper, right, lower = mask.box
+    target_box = (math.floor(upper), math.ceil(lower), math.floor(left), math.ceil(right))
+    cloud = moving_surface(image, previous, target_box, VB[0] * (step - earlier), meta, BELT, BG)
+    if cloud is None:
+        return None
+    _, xyz = cloud
+    top = float(np.percentile(xyz[:, 2], 90))
+    height = top - BELT
+    if height < 0.055:
+        return None
+    high = xyz[xyz[:, 2] >= top - 0.018]
+    if height > 1.5 * 0.111:
+        core = xyz[(xyz[:, 2] >= BELT + 0.52 * height) & (xyz[:, 2] <= BELT + 0.78 * height)]
+        if len(core) < 8:
+            return None
+        center = np.median(core, axis=0)
+        width = float(np.diff(np.percentile(core[:, 1], [10, 90]))[0])
+        if not 0.012 < width < 0.10:
+            return None
+        note = 'RGB moving core'
+    else:
+        if len(high) < 5:
+            return None
+        estimate = np.median(high[:, :2], axis=0)
+        for confidence, x, y, radius, _ in round_surface(image, meta, estimate, top):
+            supported = np.linalg.norm(high[:, :2] - [x, y], axis=1) < radius * 1.2
+            if confidence >= 0.88 and 2 * radius < 0.111 and supported.mean() >= 0.6:
+                contact_z = BELT + 0.58 * height
+                if height > 3 * radius:
+                    contact_z = top - min(height / 4, 2 * radius / 3)
+                center = [x, y, contact_z]
+                width = 2 * radius
+                break
+        else:
+            return None
+        note = 'RGB moving circle'
+    log('motion fit', note, 'points', len(xyz), 'center', tuple(center), 'top', top, 'width', width)
+    return replace(
+        whole,
+        center_xyz=tuple(center),
+        top_z=top,
+        height_m=height,
+        width_m=width,
+        length_m=width,
+        note=note,
+        grasp_yaw=90.0,
+    )
+
+
 def gen_coarse(t):
+    confirmed = t.get('confirmed')
+    if confirmed and confirmed[1] == STEP[0]:
+        whole = confirmed[0]
+        if good2(whole) and 0 < (whole.height_m or 0) < 0.055 and (whole.width_m or 0) > 0.111:
+            circles = round_surface(np.asarray(robo.image('cam_head')), meta, whole.center_xyz[:2], whole.top_z, wide=True)
+            if any(score >= 0.85 and radius * 2 > 0.111 and math.hypot(x-whole.center_xyz[0], y-whole.center_xyz[1]) < radius
+                   for score, x, y, radius, _ in circles):
+                return confirmed
+        motion = moving_contact(t, whole, confirmed[2])
+        if motion is not None:
+            return motion, STEP[0], confirmed[2]
+        if (whole.width_m or 0) > 0.111 or ((whole.width_m or 0) > 0.10 and (whole.length_m or 0) > 0.111):
+            part = component_sight(whole, t['b'], np.asarray(whole.center_xyz[:2]))
+            if part is not None:
+                PART[0] = whole
+                return part, STEP[0], ASTRA_REFERENCE['part']
+        if good2(whole):
+            return confirmed
     best = None
     n_left = 0
     while STEP[0] < 640:
@@ -1075,39 +724,50 @@ def gen_coarse(t):
 
 def gen_grasp_spec(o):
     if o is None or o.height_m is None:
-        return 'top', TABLE + 0.022, 'narrow', 0.0
+        return 'top', BELT + 0.022, 'narrow', 0.0
     h, top = float(o.height_m), float(o.top_z)
     W = float(o.width_m or 0.0)
     L = float(o.length_m or W)
-    if h >= 0.11:
-        return 'level', TABLE + 0.6 * h, 'x', 0.0
-    if W > 0.085 and h < 0.05:
+    aperture = 0.111
+    if o.note in ('RGB moving core', 'RGB moving circle'):
+        return 'top', o.center_xyz[2], 'y', 0.0
+    if o.note == 'RGB part triangulation':
+        measured = np.clip(top, BELT + 0.46 * W, BELT + 0.67 * W)
+        return 'top', float(measured), 'narrow', 0.0
+    if W > aperture and h < W:
         a = math.radians(o.long_axis_deg or 0.0)
         ex = 0.5 * (L * abs(math.cos(a)) + W * abs(math.sin(a)))
-        return 'rim', max(TABLE + 0.018, top - 0.02), 'x', ex - 0.013
-    return 'top', min(max(TABLE + 0.019, TABLE + 0.5 * h), max(TABLE + 0.019, top - 0.008)), 'narrow', 0.0
+        return 'rim', max(BELT + 0.018, top - 0.02), 'x', ex - 0.013
+    if 0 < W < aperture and h > W / 2 and L <= 1.5 * W:
+        return 'top', top - min(h / 4, W / 3), 'y', 0.0
+    if h > aperture and h > L:
+        return 'level', top - h / 2, 'x', 0.0
+    zg = max(BELT + 0.01, top - 0.4 * h)
+    return 'top', zg, 'x' if L < 1.25 * W else 'narrow', 0.0
 
 def gen_measure(arm, xp, yp, b, tol=0.07, head_first=False):
+    if PART[0] is not None:
+        part = component_sight(PART[0], None, np.array([xp, yp]))
+        return (part, True, STEP[0]) if part is not None else None
     best = None
     cams = ['cam_head', 'cam_%s_wrist' % arm] if head_first else ['cam_%s_wrist' % arm, 'cam_head']
-    for cam in cams:
-        for p in prompts(b):
+    words = [ASTRA_REFERENCE['phrase']] if ASTRA_REFERENCE else prompts(b)
+    for p in words:
+        for cam in cams:
             o = loc(p, cam)
             if o is None:
                 continue
-            cx, cy = o.center_xyz[0], o.center_xyz[1]
+            cx, cy = o.center_xyz[:2]
             if abs(cx - xp) > tol or abs(cy - yp) > tol:
-                log('  %s "%s" locate far: (%.3f,%.3f) vs (%.3f,%.3f)' % (cam[4:9], p[:8], cx, cy, xp, yp))
                 continue
-            g = good2(o)
-            if best is None or (g and not best[1]):
-                best = (o, g, STEP[0])
-            if g:
-                return best
-            break
+            current = (o, good2(o), STEP[0])
+            if current[1]:
+                return current
+            if best is None:
+                best = current
     return best
 
-def gen_lift(arm, md, kind):
+def gen_lift(arm, md, kind, extent=0.0):
     fx = md.final_xyz
     z0 = fx[2]
     for dxyz, p in (((0.0, 0.0, 0.15), None), ((0.0, 0.0, 0.12), None), ((0.0, 0.0, 0.105), None), ((0.0, -0.04, 0.11), 70.0), ((0.0, -0.06, 0.10), 50.0)):
@@ -1116,6 +776,10 @@ def gen_lift(arm, md, kind):
         tgt = [fx[0] + dxyz[0], fx[1] + dxyz[1], z0 + dxyz[2]]
         ml = mv(tgt, arm, p, None, None, robo.CLOSE, 'line')
         log('  lift to z %.3f p %s: z %.3f steps %d %s' % (tgt[2], p, ml.final_xyz[2], ml.steps_used, (ml.ik_error or '')[:30]))
+        if ml.ik_error and not ml.steps_used and p is None and fx[1] > -0.05 and extent > 0.111:
+            retreat = mv([fx[0], fx[1] - 0.055, z0 + 0.12], arm, None, None, None, robo.CLOSE, 'line')
+            if retreat.steps_used:
+                ml = retreat
         if ml.steps_used > 0 and ml.final_xyz[2] > z0 + 0.09:
             break
         if ml.steps_used > 0:
@@ -1139,16 +803,126 @@ def gen_lift(arm, md, kind):
             return False
         if mh.steps_used > 0 and mh.final_xyz[2] > zz - 0.03:
             break
+    if robo.state().arm(arm).tcp_pos[2] < z0 + 0.07:
+        for rise in (0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.14, 0.16):
+            cur = robo.state().arm(arm).tcp_pos
+            if cur[2] >= z0 + 0.14:
+                break
+            target = [cur[0], cur[1] - 0.025, max(cur[2], z0 + rise)]
+            carry = mv(target, arm, None, None, None, robo.CLOSE, 'line')
+            if carry.steps_used == 0 and carry.ik_error:
+                for yaw_limit in (65., 45.):
+                    carry_yaw = max(-yaw_limit, min(yaw_limit, yw))
+                    carry = mv(target, arm, 65., carry_yaw, 0., robo.CLOSE, 'auto')
+                    if carry.steps_used:
+                        break
+            if not held(arm):
+                return False
+        log('  staged lift: rise %.3f' % (robo.state().arm(arm).tcp_pos[2] - z0))
+        if not held(arm):
+            return False
+    if extent > 0.16:
+        cur = robo.state().arm(arm).tcp_pos
+        carry_z = min(BELT + extent + 0.11, cur[2] + 0.14)
+        for carry_pitch in (30.0, 10.0):
+            if cur[2] >= carry_z - 0.012:
+                break
+            carry = mv([cur[0], min(cur[1], -0.20), carry_z], arm, carry_pitch,
+                       max(-55.0, min(55.0, yw)), 0.0, robo.CLOSE)
+            cur = carry.final_xyz
+            if not held(arm):
+                return False
+    if held(arm):
+        home = START_STATE.arm(arm)
+        cur = np.array(robo.state().arm(arm).tcp_pos)
+        goal = np.array(home.tcp_pos)
+        mid = (cur + goal) / 2
+        if cur[2] < goal[2] - 0.05:
+            mid[2] = max(cur[2], mid[2])
+            for pose, pp, yy, rr in ((mid, 35.0, home.yaw + 0.5 * nyaw(yw - home.yaw), 0.0),
+                                     (goal, home.pitch, home.yaw, home.roll)):
+                mv(pose, arm, pp, yy, rr, robo.CLOSE)
+                if not held(arm):
+                    return False
+            if robo.state().arm(arm).tcp_pos[2] < z0 + 0.14:
+                go_home(arm)
+                if not held(arm):
+                    return False
     for _ in range(3):
         grip(arm, robo.CLOSE)
     return held(arm)
 
+def changed_attitude(whole, station):
+    if not ASTRA_REFERENCE or (whole.height_m or 0) < 1.5 * (whole.width_m or 0):
+        return None
+    phrase = ASTRA_REFERENCE['phrase']
+    seen = loc(phrase)
+    if good2(seen) and seen.height_m and seen.height_m < 0.72 * whole.height_m:
+        if np.linalg.norm(np.asarray(seen.center_xyz[:2]) - station[:2]) < 0.20:
+            return seen
+    seg = robo.segment(phrase, camera='cam_head', min_score=0.2)
+    if not seg.found or not seg.centroid or not seg.box:
+        return None
+    c0, r0, c1, r1 = seg.box
+    if c1 - c0 < 1.5 * (r1 - r0):
+        return None
+    diameter = float(whole.width_m)
+    r, c = seg.centroid
+    x, y = plane_xy(np.array([float(r)]), np.array([float(c)]), BELT + diameter / 2)
+    xy = np.array([x[0], y[0]])
+    if np.linalg.norm(xy - station[:2]) >= 0.20:
+        return None
+    return replace(whole, center_xyz=(xy[0], xy[1], BELT + diameter / 2), top_z=BELT + diameter,
+                   height_m=diameter, length_m=whole.height_m, width_m=diameter,
+                   grasp_yaw=90., long_axis_deg=0., views=1, note='RGB changed attitude')
+
+def refine_rim_surface(blob, xy, radius, top):
+    if len(RECENT_RGB) < 3 or RECENT_RGB[-1][0] != STEP[0] or not VB[0]:
+        return xy, radius, top
+    step, image = RECENT_RGB[-1]
+    earlier, previous = min(RECENT_RGB, key=lambda sample: abs(step-sample[0]-20))
+    if step-earlier < 12:
+        return xy, radius, top
+    cloud = moving_surface(image, previous, blob['box'], VB[0]*(step-earlier), meta, BELT, BG)
+    if cloud is None:
+        return xy, radius, top
+    pixels, xyz = cloud
+    px, py = plane_xy(pixels[:,1], pixels[:,0], top)
+    normalized = np.hypot(px-xy[0], py-xy[1]) / radius
+    edge = xyz[(normalized >= 0.70) & (normalized <= 1.12), 2]
+    if len(edge) < 6 or np.percentile(edge, 90)-np.percentile(edge, 10) > 0.025:
+        return xy, radius, top
+    measured = float(np.percentile(edge, 80))
+    if abs(measured-top) > 0.06:
+        return xy, radius, top
+    z = 0.5 * (top + max(BELT, measured))
+    scale = (z-CM[2])/(top-CM[2])
+    return CM[:2] + (xy-CM[:2])*scale, radius*scale, z
+
+
 def gen_attempt(xk, yk, kk, oc, b, n_try):
     V = VT[0]
+    extent = max(b['major'], (oc.height_m or 0.0) if oc is not None else 0.0)
     kind, zg, ymode, xoff = gen_grasp_spec(oc)
     htop = float(oc.height_m) if (oc is not None and oc.height_m is not None) else 0.06
-    top = TABLE + htop
+    top = BELT + htop
     xnow = xk + V * (STEP[0] - kk)
+    rim_radius = None
+    if kind == 'rim' and oc is not None and htop < 0.08 and V > 0:
+        circles = round_surface(np.asarray(robo.image('cam_head')), meta, [xnow, yk], top, wide=True)
+        for confidence, x, y, radius, _ in circles:
+            if confidence < 0.85 or 2 * radius <= 0.111 or math.hypot(x-xnow, y-yk) > radius:
+                continue
+            if not good2(oc):
+                xy, radius, top = refine_rim_surface(b, np.array([x, y]), radius, top)
+                x, y = xy
+                htop = top - BELT
+            rim_radius = radius
+            xnow, xk, kk = x, x, STEP[0]
+            yk = y - radius + min(htop/3, radius/5)
+            zg = top - min(htop/3, radius/5)
+            log('RGB shallow rim', x, y, radius, 'contact', yk, zg)
+            break
     n_move = 22
     xh = xnow + V * n_move + 0.05
     if kind == 'rim':
@@ -1159,6 +933,32 @@ def gen_attempt(xk, yk, kk, oc, b, n_try):
     else:
         arm = 'right'
         xh = max(xh, 0.15)
+    if not V:
+        xh = xnow + xoff
+        arm = min(('left', 'right'), key=lambda name: abs(START_STATE.arm(name).tcp_pos[0]-xh))
+    moving_fit = oc is not None and oc.note in ('RGB moving circle', 'RGB moving core')
+    moving_core = moving_fit and oc.note == 'RGB moving core'
+    if moving_core:
+        arm = 'right'
+        xh = max(xnow + V * 35, robo.state().arm(arm).tcp_pos[0] - 0.16)
+    elif moving_fit and oc.note == 'RGB moving circle' and oc.width_m > 0.8 * 0.111:
+        arm = 'right'
+        xh = max(xnow + V * 40, robo.state().arm(arm).tcp_pos[0] - 0.07)
+    elif moving_fit:
+        lead_x = xnow + V * 40
+        left_home = robo.state().arm('left').tcp_pos[0]
+        arm = 'left' if lead_x < left_home + 0.14 else 'right'
+        home_x = robo.state().arm(arm).tcp_pos[0]
+        xh = max(lead_x, home_x - 0.07)
+    if rim_radius is not None:
+        left_x = robo.state().arm('left').tcp_pos[0]
+        arm = 'left' if xnow + V * 40 < left_x + 0.12 else 'right'
+        home_x = robo.state().arm(arm).tcp_pos[0]
+        xh = max(xnow + V * 45, home_x + 0.045 if arm == 'left' else home_x - 0.16)
+    if PART[0] is not None and V > 0:
+        arm = 'right'
+        home_x = robo.state().arm(arm).tcp_pos[0]
+        xh = max(home_x - 0.14, xnow + V * 30)
     if arm == 'right' and xh > 0.50:
         log('too late: x %.2f' % xh)
         return False
@@ -1168,12 +968,24 @@ def gen_attempt(xk, yk, kk, oc, b, n_try):
         zh = max(zg + 0.08, top + 0.035)
     else:
         pitch, yawh, roll = 90.0, yaw0, 0.0
-        zh = min(0.905, max(0.845, top + 0.045))
+        zh = zg + 0.045 if oc is not None and oc.note == 'RGB part triangulation' else min(0.905, max(0.845, top + 0.045))
+    intercept = V > 0 and (moving_fit or (kind == 'top' and ymode == 'y' and good2(oc)))
+    if intercept:
+        station = float(robo.state().arm('right').tcp_pos[0])
+        if not moving_fit and station > xh and station < 0.5:
+            arm, xh = 'right', station
+        zh = zg
+        if moving_core:
+            pitch = 30.0
+    if rim_radius is not None:
+        zh, pitch, yawh = top + 0.045, 90.0, 90.0
     yh = yk
+    if PART[0] is not None:
+        zh = max(zh, BELT + 0.111)
     m = mv([xh, yh, zh], arm, pitch, yawh, roll, robo.OPEN)
     if m.ik_error is not None and kind != 'level':
         for p2 in (75.0, 60.0):
-            m = mv([xh, yh, zh], arm, p2, 0.0, roll, robo.OPEN)
+            m = mv([xh, yh, zh], arm, p2, yawh if moving_fit else 0.0, roll, robo.OPEN)
             if m.ik_error is None:
                 pitch = p2
                 break
@@ -1181,11 +993,86 @@ def gen_attempt(xk, yk, kk, oc, b, n_try):
         n_try, arm, kind, xh, yh, zh, pitch, yawh, m.reached, m.steps_used, (m.ik_error or m.note or '')[:50]))
     if m.steps_used == 0:
         return False
+    if intercept and BELT + 0.015 < m.final_xyz[2] < top - 0.1 * htop and abs(m.final_xyz[1] - yk) < float(oc.width_m) / 3:
+        lead = max(1, int(math.ceil((1 - float(oc.width_m) / 0.111) / 0.136)))
+        wait = int(round((m.final_xyz[0] - xk) / V)) - (STEP[0] - kk) - lead
+        if 0 <= wait < 620 - STEP[0]:
+            if moving_fit and oc.note == 'RGB moving circle' and oc.width_m > 0.8 * 0.111 and wait > 32:
+                elapsed = STEP[0]
+                while STEP[0] - elapsed < wait - 32:
+                    tick(arm)
+                predicted = xk + V * (STEP[0] - kk)
+                disks = round_surface(np.asarray(robo.image('cam_head')), meta, (predicted, yk), top)
+                for confidence, x, y, radius, _ in disks:
+                    if confidence >= 0.85 and abs(radius - oc.width_m/2) < 0.008 and math.hypot(x-predicted, y-yk) < 0.075:
+                        xk, yk, kk = x, y, STEP[0]
+                        if abs(y - m.final_xyz[1]) > 0.006:
+                            aligned = mv([m.final_xyz[0], y, zh], arm, pitch, yawh, roll, robo.OPEN, 'line')
+                            if aligned.steps_used:
+                                m = aligned
+                        break
+                wait = max(0, int(round((m.final_xyz[0] - xk) / V)) - (STEP[0] - kk) - lead)
+            if moving_fit and oc.note == 'RGB moving circle' and wait > 12:
+                approach = STEP[0]
+                while STEP[0] - approach < wait - 12:
+                    tick(arm)
+                predicted = xk + V * (STEP[0] - kk)
+                disks = round_surface(np.asarray(robo.image('cam_head')), meta, (predicted, yk), top)
+                for confidence, x, y, radius, _ in disks:
+                    if confidence >= 0.88 and abs(radius - oc.width_m/2) < 0.009 and math.hypot(x-predicted, y-yk) < oc.width_m/2:
+                        xk, kk = x, STEP[0]
+                        break
+                wait = max(0, int(round((m.final_xyz[0] - xk) / V)) - (STEP[0] - kk) - lead)
+            elapsed = STEP[0]
+            for _ in range(wait):
+                if STEP[0] - elapsed >= wait:
+                    break
+                tick(arm)
+            live = changed_attitude(oc, m.final_xyz) if n_try < 10 and not moving_core else None
+            if live is not None:
+                log('target changed attitude before close; using new RGB pose', live.center_xyz)
+                return gen_attempt(live.center_xyz[0], live.center_xyz[1], STEP[0], live, b, n_try + 10)
+            closing = grip(arm, robo.CLOSE)
+            if closing.holding and gen_lift(arm, m, kind, extent):
+                return True
+            grip(arm, robo.OPEN)
+            go_home(arm)
+            return False
+    if rim_radius is not None and not m.reached:
+        go_home(arm)
+        return False
+    if rim_radius is not None and V > 0:
+        distance = np.linalg.norm(np.asarray(m.final_xyz) - [xh, yk, zg])
+        descend_steps = max(4, round(distance / 0.014))
+        while STEP[0] < 610:
+            expected = np.array([xk + V * (STEP[0] - kk), yk])
+            remaining = (xh - expected[0]) / V
+            if remaining <= descend_steps + 3:
+                break
+            tick(arm)
+        predicted = xk + V * (STEP[0] - kk + descend_steps + 3)
+        md = mv([predicted, yk, zg], arm, None, None, None, robo.OPEN, 'line')
+        error_xy = np.linalg.norm(np.asarray(md.final_xyz[:2]) - [predicted, yk])
+        log('tracked descent', md.final_xyz, 'expected', (predicted, yk, zg))
+        CONTACT_TRACE.append(tuple(md.final_xyz))
+        tolerance = rim_radius / 3
+        if md.steps_used and error_xy < tolerance and md.final_xyz[2] <= oc.top_z + tolerance:
+            closing = grip(arm, robo.CLOSE)
+            if closing.holding and gen_lift(arm, md, kind, extent):
+                return True
+        grip(arm, robo.OPEN)
+        go_home(arm)
+        return False
+    if PART[0] is not None and V > 0:
+        while xk + V * (STEP[0] - kk + 24) < xh and STEP[0] < 600:
+            tick(arm)
     xp = xk + V * (STEP[0] - kk)
     if kind == 'level' and good2(oc):
         ms = (oc, True, kk)
     else:
         ms = gen_measure(arm, xp, yk, b, 0.07, head_first=(kind == 'level'))
+        if oc is not None and oc.note == 'RGB changed attitude' and ms is not None and not ms[1]:
+            ms = None
         if kind == 'level' and ms is not None and not ms[1]:
             log('  one-view fine locate ignored for a level grasp')
             ms = None
@@ -1203,14 +1090,14 @@ def gen_attempt(xk, yk, kk, oc, b, n_try):
             if kind2 != kind and n_try < 10:
                 log('  kind changed to', kind2)
                 return gen_attempt(cx, cy, kl, of, b, n_try + 10)
-            zg, xoff = zg2, xoff2
+            zg, ymode, xoff = zg2, ymode2, xoff2
     yaw = yaw_for(ymode, of)
-    if kind == 'top' and n_try % 2 == 1 and of is not None and (of.width_m or 0.0) > 0.085:
+    if kind == 'top' and ymode == 'narrow' and n_try % 2 == 1 and of is not None and PART[0] is None and (of.width_m or 0.0) > 0.085:
         yaw = nyaw(yaw + 90.0)
     yg = cy
 
     ox, oy = 0.0, 0.0
-    if kind == 'top':
+    if kind == 'top' and ymode != 'y' and PART[0] is None:
         ox, oy = [max(-0.025, min(0.025, 2.0 * v)) for v in b['off']]
         log('  bulk offset (%.3f,%.3f)' % (ox, oy))
     if kind != 'level' and abs(nyaw(yaw - yawh)) > 10:
@@ -1223,7 +1110,7 @@ def gen_attempt(xk, yk, kk, oc, b, n_try):
     n_d = max(2, int(math.ceil(abs(zcur - zg) / 0.016)))
     lead = n_d + 2
     waited = 0
-    while cx + xoff + V * (STEP[0] - kl + lead) < hx - 0.004 and waited < 40:
+    while V > 0 and cx + xoff + V * (STEP[0] - kl + lead) < hx - 0.004 and waited < 40:
         tick(arm)
         waited += 1
     if waited >= 4 and kind != 'level':
@@ -1240,13 +1127,18 @@ def gen_attempt(xk, yk, kk, oc, b, n_try):
     if md.steps_used == 0:
         md = mv([xg, yg, zg], arm, None, None, None, robo.OPEN, 'auto')
         log('  descend auto: steps %d reached %s' % (md.steps_used, md.reached))
+    if md.steps_used == 0 and kind == 'top' and md.ik_error:
+        for dz in (0.003, 0.006, 0.009):
+            md = mv([xg, yg, zg + dz], arm, None, None, None, robo.OPEN, 'line')
+            if md.steps_used:
+                break
     if md.steps_used == 0 and kind == 'level':
 
         md = mv([xg + V * 4, yg, zg], arm, 20.0, 0.0, 0.0, robo.OPEN, 'auto')
         log('  descend pitch 20: steps %d reached %s' % (md.steps_used, md.reached))
     g = grip(arm, robo.CLOSE)
     log('  close: holding %s width %s steps %d at step %d' % (g.holding, g.width_m, g.steps_used, STEP[0]))
-    ok = gen_lift(arm, md, kind)
+    ok = gen_lift(arm, md, kind, extent)
     log('  after lift: held %s step %d' % (ok, STEP[0]))
     if ok:
         return True
@@ -1258,20 +1150,26 @@ def gen_attempt(xk, yk, kk, oc, b, n_try):
     return False
 
 def re_find(xe, ye, quiet=False):
-    best = None
-    for b in blobs(np.array(robo.image('cam_head')), BG):
-        if not (BELT_Y[0] - 0.02 < b['y'] < BELT_Y[1]) or b['box'][2] <= 3 or b['box'][3] >= 636:
+    origins = [(xe, ye), *(v[:2] for v in CONTACT_TRACE)]
+    candidates = []
+    for b in blobs(np.asarray(robo.image('cam_head')), BG):
+        if not BELT_Y[0] - 0.02 < b['y'] < BELT_Y[1] or b['box'][2] <= 3 or b['box'][3] >= W_IMG - 4:
             continue
-        d = ref_dist(b)[0]
-        near = abs(b['x'] - xe) < 0.15 and abs(b['y'] - ye) < 0.12
-        if not quiet:
-            log('  silhouette x %.3f y %.3f d %.2f %s' % (b['x'], b['y'], d, 'near' if near else ''))
-        if d > T_MAX + (0.25 if near else 0.0):
-            continue
-        sc = d - (0.3 if near else 0.0)
-        if best is None or sc < best[0]:
-            best = (sc, b)
-    return None if best is None else best[1]
+        distance = min(math.hypot(b['x']-x, b['y']-y) for x,y in origins)
+        if distance < 0.21:
+            candidates.append((b, distance, ref_dist(b)[0]))
+    if not candidates:
+        return None
+    if ASTRA_REFERENCE:
+        seen = loc(ASTRA_REFERENCE['phrase'])
+        matches = [b for b, _, _ in candidates if in_box(seen, b, pad=3)]
+        if matches:
+            blob = min(matches, key=lambda b: math.hypot(b['rc'][0]-seen.centroid[0], b['rc'][1]-seen.centroid[1]))
+            blob['sight'] = seen
+            return blob
+    plausible = [(d+distance,b) for b,distance,d in candidates if d < T_MAX + 0.25]
+    return min(plausible, key=lambda pair: pair[0])[1] if plausible else None
+
 
 def gen_main(t):
     b = t['b']
@@ -1286,6 +1184,7 @@ def gen_main(t):
         xk, yk, kk = oc.center_xyz[0], oc.center_xyz[1], c[1]
     log('target at k %d x %.3f y %.3f (sam %d calls %.1fs)' % (kk, xk, yk, NSAM[0], NSAM[1]))
     for n_try in range(4):
+        CONTACT_TRACE.clear()
         if STEP[0] > 620:
             break
         if gen_attempt(xk, yk, kk, oc, b, n_try):
@@ -1310,40 +1209,38 @@ def gen_main(t):
         moved = (b['x'] - got['x']) / max(1, STEP[0] - k0) if b is not got else 0.0
         VT[0] = VB[0] if moved > 0.5 * VB[0] else 0.0
         xk, yk, kk = b['x'], b['y'], STEP[0]
-        oc = None
-        for p in prompts(b):
+        oc = b.get('sight')
+        if oc is not None:
+            xk, yk = oc.center_xyz[:2]
+        previous_part = PART[0]
+        PART[0] = None
+        for p in ([] if oc is not None else prompts(b)):
             o = loc(p)
             if o is not None and in_box(o, b):
                 oc = o
                 xk, yk = o.center_xyz[0], o.center_xyz[1]
                 break
+        if previous_part is not None and oc is not None:
+            recovered = component_sight(oc, b, np.array([xk, yk]))
+            if recovered is None:
+                prompt = ASTRA_REFERENCE.get('part')
+                mark = robo.segment(prompt, camera='cam_head', min_score=0.2) if prompt else None
+                if mark is not None and mark.found and in_box(mark, b) and PART_WIDTH[0] is not None:
+                    diameter = PART_WIDTH[0]
+                    r, c = mark.centroid
+                    px, py = plane_xy(np.array([float(r)]), np.array([float(c)]), BELT + 0.75 * diameter)
+                    xyz = (float(px[0]), float(py[0]), BELT + diameter / 2)
+                    recovered = replace(oc, center_xyz=xyz, height_m=diameter/2, top_z=xyz[2],
+                                        width_m=diameter, length_m=diameter, note='RGB part triangulation')
+            if recovered is not None:
+                PART[0] = oc
+                oc = recovered
+                xk, yk = oc.center_xyz[:2]
         log('re-seen at x %.3f y %.3f step %d (locate %s, speed %.4f)' % (xk, yk, kk, None if oc is None else oc.views, VT[0]))
 
-def target_cd(t):
-    b = t['b']
-    rc = b['rc']
-    for p in RPS:
-        s = seg(p, ms=0.15)
-        if s is not None and b['box'][0] - 10 <= s.centroid[0] <= b['box'][1] + 10 and b['box'][2] - 10 <= s.centroid[1] <= b['box'][3] + 10:
-            rc = s.centroid
-            break
-    else:
-        log('the kind\'s words do not find the matched silhouette; its own centroid is used')
-    P = on_plane(rc[0], rc[1], zc_for(REF_CAT, H_SAFE))
-    return {'P': np.array([P[0], P[1] + DY, P[2]]), 'k': STEP[0]}
-
 def main():
-    global V, VG
     if not REFS:
         return
-    if REF_CAT == 'garage':
-        s0 = seg(REF_P)
-        if s0 is not None:
-            base_fit(s0, ' ref')
-    if REF_CAT == 'ice_cream':
-        s0 = seg(REF_P)
-        if s0 is not None:
-            cup_fit(s0, 'cup ref')
     t = find_target(560)
     if t is None:
         log('no match found; tracks', [(q['id'], q['ok'], None if tdist(q) is None else round(tdist(q), 2)) for q in TRACKS])
@@ -1354,6 +1251,12 @@ def main():
         VB[0] = vt
     elif vt is not None and abs(vt - VB[0]) < 0.08 * VB[0]:
         VB[0] = 0.5 * (VB[0] + vt)
+    confirmed = t.get('confirmed')
+    sight = confirmed[0] if confirmed else None
+    if (sight is not None and (sight.height_m or 0.0) < 0.065 and (sight.width_m or 0) > 0.111
+            and VB[0] and vt and REF_FLOW and abs(REF_FLOW-vt) < 0.15*vt
+            and abs(REF_FLOW-VB[0]) > 0.15*VB[0]):
+        VB[0] = REF_FLOW
     k0 = STEP[0]
     while VB[0] is None and STEP[0] < k0 + 40:
         tick()
@@ -1363,98 +1266,7 @@ def main():
     if VB[0] is None:
         log('belt speed not measured')
         return
-    V = VB[0]
-    VG = V
-    VT[0] = V
-    TGT_B[0] = t['b']
-    if not KNOWN:
-        log('reference of no known kind: generic grasp from measured geometry')
-        gen_main(t)
-        return
-    cd = target_cd(t)
-    if REF_CAT == 'garage':
-        garage_main(cd)
-        return
-    xk, yk, kk = cd['P'][0], cd['P'][1], cd['k']
-    b = None
-    if REF_CAT == 'ice_cream':
-        cm = cup_measure(xk, yk, kk)
-        if cm is None:
+    VT[0] = VB[0]
+    gen_main(t)
 
-            while cm is None and xk + V * (STEP[0] - kk) < -0.38 and STEP[0] < 520:
-                cm = cup_measure(xk, yk, kk, n=1)
-            log('  cup fit retried until x %.3f: %s' % (xk + V * (STEP[0] - kk), 'ok' if cm is not None else 'none'))
-        if cm is not None:
-            CUPFIT[0] = True
-            xk, yk, kk = cm[0] + V * STEP[0], cm[1], STEP[0]
-            log('cup: s %.3f y %.3f from %d frames' % (cm[0], cm[1], cm[2]))
-    if not CUPFIT[0]:
-        b = coarse(xk, yk, kk)
-    oc = None
-    if b is not None:
-        oc = b[0]
-        log('coarse locate: (%.3f,%.3f) top %.3f h %.3f views %d %s' % (
-            oc.center_xyz[0], oc.center_xyz[1], oc.top_z, oc.height_m, oc.views, (oc.note or '')[:30]))
-        if good2(oc) or REF_CAT != 'garage':
-            xk, yk, kk = oc.center_xyz[0], oc.center_xyz[1], b[1]
-        else:
-            oc = None
-    log('target %s at k %d x %.3f y %.3f (sam %d calls %.1fs)' % (REF_CAT, kk, xk, yk, NSAM[0], NSAM[1]))
-    for n_try in range(4):
-        if STEP[0] > 600:
-            break
-        attempt(xk, yk, kk, oc, n_try)
-
-        got = None
-        for rs in range(5):
-            xe = xk + V * (STEP[0] - kk)
-            far = None
-            fk = 0.8 if rs == 0 else 0.6
-            for p in RPS:
-                s = seg(p, ms=0.15)
-                if s is None:
-                    continue
-                P = on_plane(s.centroid[0], s.centroid[1], zc_for(REF_CAT, REF_H))
-                P = np.array([P[0], P[1] + DY, P[2]])
-                if abs(P[0] - xe) < 0.15:
-                    got = (s, P)
-                    break
-
-                if far is None and float(s.score) >= fk * thr(p) and -0.62 <= P[0] <= 0.55 and -0.30 <= P[1] <= 0.20:
-                    far = (s, P)
-            if got is None and far is not None:
-                log('re-search: far mask at x %.3f y %.3f (expected x %.3f)' % (far[1][0], far[1][1], xe))
-                got = far
-            if got is not None or STEP[0] > 600:
-                break
-            log('target not seen after try %d (search %d)' % (n_try, rs))
-            for _ in range(3):
-                tick('left')
-        if got is None:
-            return
-        xk, yk, kk = got[1][0], got[1][1], STEP[0]
-        VT[0] = V if -0.20 <= yk <= 0.12 else 0.0
-        TGT_B[0] = None
-        for q in blobs(np.array(robo.image('cam_head')), BG):
-            if q['box'][0] - 8 <= got[0].centroid[0] <= q['box'][1] + 8 and q['box'][2] - 8 <= got[0].centroid[1] <= q['box'][3] + 8:
-                TGT_B[0] = q
-        if REF_CAT == 'ice_cream':
-            f = cup_fit(got[0], 'cup re')
-            CUPFIT[0] = f is not None
-            if f is not None:
-                xk, yk = f
-                log('re-seen cup at x %.3f y %.3f step %d' % (xk, yk, kk))
-                oc = None
-                continue
-        oc = loc(RPS[0])
-        if oc is not None and abs(oc.center_xyz[0] - xk) < 0.10 and abs(oc.center_xyz[1] - yk) < 0.10:
-            xk, yk = oc.center_xyz[0], oc.center_xyz[1]
-        else:
-            oc = None
-        log('re-seen at x %.3f y %.3f step %d' % (xk, yk, kk))
-
-try:
-    main()
-    log('end at step %d, wall %.0fs, sam %d calls %.1fs' % (STEP[0], time.time() - T0, NSAM[0], NSAM[1]))
-except BaseException as e:
-    log('stopped: %s step %d wall %.0fs' % (repr(e)[:80], STEP[0], time.time() - T0))
+main()

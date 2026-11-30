@@ -17,6 +17,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 XPL_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 BENCH_ROOT="$(cd "${XPL_ROOT}/.." && pwd)"
 UTILS_DIR="${XPL_ROOT}/utils"
+if [[ "${task_name}" == store_laptop_and_headphones || "${task_name}" == store_laptop_and_headphones_random ]]; then
+    export ROBODOJO_ROOT="${ROBODOJO_ROOT:-${BENCH_ROOT}}"
+fi
 
 policy_name="$(basename "${SCRIPT_DIR}")"
 yaml_file="${XPL_ROOT}/policy/${policy_name}/deploy.yml"

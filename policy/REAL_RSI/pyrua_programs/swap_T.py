@@ -4,12 +4,14 @@ import numpy as np
 import cv2
 
 T0_WALL = time.time()
-TABLE_Z = 0.765
-T_TOP = 0.780
-
-T_POLY = np.array([(-0.04, -0.03), (-0.02, -0.03), (-0.02, -0.01), (0.04, -0.01), (0.04, 0.01),
-                   (-0.02, 0.01), (-0.02, 0.03), (-0.04, 0.03)])
-T_CENTROID_X = -0.010
+TABLE_Z, T_TOP = SWAP_FIT['table_z'], SWAP_FIT['top_z']
+length, width, bar, stem = (SWAP_FIT[k] for k in ('length', 'width', 'bar', 'stem'))
+back, tip = -length / 2, length / 2
+neck = back + bar
+T_POLY = np.array([(back, -width/2), (neck, -width/2), (neck, -stem/2), (tip, -stem/2),
+                   (tip, stem/2), (neck, stem/2), (neck, width/2), (back, width/2)])
+bar_area, stem_area = width * bar, (length - bar) * stem
+T_CENTROID_X = (bar_area * (back + neck) + stem_area * (neck + tip)) / (2 * (bar_area + stem_area))
 
 def wrap180(a):
     return (a + 180.0) % 360.0 - 180.0
@@ -135,8 +137,6 @@ def fit_T(camera, colour, near=None, max_dist=0.08, down=1):
         c = xy.mean(0)
         if near is not None and math.hypot(c[0] - near[0], c[1] - near[1]) > max_dist:
             continue
-        if not (-0.45 < c[0] < 0.45 and -0.40 < c[1] < 0.05):
-            continue
         ext = xy.max(0) - xy.min(0)
         if ext.max() > 0.16 or ext.max() < 0.03:
             continue
@@ -172,13 +172,11 @@ def fit_T(camera, colour, near=None, max_dist=0.08, down=1):
     return out
 
 S_STEM = 0.006
-Z_GRIP = 0.782
+Z_GRIP = T_TOP
 Z_LOOKS = (0.86, 0.845, 0.83, 0.815)
 Z_CARRY = 0.835
 GRASP_OPEN = 0.45
 RELEASE_OPEN = 0.7
-PARK = (-0.25, -0.29, 0.86)
-BASE = {'left': (-0.30, -0.45), 'right': (0.30, -0.45)}
 TOL_MM, TOL_DEG = 6.0, 1.0
 J6_LIM = 172.0
 STEPS = [0]
@@ -375,37 +373,26 @@ def go_home(arm):
             break
     return h
 
-def head_fallback(R, B):
-    for colour, prompt in (('red', 'red T-shaped block'), ('blue', 'blue T-shaped block')):
-        cur = R if colour == 'red' else B
-        if cur is not None and cur['iou'] >= 0.8:
-            continue
-        try:
-            L = robo.locate(prompt)
-        except Exception:
-            L = None
-        if L is not None and L.found and L.center_xyz is not None:
-            F = fit_T('cam_head', colour, near=L.center_xyz[:2], max_dist=0.05)
-            if F is not None and (cur is None or F['iou'] > cur['iou']):
-                cur = F
-            if cur is None:
-                cur = {'iou': 0.0, 'x': L.center_xyz[0], 'y': L.center_xyz[1], 'phi': wrap180(L.long_axis_deg or 0.0)}
-        if colour == 'red':
-            R = cur
-        else:
-            B = cur
-    return R, B
+def initial_block(colour, index):
+    if ASTRA_POINTS is not None:
+        u, v = ASTRA_POINTS[index]
+        K, E = cam_of('cam_head')
+        near = on_plane(K, E, [v], [u], T_TOP)[0]
+        hint = fit_T('cam_head', colour, near=near, max_dist=length / 2)
+        if hint is not None and hint['iou'] >= 0.8:
+            say('Astra RGB region confirmed', colour, fmt(hint))
+            return hint
+    return fit_T('cam_head', colour)
 
 def main():
-    R, B = head_both()
+    R, B = initial_block('red', 0), initial_block('blue', 1)
     say('head: red %s blue %s' % (fmt(R), fmt(B)))
-    if R is None or B is None or R['iou'] < 0.8 or B['iou'] < 0.8:
-        R, B = head_fallback(R, B)
-        say('head (fallback): red %s blue %s' % (fmt(R), fmt(B)))
     if R is None or B is None:
         say('perception failed')
         return
-    pL = plan_turn('left', R, B, via=(PARK[:2],))
+    bx, by = BASE['left']
+    park = [bx + 0.25 * (R['x'] - bx), by + 0.60 * (R['y'] - by), Z_LOOKS[0]]
+    pL = plan_turn('left', R, B, via=(park[:2],))
     pR = plan_turn('right', B, R)
     kL, kR = pL[1], pR[1]
     say('plan: left k %+.0f turn %.1f j6max %.0f | right k %+.0f turn %.1f j6max %.0f' % (
@@ -418,7 +405,7 @@ def main():
             say('red not grasped')
             return
     st = robo.state().arm('left')
-    move('left', list(PARK), gripper=robo.CLOSE, pitch=90, yaw=st.yaw, path='line')
+    move('left', park, gripper=robo.CLOSE, pitch=90, yaw=st.yaw, path='line')
     say('red parked, steps %d' % STEPS[0])
 
     B1, sR = pick('right', B, 'blue', kR)

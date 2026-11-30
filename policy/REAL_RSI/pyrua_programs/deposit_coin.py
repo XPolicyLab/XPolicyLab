@@ -1,21 +1,20 @@
 import numpy as np
 import math
 from scipy import ndimage
+from scipy.spatial.transform import Rotation
 
-COIN_R = 0.015236785053501237
-SLOT_Z = 0.765 + 0.12
-BANK_TOP = None
+COIN_R = FIT['radius']
+SLOT_Z = FIT['slot_z']
+SLOT_L = FIT['slot_length']
 SLOT_BIAS = 0.0
-TIP = 0.0126
-GRASP_Z = 0.7895
-GRASP_CMD = 0.7875
+TIP = 0.013
+HOLDER_TOP = FIT['holder_z']
+GRASP_Z = FIT['centre_z'] + 0.002
+GRASP_CMD = FIT['centre_z']
 SMALL_OPENING = 0.026
-TABLE_Z = 0.765
-HOLDER_TOP = 0.7823463230106473
+TABLE_Z = FIT['table_z']
 E_SAME = 0.010
 E_CROSS = 0.015
-TABLE_X = (-0.55, 0.55)
-TABLE_Y = (-0.40, 0.30)
 
 VERBOSE = False
 
@@ -26,8 +25,17 @@ def fmt(v, n=3):
     return '(' + ','.join(('%.' + str(n) + 'f') % float(x) for x in v) + ')'
 
 def cam(c, step=-1):
-    m = robo.camera_meta(c, step=step)
-    return np.array(m['intrinsic_matrix'], float), np.array(m['extrinsic_matrix'], float)
+    calibration = CAMERAS[c]
+    if 'T' in calibration:
+        transform = np.asarray(calibration['T'])
+    else:
+        arm = robo.state(step).arm('left' if c == 'cam_left_wrist' else 'right')
+        w, x, y, z = arm.eef_quat
+        flange = np.eye(4)
+        flange[:3, :3] = Rotation.from_quat([x, y, z, w]).as_matrix()
+        flange[:3, 3] = arm.eef_pos
+        transform = flange @ calibration['mount']
+    return np.asarray(calibration['K']), transform
 
 def rays(KE, rows, cols):
     K, E = KE
@@ -89,25 +97,16 @@ def components(mask, min_px=1, max_px=10 ** 9):
     return out
 
 def find_bank():
-    for p in ['pink piggy bank', 'pink pig', 'piggy bank']:
-        try:
-            s = robo.locate(p)
-        except Exception as e:
-            say('locate err', p, e)
-            continue
-        if s.found and s.center_xyz is not None and 0.15 < abs(s.center_xyz[0]) < 0.6 and (s.score or 0) > 0.4:
-            say('bank', p, fmt(s.center_xyz), 'score %.2f' % s.score, 'top', s.top_z, 'views', s.views, s.note)
-            global BANK_TOP
-            if s.top_z is not None and s.views >= 2 and 0.80 < s.top_z < 1.0:
-                BANK_TOP = float(s.top_z)
-            return np.array(s.center_xyz[:2])
+    if MARKS is not None:
+        u, v = MARKS[1]
+        return on_z(cam('cam_head', 0), v, u, SLOT_Z)[:2]
     img = robo.image('cam_head', step=0)
     m = pink_mask(img)
-    m[:150] = False
+
     rr, cc = np.nonzero(m)
     if len(rr) < 200:
         return None
-    pts = on_z(cam('cam_head', 0), rr, cc, 0.83)
+    pts = on_z(cam('cam_head', 0), rr, cc, (SLOT_Z + TABLE_Z) / 2)
     c = np.median(pts[:, :2], axis=0)
     say('bank by colour', fmt(c))
     return c
@@ -140,7 +139,7 @@ def slot_from(camn, step, near, maxd=0.075, bias=0.0, z=None):
         if ring < 0.25:
             continue
         mid = cxy + ax * (u.max() + u.min()) / 2
-        cost = abs(L - 0.035) * 10 + dd + (0.5 - min(ring, 0.5))
+        cost = abs(L - SLOT_L) * 10 + dd + (0.5 - min(ring, 0.5))
         if best is None or cost < best[0]:
             best = (cost, mid, math.degrees(math.atan2(ax[1], ax[0])), L, W, ring, len(rr), (float(rr.mean()), float(cc.mean())))
     if best is None:
@@ -159,12 +158,10 @@ def slot_from(camn, step, near, maxd=0.075, bias=0.0, z=None):
 BANK_XY = None
 
 def in_area(c):
-    if not (TABLE_X[0] < c[0] < TABLE_X[1] and TABLE_Y[0] < c[1] < TABLE_Y[1]):
-        return False
     return BANK_XY is None or float(np.hypot(c[0] - BANK_XY[0], c[1] - BANK_XY[1])) > 0.05
 
 def slot_height(B, bank):
-    z = BANK_TOP if BANK_TOP is not None else SLOT_Z
+    z = SLOT_Z
     st = None
     for it in range(3):
         a = slot_from('cam_head', 0, bank, z=z)
@@ -193,11 +190,9 @@ def slot_height(B, bank):
         z = zn
     if st is not None:
         res = st
-    elif BANK_TOP is not None:
-        res = BANK_TOP
     else:
         res = SLOT_Z
-    say('slot height %.4f (stereo %s, bank top %s)' % (res, st, BANK_TOP))
+    say('slot height', res, 'stereo', st)
     return res
 
 def coin_head():
@@ -206,19 +201,11 @@ def coin_head():
     gm = gold_mask(img)
     comps = []
     for rr, cc, sl in components(gm, 4, 1500):
-        pts = on_z(KE, rr, cc, 0.788)
+        pts = on_z(KE, rr, cc, FIT['centre_z'])
         c = np.median(pts[:, :2], axis=0)
         if in_area(c):
             comps.append((len(rr), rr, cc, c))
-    sam = []
-    for p in ['small gold object', 'small golden object', 'the gold and white object', 'gold coin']:
-        try:
-            s = robo.segment(p)
-        except Exception as e:
-            say('segment err', e)
-            continue
-        if s.found and s.centroid is not None:
-            sam.append((s.centroid, p))
+    sam = [(MARKS[0][::-1], 'Astra')] if MARKS is not None else []
     pick = None
     for (r, c), p in sam:
         best = None
@@ -238,7 +225,7 @@ def coin_head():
 
         gl = gold_loose(img)
         for rr, cc, sl in components(gl, 2, 1500):
-            pts = on_z(KE, rr, cc, 0.788)
+            pts = on_z(KE, rr, cc, FIT['centre_z'])
             c = np.median(pts[:, :2], axis=0)
             if in_area(c):
                 near = any(np.min(np.hypot(rr - r, cc - c2)) < 15 for (r, c2), p in sam) if sam else True
@@ -248,7 +235,7 @@ def coin_head():
             say('coin head: loose gold blob')
     if pick is None:
         for (r, c), p in sam:
-            w = on_z(KE, np.array([r], float), np.array([c], float), 0.788)[0, :2]
+            w = on_z(KE, np.array([r], float), np.array([c], float), FIT['centre_z'])[0, :2]
             if in_area(w):
                 rr = np.array([int(r) - 4, int(r) + 4])
                 cc = np.array([int(c) - 4, int(c) + 4])
@@ -267,7 +254,7 @@ def coin_wrist(arm, guess):
     camn = 'cam_%s_wrist' % arm
     img = robo.image(camn)
     KE = cam(camn)
-    pr, pc = to_px(KE, [guess[0], guess[1], 0.788])
+    pr, pc = to_px(KE, [guess[0], guess[1], FIT['centre_z']])
     best = None
     for rr, cc, sl in components(gold_mask(img), 20):
         d = float(np.min(np.hypot(rr - pr, cc - pc)))
@@ -278,7 +265,7 @@ def coin_wrist(arm, guess):
         say('coin wrist: none')
         return None
     _, rr, cc, d = best
-    pts = on_z(KE, rr, cc, 0.7835)[:, :2]
+    pts = on_z(KE, rr, cc, HOLDER_TOP)[:, :2]
     cxy = pts.mean(0)
     q = pts - cxy
     w, v = np.linalg.eigh(np.cov(q.T))
@@ -409,7 +396,7 @@ def zee(yaw):
 def view_slot_from_above(B, near, ang):
     yaw = (ang + 90.0) if B == 'right' else (ang - 90.0)
     ze = zee(yaw)
-    tgt = [near[0] + 0.016 * ze[0], near[1] + 0.016 * ze[1], 0.935]
+    tgt = [near[0] + 0.016 * ze[0], near[1] + 0.016 * ze[1], SLOT_Z + 0.05]
     m = mv(tgt, B, pitch=90, yaw=yaw, path='auto')
     if m.path is None:
         return None
@@ -437,7 +424,7 @@ def mv_line_or_auto(xyz, arm, **kw):
 
 def pick(P, coin, cbox, kbefore, reserve=80, e_target=E_SAME, bank=None):
     y0 = 90.0 if P == 'right' else -90.0
-    zv = 0.875
+    zv = TABLE_Z + 0.11
 
     def view(c, yaw):
         ze = zee(yaw)
@@ -445,7 +432,7 @@ def pick(P, coin, cbox, kbefore, reserve=80, e_target=E_SAME, bank=None):
 
     robo.set_gripper(P, robo.OPEN, opening=0.3)
     m = view(coin, y0)
-    if m.path is None:
+    if m.path is None or not m.reached:
         return 'unreachable'
     axis = None
     r = coin_wrist(P, coin)
@@ -473,8 +460,10 @@ def pick(P, coin, cbox, kbefore, reserve=80, e_target=E_SAME, bank=None):
         gy = near_equiv(axis + 90.0, robo.state().arm(P).yaw)
         say('grasp', attempt, P, fmt(coin, 4), 'yaw %.1f' % gy)
         robo.set_gripper(P, robo.OPEN, opening=0.3)
-        mv([coin[0], coin[1], 0.835], P, pitch=90, yaw=gy, path='auto')
-        mv([coin[0], coin[1], 0.805], P, pitch=90, yaw=gy, path='line')
+        approach = mv([coin[0], coin[1], GRASP_Z + 0.045], P, pitch=90, yaw=gy, path='auto')
+        if approach.path is None or not approach.reached:
+            return 'unreachable'
+        mv([coin[0], coin[1], GRASP_Z + 0.016], P, pitch=90, yaw=gy, path='line')
 
         tgt = GRASP_CMD - deeper
         for _ in range(3):
@@ -482,13 +471,13 @@ def pick(P, coin, cbox, kbefore, reserve=80, e_target=E_SAME, bank=None):
             z = tcp(P)[2]
             if z <= GRASP_Z - deeper + 0.0012:
                 break
-            tgt = max(tgt - 0.7 * (z - GRASP_Z + deeper), 0.7815)
+            tgt = max(tgt - 0.7 * (z - GRASP_Z + deeper), HOLDER_TOP - 0.005)
         g = robo.set_gripper(P, robo.CLOSE)
         zg = tcp(P)[2]
         step = g.step if g.step is not None else 0
         say('close opening %.3f holding %s at z %.4f step %s' % (g.opening, g.holding, zg, g.step))
 
-        if g.opening < SMALL_OPENING and small < 1 and attempt < 3 and step + 25 + reserve < 300:
+        if g.opening < SMALL_OPENING and small < 1 and attempt < 3 and step + 25 + reserve < g.step_limit:
             small += 1
             say('fingers missed the walls: retry')
             robo.set_gripper(P, robo.OPEN, opening=0.3)
@@ -521,7 +510,7 @@ def pick(P, coin, cbox, kbefore, reserve=80, e_target=E_SAME, bank=None):
         gl = diag('lift', P, 0.015, cbox)
 
         if (gl is None or gl[1] < 40 or abs(gl[2]) > 0.009) and gold_count(cbox) > max(4, 0.5 * kbefore) and attempt < 3 \
-                and step + 60 + reserve < 300:
+                and step + 60 + reserve < g.step_limit:
             say('lift: the coin stayed in the holder: retry')
             robo.set_gripper(P, robo.OPEN, opening=0.3)
             mv([coin[0], coin[1], zv], P, pitch=90, yaw=gy, path='line')
@@ -552,7 +541,7 @@ def pick(P, coin, cbox, kbefore, reserve=80, e_target=E_SAME, bank=None):
             return e
 
         st = robo.set_gripper(P, robo.OPEN, opening=0.3)
-        if st.step is not None and st.step + 30 + reserve > 300:
+        if st.step is not None and st.step + 30 + reserve > st.step_limit:
             say('no steps left for another grasp')
             return None
         mv([coin[0], coin[1], zv], P, pitch=90, yaw=gy, path='line')
@@ -568,7 +557,7 @@ def carry_off(P, coin, gy):
     best = None
     for sgn in (1.0, -1.0):
         q = np.array([coin[0] + sgn * 0.042 * u[0], coin[1] + sgn * 0.042 * u[1]])
-        if not (-0.45 < q[0] < 0.45 and -0.26 < q[1] < 0.0):
+        if np.linalg.norm(q - BASE[P]) > 0.50:
             continue
         sc = abs(q[0])
         if REGRIP_BANK is not None:
@@ -607,7 +596,7 @@ def press(P, q, gy, e_target):
     mv([q[0], q[1], z + 0.04], P, pitch=90, yaw=gy, gripper=robo.CLOSE, path='line')
 
 REGRIP_BANK = None
-GAP_REF = 62.0
+
 
 def servo_read(P):
     img = robo.image('cam_%s_wrist' % P)
@@ -671,11 +660,12 @@ def slot_servo(P, Y, want):
         dv = dc * depth / float(K[0, 0]) * np.array(E[:2, 0], float)
         d = float(dv @ nn)
         gap = gtop - stop
+        gap_ref = 0.5 * SLOT_L * K[1, 1] / depth
         al = 0.0
         if stop <= 45:
-            gap = max(gap, GAP_REF + 40)
-        if abs(gap - GAP_REF) > 4:
-            al = float(((gap - GAP_REF) * depth / float(K[1, 1]) * np.array(E[:2, 1], float)) @ u)
+            gap = max(gap, gap_ref + 40)
+        if abs(gap - gap_ref) > 4:
+            al = float(((gap - gap_ref) * depth / float(K[1, 1]) * np.array(E[:2, 1], float)) @ u)
             al = max(-0.008, min(0.008, al))
         say('servo %d: slot-coin %.1f px rows %d -> %.4f m across; far ends %.0f px apart -> %.4f m along'
             % (it, dc, nr, d, gap, al))
@@ -694,7 +684,7 @@ def insert_down(P, slot, e):
     Y = near_equiv(sang + 90.0, robo.state().arm(P).yaw)
     u = zee(Y)
     a_off = 0.0
-    mv_line_or_auto([sxy[0], sxy[1], 0.93], P, pitch=90, yaw=Y, gripper=robo.CLOSE)
+    mv_line_or_auto([sxy[0], sxy[1], SLOT_Z + 0.05], P, pitch=90, yaw=Y, gripper=robo.CLOSE)
     diag('slot', P, e)
     for it in range(3):
         gm = grip_measure(P, e)
@@ -731,12 +721,12 @@ def handover(A, B, e):
     s = 1.0 if B == 'right' else -1.0
     YA = -s * 90.0
     hx = np.array([s, 0.0, 0.0])
-    C = np.array([s * 0.10, -0.19, 0.875])
+    C = np.array([s * 0.10, -0.19, TABLE_Z + 0.11])
     ta = C - e * hx
     m = mv([ta[0], ta[1], ta[2] + 0.03], A, pitch=0, yaw=YA, roll=0, gripper=robo.CLOSE, path='auto')
     if m.path is None or not m.reached:
         say('direct turn to level failed; via the middle')
-        mv_line_or_auto([0.0, -0.19, 0.935], A, pitch=90, gripper=robo.CLOSE)
+        mv_line_or_auto([0.0, -0.19, SLOT_Z + 0.05], A, pitch=90, gripper=robo.CLOSE)
         m = mv([ta[0], ta[1], ta[2] + 0.03], A, pitch=0, yaw=YA, roll=0, gripper=robo.CLOSE, path='auto')
     if m.path is None:
         say('A cannot turn level at the handover')
@@ -794,7 +784,7 @@ def insert_tilted(P, slot, e):
     nrm = sang + 90.0
     Y = wrap180(nrm % 180.0) if P == 'right' else wrap180(nrm % 180.0 - 180.0)
     h = np.array([math.cos(math.radians(Y + 90.0)), math.sin(math.radians(Y + 90.0))])
-    mv([0.0, -0.20, 0.935], P, pitch=90, yaw=Y, gripper=robo.CLOSE, path='auto')
+    mv([0.0, -0.20, SLOT_Z + 0.05], P, pitch=90, yaw=Y, gripper=robo.CLOSE, path='auto')
     gm = grip_measure(P, e)
     if gm is not None and 0.003 < gm[3] < 0.035:
         e = gm[3]
@@ -833,26 +823,8 @@ def insert_tilted(P, slot, e):
     g = robo.set_gripper(P, robo.OPEN)
     say('released at %s opening %.2f' % (fmt(tcp(P), 4), g.opening))
 
-def finish(P, other):
-    t = tcp(P)
-    mv([t[0], t[1], t[2] + 0.05], P, gripper=robo.OPEN, path='line')
-    for _ in range(3):
-        if robo.home(P).reached:
-            break
-    robo.set_gripper(other, robo.OPEN)
-    for _ in range(4):
-        h = robo.home('both')
-        say('home', h.reached, '%.3f' % h.max_joint_error_rad)
-        if h.reached:
-            break
-
-    g = robo.set_gripper(P, robo.OPEN)
-    if g.step is not None:
-        STEP[0] = int(g.step)
-    say('SUMMARY not solved after home;', ' '.join(DIAG))
-
-FORCE_DROP = False
 STEP = [0]
+LIMIT = [0]
 RLOG = []
 
 def r_mv(xyz, arm, **kw):
@@ -867,17 +839,13 @@ def r_grip(arm, cmd, opening=None):
         g = robo.set_gripper(arm, cmd, opening=opening)
     if g.step is not None:
         STEP[0] = int(g.step)
+        LIMIT[0] = int(g.step_limit)
     else:
         STEP[0] += int(g.steps_used or 0)
     return g
 
-def r_home(arm):
-    h = robo.home(arm)
-    STEP[0] += int(h.steps_used or 0)
-    return h
-
 def left_steps():
-    return 300 - STEP[0]
+    return LIMIT[0] - STEP[0]
 
 def rsay(*a):
     RLOG.append(' '.join(str(x) for x in a)[:60])
@@ -890,7 +858,7 @@ def flat_find_head(near, bank):
     for rr, cc, sl in components(gold_loose(img), 6, 5000):
         pts = on_z(KE, rr, cc, TABLE_Z + 0.001)
         c = pts[:, :2].mean(0)
-        if not (-0.55 < c[0] < 0.55 and -0.32 < c[1] < 0.08):
+        if np.linalg.norm(c - near) > 0.20:
             continue
         db = float(np.hypot(*(c - bank)))
         d = float(np.hypot(*(c - near)))
@@ -919,7 +887,7 @@ def flat_find_wrist(P, guess):
         rsay('flat wrist: none')
         return None
     _, rr, cc, d = best
-    pts = on_z(KE, rr, cc, TABLE_Z + 0.0019)[:, :2]
+    pts = on_z(KE, rr, cc, TABLE_Z)[:, :2]
     c = pts.mean(0)
     q = pts - c
     w, v = np.linalg.eigh(np.cov(q.T))
@@ -931,7 +899,7 @@ def flat_find_wrist(P, guess):
 def look_down_at(P, c):
     yaw = 90.0 if P == 'right' else -90.0
     ze = zee(yaw)
-    return r_mv([c[0] + 0.015 * ze[0], c[1] + 0.015 * ze[1], 0.875], P, pitch=90, yaw=yaw, path='auto')
+    return r_mv([c[0] + 0.015 * ze[0], c[1] + 0.015 * ze[1], TABLE_Z + 0.11], P, pitch=90, yaw=yaw, path='auto')
 
 def pinch_flat(P, c, theta, yaw, s_c=-0.005, open_to=0.45):
     th = math.radians(theta)
@@ -1039,7 +1007,7 @@ def flat_repair(P, slot, near, bank):
             continue
         g, xy, cflat, Tc, Rc = res
         wd = g.width_m if g.width_m is not None else 0.0
-        if 0.15 < g.opening < 0.32 and 0.025 < wd < 0.0305 and Tc[2] < 0.7795:
+        if 0.15 < g.opening < 0.32 and 1.7 * COIN_R < wd < 2.4 * COIN_R and Tc[2] < TABLE_Z + TIP:
             break
 
         rsay('pinch rejected: opening %.3f width %.4f at z %.4f' % (g.opening, wd, Tc[2]))
@@ -1049,7 +1017,7 @@ def flat_repair(P, slot, near, bank):
     if res is None:
         return False
     jaw = Rc[:, 1]
-    gl = Rc.T @ (np.array([cflat[0], cflat[1], TABLE_Z + 0.00095]) - Tc)
+    gl = Rc.T @ (np.array([cflat[0], cflat[1], TABLE_Z]) - Tc)
     gl[1] = 0.0
     nl = Rc.T @ np.array([0.0, 0.0, 1.0])
     z0 = tcp(P)[2]
@@ -1062,7 +1030,7 @@ def flat_repair(P, slot, near, bank):
     rsay('grip model: off %s normal %s, step %d' % (fmt(off, 4), fmt(nrm, 2), STEP[0]))
     sxy = np.array(slot[0], float)
     tgt = sxy - off[:2]
-    ZU, ZT = 0.912, 0.900
+    ZU, ZT = SLOT_Z + 0.03, SLOT_Z + 0.015
 
     t = tcp(P)
     way = [t[0] + 0.35 * (tgt[0] - t[0]), t[1] + 0.35 * (tgt[1] - t[1]), ZU]
@@ -1134,25 +1102,21 @@ def pinch_flat2(P, c, theta, yaw, s_c=-0.005, open_to=0.45):
     rsay('pinch t%d y%d: descent %s opening %.3f width %s step %s' % (theta, yaw, ' '.join(trail[-3:]), g.opening, g.width_m, g.step))
     return g, xy, c, Tc, Rc
 
-def finish_repair(P, slot, near, bank, other):
-    try:
-        ok = flat_repair(P, slot, near, bank)
-    except Exception as ex:
-        say('R EXC', repr(ex)[:160])
-        ok = False
-    for _ in range(4):
-        h = r_home('both')
-        if h.reached:
-            break
+def finish(P, B, slot, near, bank):
+    t = tcp(P)
+    mv([*t[:2], t[2] + 0.05], P, gripper=robo.OPEN, path='line')
     r_grip(P, robo.OPEN)
-    say('SUMMARY2 repair %s, still not solved; step %d;' % ('released' if ok else 'not tried / failed', STEP[0]), ' | '.join(RLOG))
+    flat_repair(B, slot, near, bank)
+    r_grip(B, robo.OPEN)
+    robo.home('both')
+
 
 def main():
     bank = find_bank()
     if bank is None:
         say('no bank')
         return
-    B = 'right' if bank[0] > 0 else 'left'
+    B = min(BASE, key=lambda arm: np.linalg.norm(bank - BASE[arm]))
     A = 'left' if B == 'right' else 'right'
     global SLOT_Z, BANK_XY
     BANK_XY = np.array(bank, float)
@@ -1163,22 +1127,22 @@ def main():
         return
     kbefore = int(gold_mask(robo.image('cam_head', step=0))[max(cbox[0] - 2, 0):cbox[1] + 3, max(cbox[2] - 2, 0):cbox[3] + 3].sum())
     slot = slot_from('cam_%s_wrist' % B, 0, bank, bias=SLOT_BIAS)
-    if slot is None or not (0.030 < slot[2] < 0.042):
+    if slot is None or not (0.8 * SLOT_L < slot[2] < 1.2 * SLOT_L):
         s2 = slot_from('cam_head', 0, bank)
         near = slot[0] if slot is not None else (s2[0] if s2 is not None else bank)
         ang = slot[1] if slot is not None else (s2[1] if s2 is not None else 0.0)
         s3 = view_slot_straight(B, near)
-        if s3 is None or not (0.028 < s3[2] < 0.045) or s3[3] > 0.0055:
+        if s3 is None or not (0.75 * SLOT_L < s3[2] < 1.25 * SLOT_L) or s3[3] > 0.0055:
             s4 = view_slot_from_above(B, near, ang)
-            if s4 is not None and 0.028 < s4[2] < 0.045 and (s3 is None or not (0.028 < s3[2] < 0.045) or s4[3] < s3[3]):
+            if s4 is not None and 0.75 * SLOT_L < s4[2] < 1.25 * SLOT_L and (s3 is None or not (0.75 * SLOT_L < s3[2] < 1.25 * SLOT_L) or s4[3] < s3[3]):
                 s3 = s4
             elif s4 is not None and s3 is None:
                 s3 = s4
-        if s3 is not None and 0.028 < s3[2] < 0.045:
+        if s3 is not None and 0.75 * SLOT_L < s3[2] < 1.25 * SLOT_L:
             slot = s3
         elif slot is None:
             slot = s2 if s2 is not None else s3
-        elif s2 is not None and 0.028 < s2[2] < 0.045:
+        elif s2 is not None and 0.75 * SLOT_L < s2[2] < 1.25 * SLOT_L:
             slot = s2
         say('B stays up after looking at the slot')
     if slot is None:
@@ -1186,51 +1150,34 @@ def main():
         say('no slot found: aiming at the bank centre')
     say('bank side', B, 'coin', fmt(coin), 'slot', fmt(slot[0], 4), 'axis %.1f' % slot[1])
 
-    same = (coin[0] > 0) == (B == 'right')
-    sx = 1.0 if B == 'right' else -1.0
-
-    xmin = -0.14 + 0.8 * (coin[1] + 0.20) + 0.03
-    P = B if (same or sx * coin[0] >= xmin) else A
-    say('picker', P, 'same' if same else 'cross', 'reach margin %.3f' % (sx * coin[0] - xmin))
+    P = B
     global REGRIP_BANK
     REGRIP_BANK = np.array(bank, float)
     e = pick(P, coin, cbox, kbefore, reserve=(80 if P == B else 150), e_target=(E_SAME if P == B else E_CROSS))
-    if e == 'unreachable' and P == B and not same:
+    if e == 'unreachable':
         robo.home(B)
         P = A
         e = pick(P, coin, cbox, kbefore, reserve=150, e_target=E_CROSS)
     if e is None or e == 'unreachable':
         say('no grasp')
-        finish(P, A if P == B else B)
-        finish_repair(B, slot, coin, bank, A)
+        finish(P, B, slot, coin, bank)
         return
     say('holding, coin centre %.4f below the tcp' % e)
     t = tcp(P)
-    mv_line_or_auto([t[0], t[1], 0.93], P, gripper=robo.CLOSE)
+    mv_line_or_auto([t[0], t[1], SLOT_Z + 0.05], P, gripper=robo.CLOSE)
     diag('up', P, e)
-    if P == B and FORCE_DROP:
-        t = tcp(P)
-        mv_line_or_auto([t[0], t[1], TABLE_Z + COIN_R + e + 0.008], P, pitch=90, gripper=robo.CLOSE)
-        robo.set_gripper(P, robo.OPEN)
-        say('PROBE: coin dropped flat on purpose')
-        finish(P, A)
-        finish_repair(B, slot, coin, bank, A)
-        return
     if P == B:
         insert_down(P, slot, e)
-        finish(P, A)
-        finish_repair(B, slot, coin, bank, A)
+        finish(P, B, slot, coin, bank)
         return
     eB = handover(A, B, e)
     if eB is None:
-        finish(A, B)
-        finish_repair(B, slot, coin, bank, A)
+        finish(A, B, slot, coin, bank)
         return
     t = tcp(B)
-    mv_line_or_auto([t[0], t[1], 0.93], B, gripper=robo.CLOSE)
+    mv_line_or_auto([t[0], t[1], SLOT_Z + 0.05], B, gripper=robo.CLOSE)
     insert_down(B, slot, eB)
-    finish(B, A)
-    finish_repair(B, slot, coin, bank, A)
+    finish(B, B, slot, coin, bank)
 
 try:
     main()

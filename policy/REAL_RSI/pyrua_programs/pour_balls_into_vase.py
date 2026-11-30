@@ -2,32 +2,28 @@ import math
 import numpy as np
 from scipy import ndimage
 
-TABLE_Z = 0.765
-CUP_TOP_Z = 0.837
-GRASP_Z = 0.806
-H_TOP = CUP_TOP_Z - GRASP_Z
-R_RIM = 0.0345
+TABLE_Z = POUR_FIT['table']
+CUP_HT = CUP_HB = POUR_FIT['cup_height'] / 2
+CUP_CTR_Z = TABLE_Z + CUP_HB
+CUP_TOP_Z = CUP_CTR_Z + CUP_HT
+GRASP_Z = CUP_CTR_Z + 0.005
+R_RIM = POUR_FIT['rim_radius']
+R_BOT = POUR_FIT['base_radius']
 H_BOT = GRASP_Z - TABLE_Z
-R_BOT = 0.027
-VASE_TOP = 0.915
+TIGHT_POUR = False
 LIP_DZ = 0.013
 SEEN_MIN = 1500
 LIP_BACK = 0.010
 CAM_ABOVE = 0.17
 PRE_Z = 0.90
-TABLE_X = (-0.55, 0.55)
-TABLE_Y = (-0.40, 0.30)
-VASE_XLIM = TABLE_X
-VASE_YLIM = TABLE_Y
 OPEN_APPROACH = 0.86
-HOME = {'left': (-0.30, -0.207, 0.922), 'right': (0.30, -0.207, 0.922)}
 WRIST = {'left': 'cam_left_wrist', 'right': 'cam_right_wrist'}
 OTHER = {'left': 'right', 'right': 'left'}
 STEPS = [0]
 LIMIT = [600]
-BALL_R = 0.005
+BALL_R = POUR_FIT['ball_radius']
 BALL_Z = TABLE_Z + BALL_R
-BALL_TCP_Z = 0.7805
+BALL_TCP_Z = BALL_Z + 0.010
 BALL_OFF = BALL_TCP_Z - BALL_Z
 
 class Ended(Exception):
@@ -45,7 +41,6 @@ _CHAIN = (
     ((0.02895, 0.0, 0.0865), (-3.1416, 0.0, 0.0), (1.0, 0.0, 0.0)),
 )
 JLIM = np.array([(-3.1, 3.1), (-0.2, 3.1), (0.0, 3.1), (-1.75, 1.75), (-1.52, 1.52), (-3.1, 3.1)])
-BASES = {'left': ((-0.3, -0.45, 0.765), 1.5710982518), 'right': ((0.3, -0.45, 0.765), 1.5710982518)}
 TCP = 0.145
 TIP = 0.158
 
@@ -76,7 +71,7 @@ def homog(R, p):
 
 ORIG = [homog(rz(rpy[2]) @ ry(rpy[1]) @ rx(rpy[0]), xyz) for xyz, rpy, _ in _CHAIN]
 AXES = [np.array(ax, float) for _, _, ax in _CHAIN]
-BASE_T = {a: homog(rz(yw), p) for a, (p, yw) in BASES.items()}
+BASE_T = {a: np.eye(4) for a in ('left', 'right')}
 
 def frames(arm, q):
     T = BASE_T[arm]
@@ -110,10 +105,10 @@ def collides(arm, q):
     fr = frames(arm, q)
     for t in fr[1:]:
         p = t[:3, 3]
-        if p[2] < TABLE_Z + 0.015 and -0.73 <= p[0] <= 0.73 and -0.63 <= p[1] <= 0.53:
+        if p[2] < TABLE_Z + 0.015:
             return True
     tip = fr[-1][:3, 3] + fr[-1][:3, 0] * TIP
-    return bool(tip[2] < TABLE_Z + 0.002 and -0.73 <= tip[0] <= 0.73 and -0.63 <= tip[1] <= 0.53)
+    return bool(tip[2] < TABLE_Z + 0.002)
 
 def ik_solve(arm, target, seed, iters=150):
     q = np.array(seed, float)
@@ -260,42 +255,6 @@ def project(camera, P):
     d = -loc[2]
     return -K[1, 1] * loc[1] / d + K[1, 2], K[0, 0] * loc[0] / d + K[0, 2]
 
-def seg_center(s):
-    if not s.found or s.centroid is None:
-        return None
-    r0, c0 = s.centroid
-    b = s.box
-    if b is not None and len(b) == 4:
-        x0, y0, x1, y1 = [float(v) for v in b]
-        cands = [((y0 + y1) / 2, (x0 + x1) / 2, abs(x1 - x0), abs(y1 - y0)),
-                 ((x0 + x1) / 2, (y0 + y1) / 2, abs(y1 - y0), abs(x1 - x0))]
-        for rr, cc, w, h in cands:
-            if abs(rr - r0) < max(25.0, h * 0.4) and abs(cc - c0) < max(25.0, w * 0.4):
-                return rr, cc, w, h
-    return float(r0), float(c0), 0.0, 0.0
-
-VASE_PROMPTS = ('vase', 'tall vase', 'ceramic vase', 'black vase', 'white vase', 'jar', 'white bowl',
-                'striped vase')
-
-def find_vase(camera, cup_rc=None):
-    best = None
-    for p in VASE_PROMPTS[:6]:
-        try:
-            s = robo.segment(p, camera=camera)
-        except Exception as exc:
-            print('segment failed', p, exc)
-            continue
-        if not s.found or s.centroid is None:
-            continue
-        if cup_rc is not None and math.hypot(s.centroid[0] - cup_rc[0], s.centroid[1] - cup_rc[1]) < 30:
-            continue
-        sc = float(s.score or 0.0)
-        if best is None or sc > best[1]:
-            best = (p, sc, s)
-        if sc > 0.6:
-            break
-    return best
-
 def masks(im):
     im = im.astype(float)
     R, G, B = im[..., 0], im[..., 1], im[..., 2]
@@ -303,23 +262,24 @@ def masks(im):
     yellow = (R > 90) & (G > 0.8 * R) & (B < 0.6 * G)
     return R, G, B, wood, yellow
 
-def colour_blob_center(camera, guess_rc):
+def colour_blob_center(camera, guess_rc, cup=False):
     try:
         im = robo.image(camera)
     except Exception as exc:
         print('image failed', exc)
         return None
     R, G, B, wood, yellow = masks(im)
-    cand = ~wood & ~yellow
+    cand = yellow if cup else ~wood & ~yellow
     rr, cc = np.mgrid[0:im.shape[0], 0:im.shape[1]]
-    cand &= ~((rr > 250) & ((cc < 175) | (cc > 465)))
+    if camera != "cam_head":
+        cand &= ~((rr > 250) & ((cc < 175) | (cc > 465)))
     cand = ndimage.binary_opening(cand, iterations=2)
     lab, n = ndimage.label(cand)
     best = None
     for k in range(1, n + 1):
         m = lab == k
         a = int(m.sum())
-        if a < 1500:
+        if a < (60 if camera == 'cam_head' else 1000):
             continue
         m = ndimage.binary_fill_holes(m)
         m2 = ndimage.binary_opening(m, iterations=6)
@@ -328,7 +288,7 @@ def colour_blob_center(camera, guess_rc):
         ys, xs = np.nonzero(m)
         c = (float(ys.mean()), float(xs.mean()))
         d = math.hypot(c[0] - guess_rc[0], c[1] - guess_rc[1])
-        if d > 200:
+        if camera != 'cam_head' and d > 200:
             continue
         sc = a / (1.0 + (d / 120.0) ** 2)
         if best is None or sc > best[0]:
@@ -336,6 +296,58 @@ def colour_blob_center(camera, guess_rc):
     if best is None:
         return None
     return best[1][0], best[1][1], best[2], best[3]
+
+def stereo_mouth(head, wrist, head_cam, wrist_cam, mouth, guess):
+    """Match circular wrist edges to a projected rim around the head-camera hint."""
+    import cv2
+    kh, eh = head_cam
+    kw, ew = wrist_cam
+    def rays(k, e, uv):
+        d = np.linalg.solve(k, [*uv, 1]) * [1,-1,-1]
+        return e[:3,3], e[:3,:3] @ d
+    def pixels(k, e, pts):
+        local = (pts-e[:3,3]) @ e[:3,:3] * [1,-1,-1]
+        uv = local @ k.T
+        return uv[:,:2] / uv[:,2,None]
+    def grey(im):
+        return cv2.cvtColor(np.ascontiguousarray(im, np.uint8), cv2.COLOR_RGB2GRAY)
+    edge = cv2.Canny(cv2.GaussianBlur(grey(head),(3,3),0), 12, 35)
+    dist = cv2.distanceTransform(255-edge, cv2.DIST_L2, 5)
+    if abs(ew[2,2]) < .95:
+        return None
+    circles = cv2.HoughCircles(cv2.GaussianBlur(grey(wrist),(5,5),1), cv2.HOUGH_GRADIENT,
+                               1, 3, param1=42, param2=28, minRadius=10,
+                               maxRadius=min(wrist.shape[:2])//3)
+    if circles is None:
+        return None
+    omega = np.arange(64) * (2*np.pi/64)
+    ring = np.column_stack([np.cos(omega), np.sin(omega), np.zeros_like(omega)])
+    view = pixels(kw, ew, np.asarray([guess]))[0]
+    best = None
+    for u,v,r in circles[0]:
+        offset = math.hypot(u-view[0],v-view[1])
+        if offset > max(20, .65*r):
+            continue
+        w, dw = rays(kw, ew, (u,v))
+        for du in (-2,0,2):
+            for dv in (-2,0,2):
+                h, dh = rays(kh, eh, np.asarray(mouth)+[du,dv])
+                th, tw = np.linalg.lstsq(np.column_stack([dh,-dw]),w-h,rcond=None)[0]
+                centre = w + tw*dw
+                gap = np.linalg.norm(centre - (h+th*dh))
+                if min(th,tw)<=0 or gap>.007 or abs(centre[2]-guess[2])>.05:
+                    continue
+                radius = r*tw / kw[0,0]
+                uv = pixels(kh,eh,centre + radius*ring)
+                distances = ndimage.map_coordinates(dist, uv[:,::-1].T, order=1, mode='constant', cval=10)
+                coverage = np.mean(distances < 1.5)
+                if coverage < .55:
+                    continue
+                cost = np.mean(np.minimum(4,distances)) + gap*50 + .015*(abs(du)+abs(dv))
+                if best is None or cost < best[0]:
+                    best = (cost, centre, radius)
+    return best
+
 
 def cup_region(camera):
     try:
@@ -363,31 +375,6 @@ def ball_pixels(camera, region):
     ball = (R > 20) & (R < 170) & (G < 0.8 * R) & (B > 0.12 * R) & region
     return int(ball.sum())
 
-def table_balls(vase_xy, cup_xy):
-    try:
-        im = robo.image('cam_head').astype(float)
-    except Exception:
-        return []
-    R, G, B = im[..., 0], im[..., 1], im[..., 2]
-    dark = (R < 100) & (G < 65) & (B < 60) & (R > G)
-    lab, n = ndimage.label(dark)
-    out = []
-    for k in range(1, n + 1):
-        ys, xs = np.nonzero(lab == k)
-        if not (2 <= len(ys) <= 40):
-            continue
-        p = ray_at_z('cam_head', float(ys.mean()), float(xs.mean()), TABLE_Z + 0.005)
-        if p is None or not (-0.6 < p[0] < 0.6 and -0.30 < p[1] < 0.45):
-            continue
-        if math.hypot(p[0] - vase_xy[0], p[1] - vase_xy[1]) < 0.07:
-            continue
-        if cup_xy is not None and math.hypot(p[0] - cup_xy[0], p[1] - cup_xy[1]) < 0.05:
-            continue
-        if abs(p[0]) > 0.17 and p[1] < -0.12:
-            continue
-        out.append((round(float(p[0]), 3), round(float(p[1]), 3)))
-    return out
-
 def view_xy(arm, x, y, z_obj, yaw=0.0):
     ux, uy = -math.sin(math.radians(yaw)), math.cos(math.radians(yaw))
     m = None
@@ -404,46 +391,20 @@ def view_xy(arm, x, y, z_obj, yaw=0.0):
     print(f'[view] {arm} cannot look down at {r3((x, y))}: {m.ik_error}')
     return None
 
-def measure_from_above(arm, prompts, z_plane, guess_xy, z_obj, colour=True):
+def measure_from_above(arm, cup, z_plane, guess_xy, z_obj):
     camera = WRIST[arm]
-    best = None
-    for p in prompts:
-        try:
-            s = robo.segment(p, camera=camera)
-        except Exception as exc:
-            print('segment failed', p, exc)
-            continue
-        if not s.found or s.centroid is None:
-            continue
-        c = seg_center(s)
-        pt = ray_at_z(camera, c[0], c[1], z_plane)
-        if pt is None:
-            continue
-        d = math.hypot(pt[0] - guess_xy[0], pt[1] - guess_xy[1])
-        sc = float(s.score or 0.0)
-        if d > 0.10 or max(c[2], c[3]) > 400:
-            print(f'  [{camera}] {p!r} at {r3(pt)} ({d:.3f} from the guess, box {c[2]:.0f}x{c[3]:.0f}): ignored')
-            continue
-        if best is None or sc > best[0]:
-            best = (sc, pt, c, p)
-        if sc > 0.7:
-            break
-    K, E = cam(camera)
-    if best is None and colour:
-        g = project(camera, (guess_xy[0], guess_xy[1], z_obj))
-        c = colour_blob_center(camera, g)
-        if c is not None:
-            pt = ray_at_z(camera, c[0], c[1], z_plane)
-            if pt is not None and math.hypot(pt[0] - guess_xy[0], pt[1] - guess_xy[1]) < 0.10:
-                best = (0.0, pt, c, 'colour')
-    if best is None:
+    g = project(camera, (*guess_xy, z_obj))
+    c = colour_blob_center(camera, g, cup=cup)
+    if c is None or max(c[2:]) > 400:
         return None
-    sc, pt, c, p = best
-    print(f'  [{camera}] {p!r} score={sc:.2f} box-centre rc=({c[0]:.0f},{c[1]:.0f}) wh=({c[2]:.0f},{c[3]:.0f}) '
-          f'-> xy={r3(pt[:2])}; cam at {r3(E[:3, 3])}')
-    return np.array(pt[:2]), (max(c[2], c[3]) / 2.0) * (E[2, 3] - 0.80) / K[0, 0], sc
+    pt = ray_at_z(camera, c[0], c[1], z_plane)
+    if pt is None or np.linalg.norm(pt[:2] - guess_xy) > 0.10:
+        return None
+    k, e = cam(camera)
+    radius = max(c[2:]) * (e[2, 3] - z_plane) / (2*k[0,0])
+    return pt[:2], radius
 
-def refine(arm, prompts, guess_xy, z_obj, z_plane, yaw=0.0, colour=True):
+def refine(arm, cup, guess_xy, z_obj, z_plane, yaw=0.0):
     xy = np.array(guess_xy, float)
     rad = None
     found = False
@@ -451,10 +412,10 @@ def refine(arm, prompts, guess_xy, z_obj, z_plane, yaw=0.0, colour=True):
         m = view_xy(arm, xy[0], xy[1], z_obj, yaw)
         if m is None:
             break
-        res = measure_from_above(arm, prompts, z_plane, xy, z_obj, colour)
+        res = measure_from_above(arm, cup, z_plane, xy, z_obj)
         if res is None:
             break
-        new, rad, sc = res
+        new, rad = res
         found = True
         shift = float(np.linalg.norm(new - xy))
         xy = new
@@ -502,8 +463,6 @@ def head_ball_candidates(vase_xy, mouth_r, cups, quiet=False):
         r, c = sl[0].start + float(ys.mean()), sl[1].start + float(xs.mean())
         _, d = ray('cam_head', r, c)
         p = o + (BALL_Z - o[2]) / d[2] * d
-        if not (-0.62 < p[0] < 0.62 and -0.36 < p[1] < 0.42):
-            continue
         if ray_passes(o, d, vase_xy[0], vase_xy[1], VASE_TOP - 0.04, VASE_TOP + 0.01, mouth_r + 0.012):
             continue
         if math.hypot(p[0] - vase_xy[0], p[1] - vase_xy[1]) < 0.03:
@@ -520,6 +479,39 @@ def head_ball_candidates(vase_xy, mouth_r, cups, quiet=False):
         print('table ball candidates (head): ' + (' '.join(f'({c[0]:.3f},{c[1]:.3f}) a={c[2]} dL={c[3]:.0f} rc={c[4]}'
                                                             for c in merged[:8]) or 'none'))
     return merged
+
+def round_ball(im, guess, diameter):
+    import cv2
+    radius = diameter / 2
+    margin = int(4*radius)
+    r0, c0 = np.maximum(0, np.rint(guess).astype(int) - margin)
+    patch = np.ascontiguousarray(im[r0:int(guess[0])+margin+1, c0:int(guess[1])+margin+1], dtype=np.uint8)
+    if min(patch.shape[:2]) < diameter:
+        return None
+    grey = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
+    circles = cv2.HoughCircles(grey, cv2.HOUGH_GRADIENT, 1, radius,
+                               param1=35, param2=12, minRadius=max(2, int(.72*radius)),
+                               maxRadius=int(1.35*radius)+1)
+    if circles is None:
+        return None
+    angle = np.arange(16) * (2*np.pi/16)
+    rays = np.array([np.cos(angle), np.sin(angle)])
+    best = None
+    for x, y, rad in circles[0]:
+        inner = np.rint(np.array([[x], [y]]) + .78*rad*rays).astype(int)
+        outer = np.rint(np.array([[x], [y]]) + 1.32*rad*rays).astype(int)
+        if (outer < 0).any() or (outer[0] >= grey.shape[1]).any() or (outer[1] >= grey.shape[0]).any():
+            continue
+        contrast = grey[outer[1], outer[0]].astype(float) - grey[inner[1], inner[0]]
+        rgb = patch[inner[1], inner[0]].mean(axis=0)
+        if (contrast > 8).sum() < 10 or not (rgb[0] > 1.15*rgb[1] and rgb[1] > rgb[2]):
+            continue
+        row, col = float(r0+y), float(c0+x)
+        dist = math.hypot(row-guess[0], col-guess[1])
+        if best is None or dist < best[0]:
+            best = (dist, row, col, round(np.pi*rad**2))
+    return best
+
 
 def ball_in_wrist(arm, guess_xy):
     camera = WRIST[arm]
@@ -557,6 +549,8 @@ def ball_in_wrist(arm, guess_xy):
             continue
         if best is None or dist < best[0]:
             best = (dist, r, c, a)
+    if best is None:
+        best = round_ball(im, g, dia)
     if best is None:
         print(f'  [{camera}] no ball near rc=({g[0]:.0f},{g[1]:.0f}) (expected ~{a_exp:.0f} px)')
         return None
@@ -618,7 +612,7 @@ def fetch_ball(arm, xy, vase_xy):
         mv(arm, (x, y, BALL_TCP_Z), 90.0, yw, 0.0, grip=robo.KEEP, path='line', tag='ball-down')
         g = grip(arm, robo.CLOSE)
         print(f'[ball] {arm} grasp at {r3((x, y))} yaw {yw:.0f}: holding={g.holding} w={g.width_m}')
-        if g.holding and g.width_m is not None and 0.004 < g.width_m < 0.016:
+        if g.holding and g.width_m is not None and 0.8 * BALL_R < g.width_m < 3.2 * BALL_R:
             break
         grip(arm, robo.OPEN, 0.25)
         mv(arm, (x, y, 0.83), 90.0, yw, 0.0, grip=robo.KEEP, path='line', tag='ball-up-miss')
@@ -676,6 +670,8 @@ def recover_balls(vase_xy, vase_r, cups):
                     go_home(arm)
                 if res != 'unreachable':
                     break
+            if res == 'dropped':
+                break
         grip('left', robo.OPEN)
         grip('right', robo.OPEN)
         go_home('left')
@@ -683,13 +679,10 @@ def recover_balls(vase_xy, vase_r, cups):
         grip('left', robo.OPEN)
         print(f'[recover] round {rnd} done, still running (step {STEPS[0]})')
 
-CUP_CTR_Z = 0.801
-CUP_HT = 0.036
-CUP_HB = 0.036
 GRASP_PITCHES = (0.0, 15.0, 30.0)
 
 def natural_yaw(arm, x, y):
-    bx, by = BASES[arm][0][0], BASES[arm][0][1]
+    bx, by = BASE_T[arm][:2, 3]
     return math.degrees(math.atan2(-(x - bx), y - by))
 
 def corridor_clear(cx, cy, yaw, vase_xy, vase_r):
@@ -750,6 +743,7 @@ STAGES = [(45, None, 0), (72, None, 0), (80, LIP_DZ + 0.003, 1), (85, LIP_DZ, 3)
           (95, LIP_DZ, 2), (102, LIP_DZ, 2), (112, LIP_DZ, 1), (125, LIP_DZ + 0.002, 1), (140, LIP_DZ + 0.004, 1)]
 
 def stage_points(model, pitch, mx, my, yaw, s):
+    clearance = 0.018 - (BALL_R if TIGHT_POUR else 0)
     out = []
     w = None
     for theta, dz, checks in STAGES:
@@ -761,15 +755,15 @@ def stage_points(model, pitch, mx, my, yaw, s):
             w = h / max(1e-6, float(np.linalg.norm(h)))
         tx, ty = mx - LIP_BACK * w[0], my - LIP_BACK * w[1]
         if dz is None:
-            cz = VASE_TOP + 0.018 - blow[2]
+            cz = VASE_TOP + clearance - blow[2]
         else:
-            cz = max(VASE_TOP + dz - lip[2], VASE_TOP + 0.018 - blow[2])
+            cz = max(VASE_TOP + dz - (BALL_R if TIGHT_POUR else 0) - lip[2], VASE_TOP + clearance - blow[2])
         out.append(((tx - lip[0], ty - lip[1], cz), rho, theta, checks))
 
     R0 = orient(pitch, yaw, 0.0)
     lip0, blow0, a0 = cup_points(R0, model)
     p1 = out[0][0]
-    out.insert(0, ((p1[0], p1[1], max(VASE_TOP + 0.018 - blow0[2], carry_z())), 0.0, 0, 0))
+    out.insert(0, ((p1[0], p1[1], max(VASE_TOP + clearance - blow0[2], carry_z())), 0.0, 0, 0))
     return out
 
 def plan_pour(arm, q, model, pitch, mx, my, yaw_g):
@@ -805,59 +799,92 @@ def choose(cup_xy, vase_xy, vase_r, q):
         return arm, pitch, yaw_g, yaw_p, s
     return None
 
+def vase_rgb_points(image):
+    import cv2
+    _, _, _, wood, yellow = masks(image)
+    cup = ndimage.binary_dilation(yellow, iterations=2)
+    for attempt in range(2):
+        if attempt:
+            size = max(3, image.shape[1] // 40) | 1
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+            wood = cv2.morphologyEx(wood.astype(np.uint8), cv2.MORPH_CLOSE, kernel).astype(bool)
+        islands = ndimage.binary_fill_holes(wood) & ~wood & ~cup
+        labels, count = ndimage.label(islands)
+        if not count:
+            continue
+        region = labels == np.argmax(np.bincount(labels.ravel())[1:]) + 1
+        rows, cols = np.nonzero(region)
+        if rows.size < 60 or np.ptp(cols) > 3 * max(1, np.ptp(rows)):
+            continue
+        upper = rows <= np.percentile(rows, 15)
+        return [[np.mean(cols[upper]), np.mean(rows[upper])],
+                [np.median(cols), np.percentile(rows, 80)]]
+    return None
+
+
 def main():
+    global VASE_TOP, TIGHT_POUR
     print(robo.task)
     st0 = robo.state()
-    q0 = {a: np.array(st0.arm(a).joints, float) for a in ('left', 'right')}
+    for arm in BASE_T:
+        st = st0.arm(arm)
+        base_to_flange = frames(arm, st.joints)[-1]
+        flange = homog(orient(st.pitch, st.yaw, st.roll), st.eef_pos)
+        BASE_T[arm] = flange @ np.linalg.inv(base_to_flange)
 
-    cup = None
-    for p in ('yellow cup', 'cup', 'yellow mug'):
-        c = robo.locate(p)
-        if c.found and c.center_xyz is not None:
-            cup = c
-            break
+    height, width = robo.image('cam_head').shape[:2]
+    cup = colour_blob_center('cam_head', (height/2, width/2), cup=True)
     if cup is None:
-        print('cup not found')
+        print('yellow cup not visible')
         return
-    cup_xy = np.array(cup.center_xyz[:2], float)
+    cup_xy = ray_at_z('cam_head', *cup[:2], (CUP_CTR_Z + CUP_TOP_Z)/2)[:2]
     cup_xy0 = cup_xy.copy()
-    print(f'cup (head): {r3(cup.center_xyz)} views={cup.views} score={cup.score:.2f} note={cup.note}')
-    vb = find_vase('cam_head', cup.centroid)
-    if vb is None:
-        print('vase not found')
-        return
-    vprompt = vb[0]
-    vl = robo.locate(vprompt)
-    if vl.found and vl.center_xyz is not None:
-        vase_xy = np.array(vl.center_xyz[:2], float)
-    else:
-        c = seg_center(vb[2])
-        vase_xy = np.array(ray_at_z('cam_head', c[0], c[1], 0.86)[:2])
-    vx0 = (float(vase_xy[0]), float(vase_xy[1]))
-    vase_xy = np.array([min(VASE_XLIM[1], max(VASE_XLIM[0], vx0[0])), min(VASE_YLIM[1], max(VASE_YLIM[0], vx0[1]))])
-    if abs(vase_xy[0] - vx0[0]) + abs(vase_xy[1] - vx0[1]) > 1e-4:
-        print(f'vase head estimate {r3(vx0)} outside the table: clamped to {r3(vase_xy)}')
-    print(f'vase (head, {vprompt!r}): {r3(vase_xy)} score={vb[1]:.2f} '
-          f'views={vl.views if vl.found else 0} top={vl.top_z if vl.found else None} note={vl.note if vl.found else None}')
+    pixels = VASE_PIXELS
+    if pixels is None:
+        pixels = vase_rgb_points(robo.image('cam_head'))
+        if pixels is None:
+            return
+    mouth, foot = pixels
+    vase_xy = ray_at_z('cam_head', *foot[::-1], TABLE_Z)[:2]
+    origin, direction = ray('cam_head', *mouth[::-1])
 
-    vprompts = (vprompt,) + tuple(p for p in VASE_PROMPTS if p != vprompt)
-    vase_r = 0.06
+    def mouth_height(xy):
+        t = np.dot(xy-origin[:2], direction[:2]) / max(1e-9, np.dot(direction[:2], direction[:2]))
+        return origin[2] + t*direction[2]
+
+    VASE_TOP = mouth_height(vase_xy)
+    if not TABLE_Z < VASE_TOP < origin[2]:
+        print('inconsistent vase landmarks')
+        return
+    vase_xy = ray_at_z('cam_head', *mouth[::-1], VASE_TOP)[:2]
+    vase_r = R_RIM
+    rim = None
     first = 'left' if vase_xy[0] < 0 else 'right'
     for viewer in (first, OTHER[first]):
         grip(viewer, robo.OPEN, OPEN_APPROACH)
-        vxy, vrad = refine(viewer, vprompts, vase_xy, VASE_TOP, 0.88)
-        go_home(viewer)
+        vxy, vrad = refine(viewer, False, vase_xy, VASE_TOP, (TABLE_Z + VASE_TOP)/2)
         if vxy is not None:
             print(f'vase from above ({viewer}): {r3(vxy)} (head said {r3(vase_xy)}) radius ~{vrad:.3f}')
-            vase_xy = vxy
+            refined_top = mouth_height(vxy)
+            if abs(refined_top - VASE_TOP) < 0.05:
+                VASE_TOP = refined_top
+            vase_xy = ray_at_z('cam_head', *mouth[::-1], VASE_TOP)[:2]
+            print(f'vase mouth xyz {r3((*vase_xy, VASE_TOP))}')
             vase_r = min(0.095, max(0.04, vrad))
+            wrist = WRIST[viewer]
+            rim = stereo_mouth(robo.image('cam_head', step=0), robo.image(wrist), cam('cam_head'),
+                               cam(wrist), mouth, (*vase_xy, VASE_TOP))
+            if rim is not None:
+                print(f'stereo rim centre {r3(rim[1])} radius {rim[2]:.3f} m')
+        go_home(viewer)
+        if vxy is not None:
             break
 
     first = 'left' if cup_xy[0] < 0 else 'right'
     cup_viewer = None
     for viewer in (first, OTHER[first]):
         grip(viewer, robo.OPEN, OPEN_APPROACH)
-        cxy, _ = refine(viewer, ('yellow cup', 'cup'), cup_xy, CUP_TOP_Z, CUP_TOP_Z, colour=False)
+        cxy, _ = refine(viewer, True, cup_xy, CUP_TOP_Z, CUP_TOP_Z)
         if cxy is not None:
             print(f'cup from above ({viewer}): {r3(cxy)} (head said {r3(cup_xy)})')
             cup_xy = cxy
@@ -875,6 +902,17 @@ def main():
         if cup_viewer is not None:
             go_home(cup_viewer)
         return
+    if rim is not None and rim[2] < R_RIM and plan[1] > 0:
+        old_top = VASE_TOP
+        VASE_TOP = float(rim[1][2])
+        TIGHT_POUR = True
+        adjusted = choose(cup_xy, rim[1][:2], vase_r, q_now)
+        if adjusted is None:
+            VASE_TOP = old_top
+            TIGHT_POUR = False
+        else:
+            vase_xy, plan = rim[1][:2], adjusted
+            print('using stereo mouth for narrow pour')
     arm, pitch, yaw_g, yaw_p, s = plan
     print(f'plan: {arm} grasps pitch {pitch} yaw {yaw_g}, pours yaw {yaw_p} roll sign {s:+d}')
     if cup_viewer is not None and cup_viewer != arm:
@@ -890,14 +928,14 @@ def main():
         mv(arm, (cx, cy, GRASP_Z), pitch, yaw_g, 0, grip=0, path='line', tag='down')
         g = grip(arm, robo.CLOSE)
         print(f'grasp {arm} at {r3((cx, cy, GRASP_Z))} pitch {pitch} yaw {yaw_g}: holding={g.holding} w={g.width_m}')
-        if g.holding and g.width_m is not None and 0.05 < g.width_m < 0.08:
+        if g.holding and g.width_m is not None and 1.7 * R_BOT < g.width_m < 2.3 * R_RIM:
             held = True
             break
         grip(arm, robo.OPEN, OPEN_APPROACH)
         mv(arm, (cx, cy, PRE_Z), pitch, yaw_g, 0, grip=0, path='line', tag='up-miss')
-        c2 = robo.locate('yellow cup')
-        if c2.found and c2.center_xyz is not None:
-            cx, cy = c2.center_xyz[0], c2.center_xyz[1] - 0.008
+        c2 = colour_blob_center('cam_head', project('cam_head', (cx, cy, CUP_CTR_Z)), cup=True)
+        if c2 is not None:
+            cx, cy = ray_at_z('cam_head', *c2[:2], (CUP_TOP_Z + CUP_CTR_Z)/2)[:2]
     if not held:
         print('no grasp')
         go_home(arm)

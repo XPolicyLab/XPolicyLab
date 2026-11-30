@@ -116,7 +116,7 @@
   },
   "make_toast_random": {
     "engine": "pyrua",
-    "program": "pyrua_programs/make_toast.py",
+    "program": "pyrua_programs/make_toast_random.py",
     "action_type": "joint"
   },
   "match_and_pick_from_conveyor": {
@@ -151,7 +151,7 @@
   },
   "play_stacking_toy": {
     "engine": "pyrua",
-    "program": "pyrua_programs/play_stacking_toy.py",
+    "program": "pyrua_programs/play_stacking_toy_rgb.py",
     "action_type": "joint"
   },
   "play_tic_tac_toe": {
@@ -245,13 +245,11 @@
     "action_type": "joint"
   },
   "store_laptop_and_headphones": {
-    "engine": "pyrua",
-    "program": "pyrua_programs/store_laptop_and_headphones.py",
+    "engine": "astra_eef",
     "action_type": "joint"
   },
   "store_laptop_and_headphones_random": {
-    "engine": "pyrua",
-    "program": "pyrua_programs/store_laptop_and_headphones.py",
+    "engine": "astra_eef",
     "action_type": "joint"
   },
   "store_tools_in_toolbox": {

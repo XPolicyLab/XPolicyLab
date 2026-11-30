@@ -13,10 +13,7 @@ CHAIN = (
     ((0.02895, 0.0, 0.0865), (-3.1416, 0.0, 0.0), (1.0, 0.0, 0.0)),
 )
 LIMITS = ((-3.1, 3.1), (-0.2, 3.1), (0.0, 3.1), (-1.75, 1.75), (-1.52, 1.52), (-3.1, 3.1))
-BASES = {"left": ((-0.3, -0.45, 0.765), 1.5710982518), "right": ((0.3, -0.45, 0.765), 1.5710982518)}
-TABLE_Z = 0.765
-TCP_OFF = 0.145
-TIP_OFF = 0.158
+TABLE_Z = FIT['table_z']
 ARM = "left"
 
 def rx(a):
@@ -46,7 +43,7 @@ def homog(rot, pos):
 
 ORIGINS = [homog(rz(rpy[2]) @ ry(rpy[1]) @ rx(rpy[0]), xyz) for xyz, rpy, ax in CHAIN]
 AXES = [np.array(ax, dtype=float) for xyz, rpy, ax in CHAIN]
-BASE_T = {arm: homog(rz(yw), xyz) for arm, (xyz, yw) in BASES.items()}
+BASE_T = {arm: np.asarray(matrix) for arm, matrix in ARM_BASES.items()}
 
 def frames(arm, q):
     t = BASE_T[arm]
@@ -105,7 +102,7 @@ def collides(arm, q):
     fr = frames(arm, q)
     for t in fr[1:]:
         p = t[:3, 3]
-        if p[2] < TABLE_Z + 0.015 and -0.73 <= p[0] <= 0.73 and -0.63 <= p[1] <= 0.53:
+        if p[2] < TABLE_Z + 0.015:
             return True
     tip = fr[-1][:3, 3] + fr[-1][:3, 0] * TIP_OFF
     return bool(tip[2] < TABLE_Z + 0.002)
@@ -167,8 +164,13 @@ def line_ok(arm, q0, target):
     return q
 
 def cam(camera):
-    m = robo.camera_meta(camera)
-    return np.array(m["intrinsic_matrix"], dtype=float), np.array(m["extrinsic_matrix"], dtype=float)
+    cal = CAMERAS[camera]
+    if camera == "cam_head":
+        pose = np.asarray(cal["T"])
+    else:
+        arm = camera.split("_")[1]
+        pose = fk(arm, robo.state().arm(arm).joints) @ cal["mount"]
+    return np.asarray(cal["K"]), pose
 
 def ray(camera_km, row, col):
     k, e = camera_km
@@ -203,14 +205,14 @@ def state_arm():
     s = robo.state()
     return s.left if ARM == "left" else s.right
 
-BALL_R = 0.013
-HEAD_REST_Z = TABLE_Z + BALL_R + 0.001
+BALL_R = FIT["ball_radius"]
+HEAD_REST_Z = TABLE_Z + BALL_R
 L_GRIP = 0.05
 PRESS = 0.0
 
 HOVER = 0.085
 ALONG = [0.0, -0.012, 0.012, -0.024]
-BASE_XY = np.array(BASES[ARM][0][:2])
+BASE_XY = BASE_T[ARM][:2, 3]
 
 print("task:", robo.task)
 HEAD = cam("cam_head")
@@ -302,19 +304,19 @@ def detect_keys(img, camera_km, cen, axis_deg, length, width, top_z):
 
 X = robo.locate("xylophone")
 print("xylophone:", X.center_xyz, X.long_axis_deg, X.length_m, X.width_m, X.top_z, X.views, X.note)
-BAR_TOP = float(X.top_z) if X.top_z is not None else TABLE_Z + 0.02
+BAR_TOP = float(X.top_z) if X.top_z is not None else None
 KEYS = []
 KEY_B = np.array([0.0, 1.0])
 det = None
-if X.center_xyz is not None:
+if X.center_xyz is not None and BAR_TOP is not None:
     det = detect_keys(robo.image("cam_head"), HEAD, X.center_xyz, X.long_axis_deg, X.length_m, X.width_m, BAR_TOP)
 if det is not None:
     KEYS = sorted(det[0], key=lambda kk: float(kk[0][0]))
     KEY_B = np.array(det[2] if det[2][1] > 0 else -det[2])
 for kk in KEYS:
     print("  bar at", fmt(kk[0]), "half length", round(kk[1], 3), "width", round(kk[3], 3), "rgb", [int(c) for c in kk[2]])
-print("bars seen:", len(KEYS), "top z", round(BAR_TOP, 4))
-Z_HOVER = BAR_TOP + HOVER
+print("bars seen:", len(KEYS), "top z", BAR_TOP)
+Z_HOVER = BAR_TOP + HOVER if BAR_TOP is not None else None
 
 def key_point(i, along):
     return KEYS[i][0] + KEY_B * along
@@ -327,22 +329,24 @@ def wrap(deg):
 def grasp_at(head_xy, hdir):
     g = head_xy + L_GRIP * hdir
     yaw_g = wrap(math.degrees(math.atan2(hdir[1], hdir[0])) + 90.0)
-    m = robo.move_to([g[0], g[1], 0.86], arm=ARM, pitch=GP, yaw=yaw_g, gripper=robo.OPEN)
+    m = robo.move_to([g[0], g[1], HEAD_REST_Z + HOVER], arm=ARM, pitch=GP, yaw=yaw_g, gripper=robo.OPEN)
     print("pregrasp", m.reached, fmt(m.final_xyz), m.steps_used, m.note, m.ik_error)
-    m = robo.move_to([g[0], g[1], 0.788], arm=ARM, pitch=GP, yaw=yaw_g, path="line")
+    m = robo.move_to([g[0], g[1], HEAD_REST_Z + 0.009], arm=ARM, pitch=GP, yaw=yaw_g, path="line")
     print("descend", m.reached, fmt(m.final_xyz), m.steps_used, m.blocked)
     gr = robo.set_gripper(ARM, robo.CLOSE)
     print("close", gr.holding, round(gr.opening, 3), gr.width_m)
     return gr
 
-def take_mallet():
+def take_mallet(pixel_hint):
     M = robo.locate("mallet")
     print("mallet:", M.center_xyz, M.long_axis_deg, M.length_m, M.views, M.note)
-    ax = math.radians(M.long_axis_deg) if M.long_axis_deg is not None else 0.0
+    if M.long_axis_deg is None or M.center_xyz is None or not M.length_m:
+        return None
+    ax = math.radians(M.long_axis_deg)
     a_dir = np.array([math.cos(ax), math.sin(ax)])
-    mc = np.array(M.center_xyz[:2]) if M.center_xyz is not None else None
-    half = (M.length_m / 2.0 - BALL_R) if M.length_m else 0.09
-    cands = [mc + half * a_dir, mc - half * a_dir] if mc is not None else []
+    mc = np.array(M.center_xyz[:2])
+    half = (M.length_m / 2.0 - BALL_R)
+    cands = [mc + half * a_dir, mc - half * a_dir]
     ball = None
     for prompt in ("pink ball", "red ball", "mallet head", "ball"):
         s = robo.segment(prompt)
@@ -358,20 +362,14 @@ def take_mallet():
         if d < 0.07:
             ball = p
             break
-    if ball is None and mc is None:
-        print("no mallet seen")
+    if ball is None and pixel_hint is not None:
+        point = on_plane(HEAD, pixel_hint[1], pixel_hint[0], HEAD_REST_Z)[:2]
+        if min(np.linalg.norm(point - end) for end in cands) < 0.04:
+            ball = point
+    if ball is None:
         return None
-    if ball is not None:
-        head = ball
-        far = cands[int(np.argmax([np.linalg.norm(ball - c) for c in cands]))] if cands else None
-        hd = (far - head) / np.linalg.norm(far - head) if far is not None else -a_dir
-
-        hd = a_dir if float(a_dir @ hd) > 0 else -a_dir
-    else:
-
-        k = 0 if (abs(a_dir[0]) > abs(a_dir[1]) and a_dir[0] > 0) or (abs(a_dir[1]) >= abs(a_dir[0]) and a_dir[1] > 0) else 1
-        head = cands[k]
-        hd = -a_dir if k == 0 else a_dir
+    head = ball
+    hd = a_dir if float((mc - head) @ a_dir) > 0 else -a_dir
     print("head", fmt(head), "handle dir", fmt(hd))
 
     gr = grasp_at(head, hd)
@@ -382,7 +380,7 @@ def take_mallet():
     roll_g = st.roll
     h_local = Rg.T @ (np.array([head[0], head[1], HEAD_REST_Z]) - tcp_g)
     print("grasp tcp", fmt(tcp_g), "angles", round(st.pitch, 1), round(st.yaw, 1), round(roll_g, 1), "h_local", fmt(h_local))
-    m = robo.move_to([tcp_g[0], tcp_g[1], 0.875], arm=ARM, gripper=robo.CLOSE, path="line")
+    m = robo.move_to([tcp_g[0], tcp_g[1], tcp_g[2] + HOVER], arm=ARM, gripper=robo.CLOSE, path="line")
     print("lift", m.reached, fmt(m.final_xyz), m.steps_used)
 
     st = state_arm()
@@ -562,7 +560,7 @@ regrasps = 0
 HAND = [None]
 while passes < 2 and regrasps < 4 and len(KEYS) > 0:
     if HAND[0] is None:
-        got = take_mallet()
+        got = take_mallet(ASTRA_PIXEL if regrasps == 0 else None)
         if got is None:
             regrasps += 1
             robo.set_gripper(ARM, robo.OPEN)

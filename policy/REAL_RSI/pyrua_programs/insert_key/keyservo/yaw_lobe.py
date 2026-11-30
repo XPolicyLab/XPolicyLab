@@ -47,13 +47,20 @@ def observe(rgb, ee, hole, cam, K):
     if len(arc) < 5:
         return (None, dict(reason='few_rim_pixels', rim_pixels=len(arc)))
     start = np.array([xy[:, 0].min() + RADIUS, (arc[:, 1].min() + arc[:, 1].max()) / 2])
-    fit = least_squares(lambda c: (np.linalg.norm(arc - c, axis=1) - RADIUS) * 1000, start, bounds=(start - 0.006, start + 0.006), loss='soft_l1', f_scale=0.4, max_nfev=25)
-    residual = np.linalg.norm(arc - fit.x, axis=1) - RADIUS
+    # The metrology estimate initializes the fit. At close range the
+    # apparent rim changes with lighting and partial visibility.
+    initial = np.r_[start, RADIUS]
+    lower = np.r_[start - 0.006, 0.65 * RADIUS]
+    upper = np.r_[start + 0.006, 1.6 * RADIUS]
+    fit = least_squares(lambda q: (np.linalg.norm(arc - q[:2], axis=1) - q[2]) * 1000,
+                        initial, bounds=(lower, upper), loss='soft_l1', f_scale=0.4, max_nfev=25)
+    center = fit.x[:2]
+    residual = np.linalg.norm(arc - center, axis=1) - fit.x[2]
     span = float(np.ptp(arc[:, 1]))
     rms = float(np.sqrt(np.mean(residual ** 2)))
-    angles = np.unwrap(np.arctan2((arc - fit.x)[:, 1], (arc - fit.x)[:, 0]))
+    angles = np.unwrap(np.arctan2((arc - center)[:, 1], (arc - center)[:, 0]))
     angular_span = float(np.ptp(angles))
-    world = origin + basis @ fit.x
+    world = origin + basis @ center
     shift = float(np.linalg.norm(world - origin))
     accepted = bool(span > 0.005 and rms < 0.0007 and (angular_span > np.deg2rad(100)) and (shift < 0.02))
     point = np.r_[world, hole[2, 3]]

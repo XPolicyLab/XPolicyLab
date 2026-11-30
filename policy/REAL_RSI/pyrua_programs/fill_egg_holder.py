@@ -3,15 +3,18 @@ import math
 import scipy.ndimage as ndi
 import cv2
 
-TABLE = 0.7656
-PLATE = [TABLE + 0.04]
+def metres(name):
+    return FIT_MM[name] / 1000.0
+
+TABLE = metres('table')
+PLATE = [metres('plate')]
 CUPXY = []
-EGG_Z = 0.795
-OUT = 0.014
-GRASP_Z = 0.804
+EA, EB = metres('major'), metres('minor')
+EGG_Z = metres('egg_z')
+GRASP_Z = EGG_Z + EB / 6
 PITCH_IN = 20.0
-Z_IN = [PLATE[0] + 0.022]
-CUP_R = (0.019, 0.029)
+Z_IN = [PLATE[0] + EB]
+CUP_R = (0.7 * metres('cup'), 1.4 * metres('cup'))
 RC = 0.001
 
 def P(*a):
@@ -79,7 +82,7 @@ def grip(arm, cmd, opening=None):
     note_steps(g)
     return g
 
-HW = [0.11]
+HW = [metres('holder_width')]
 
 def holder_from_head():
     K, T = cam('cam_head')
@@ -87,17 +90,20 @@ def holder_from_head():
     mn = im.min(2)
     mx = im.max(2)
     white = (mn > 150) & (mx - mn < 45)
-    white[:120] = False
-    white[400:] = False
     lab, n = ndi.label(white)
     best = None
     for i in range(1, n + 1):
         rr, cc = np.nonzero(lab == i)
-        if len(rr) < 800:
+        if not len(rr) or cc.min() == 0 or cc.max() == im.shape[1] - 1 or rr.min() == 0:
             continue
-        cm = cc.mean()
-        if not (180 < cm < 460):
+        edge = ray_z(K, T, rr.mean(), cc.max(), PLATE[0])
+        opposite = ray_z(K, T, rr.mean(), cc.min(), PLATE[0])
+        if not (0.65 * HW[0] < np.linalg.norm(edge - opposite) < 1.6 * HW[0]):
             continue
+        if ASTRA_MARKS:
+            col, row = ASTRA_MARKS[1]
+            if not (cc.min()-8 <= col <= cc.max()+8 and rr.min()-8 <= row <= rr.max()+8):
+                continue
         if best is None or len(rr) > best[0]:
             best = (len(rr), rr, cc)
     if best is None:
@@ -108,7 +114,9 @@ def holder_from_head():
     pf = ray_z(K, T, bot + 0.5, 0.5 * (cols.min() + cols.max()), TABLE)
     pl = ray_z(K, T, bot + 0.5, cols.min(), TABLE)
     pr = ray_z(K, T, bot + 0.5, cols.max() + 1.0, TABLE)
-    wid = min(max(float(pr[0] - pl[0]), 0.08), 0.16)
+    wid = float(pr[0] - pl[0])
+    if not (0.65 * HW[0] < wid < 1.5 * HW[0]):
+        return None
     HW[0] = wid
 
     return float(pf[0]), float(pf[1]) + 0.5 * wid
@@ -226,7 +234,7 @@ def grid4(c):
                     q = [c[a], c[b], c[d], c[e]]
                     ds = sorted(math.hypot(q[i][0] - q[j][0], q[i][1] - q[j][1]) for i in range(4) for j in range(i + 1, 4))
                     side = float(np.mean(ds[:4]))
-                    if not (0.04 < side < 0.075):
+                    if not (1.7 * min(v[2] for v in q) < side < 4 * max(v[2] for v in q)):
                         continue
                     err = max(abs(v - side) for v in ds[:4]) + max(abs(v - side * math.sqrt(2)) for v in ds[4:])
                     rr = [v[2] for v in q]
@@ -288,7 +296,7 @@ def look_holder(arm, wc, gx, gy):
 
         for key in pts:
             pts[key] = (np.mean([np.array([v[1][key][0], v[1][key][1], z0]) for v in views], axis=0), 0.0)
-    Z_IN[0] = PLATE[0] + 0.022
+    Z_IN[0] = PLATE[0] + EB
     CUPXY[:] = [(float(pts[k][0][0]), float(pts[k][0][1])) for k in CUPS]
     P('cups %s plate %.4f (zs %s) views %d' % (' '.join('(%.4f,%.4f)' % q for q in CUPXY), PLATE[0],
       ' '.join('%.4f' % v for v in zs), len(views)))
@@ -311,27 +319,32 @@ def sil_zc(cx, cy, row):
     K, T = head_cam()
     best = None
     for i in range(100):
-        zc = 0.78 + 0.001 * i
+        zc = TABLE + 0.001 * i
         C = np.array([cx, cy, zc])
         v = C - T[:3, 3]
         v = v / np.linalg.norm(v)
         u = np.array([0.0, 0.0, 1.0]) - v * v[2]
         u = u / np.linalg.norm(u)
-        r = proj(C + 0.021 * u)[0]
+        r = proj(C + EB * u)[0]
         if best is None or abs(r - row) < best[0]:
             best = (abs(r - row), zc)
     return best[1]
+
+def shell_colour(r, g, b):
+    return (r > 0.8 * 224) & (g > 0.75 * 196) & (r-b >= 0.6 * 34) & (g-b >= 0.6 * 20)
 
 def egg_blobs(hx, hy):
     K, T = head_cam()
     im = robo.image('cam_head').astype(int)
     R, G, B = im[..., 0], im[..., 1], im[..., 2]
-    m = (R > 185) & (G > 145) & (R - B >= 22) & (G - B >= 10)
-    pts = [proj([hx + sx * 0.08, hy + sy, z]) for sx in (-1, 1) for sy in (-0.085, 0.055) for z in (0.80, 0.88)]
+    m = shell_colour(R, G, B)
+    half = HW[0] / 2 + EB
+    pts = [proj([hx + sx * half, hy + sy * half, z]) for sx in (-1, 1)
+           for sy in (-1, 1) for z in (PLATE[0] - EB, PLATE[0] + 2 * EA)]
     r0 = max(0, int(min(p[0] for p in pts)))
-    r1 = min(480, int(max(p[0] for p in pts)))
+    r1 = min(im.shape[0], int(max(p[0] for p in pts)))
     c0 = max(0, int(min(p[1] for p in pts)))
-    c1 = min(640, int(max(p[1] for p in pts)))
+    c1 = min(im.shape[1], int(max(p[1] for p in pts)))
     reg = np.zeros(m.shape, bool)
     reg[r0:r1, c0:c1] = True
     m &= reg
@@ -346,7 +359,7 @@ def egg_blobs(hx, hy):
         h = rr.max() - rr.min() + 1
         w = cc.max() - cc.min() + 1
         x, y = p[0] - hx, p[1] - hy
-        if not (abs(x) < 0.07 and -0.075 < y < 0.05):
+        if max(abs(x), abs(y)) > half:
             continue
         best = None
         for k in range(4):
@@ -355,10 +368,14 @@ def egg_blobs(hx, hy):
                 best = (d, k)
         zc = sil_zc(CUPXY[best[1]][0], CUPXY[best[1]][1], rr.min())
 
-        seated = 230 <= len(rr) <= 440 and w <= 26 and best[0] < 0.014 and zc < PLATE[0] + 0.010
-        if not seated and len(rr) < 300:
+        centre = np.array([*CUPXY[best[1]], PLATE[0]])
+        depth = -(T[:3, :3].T @ (centre - T[:3, 3]))[2]
+        diameter = 2 * K[0, 0] * EB / depth
+        area = np.pi * (diameter / 2)**2
+        seated = 0.5 * area <= len(rr) <= 1.1 * area and w <= diameter * 1.15 and best[0] < EB * 0.7 and zc < PLATE[0] + EB / 2
+        if not seated and len(rr) < 0.65 * area:
             continue
-        kind = 'S' if seated else ('L' if (len(rr) > 520 or w > 28 or best[0] > 0.014) else 'H')
+        kind = 'S' if seated else ('L' if (len(rr) > 1.3 * area or w > 1.25 * diameter or best[0] > 0.7 * EB) else 'H')
         out.append(dict(seated=seated, kind=kind, cup=best[1], x=float(p[0]), y=float(p[1]),
                         area=int(len(rr)), w=int(w), h=int(h), d=float(best[0]), zc=float(zc)))
     return out
@@ -378,28 +395,19 @@ def regrasp(arm, wc, b):
         px, py = e.center_xyz[0], e.center_xyz[1]
         if b['kind'] == 'L' and e.grasp_yaw is not None:
             gy = back_yaw(e.grasp_yaw)
-    gz = 0.829 if b['kind'] == 'L' else 0.838
+    gz = PLATE[0] + (EB if b['kind'] == 'L' else EA)
     m = mv([px, py, 0.875], arm, 'G1', pitch=90, yaw=gy)
     m = mv([px, py, gz], arm, 'G2', pitch=90, yaw=gy, path='line')
     g = grip(arm, robo.CLOSE)
     w = g.width_m or 0.0
     P('  regrasp %s (%.3f,%.3f) gz %.3f hold %d w %.3f env %d' % (b['kind'], px, py, m.final_xyz[2], g.holding, w, ENV[0]))
-    if g.holding and 0.030 < w < 0.0475:
+    if g.holding and 1.4 * EB < w < EA + 0.9 * EB:
         m = mv([px, py, 0.93], arm, 'G3', gripper=robo.CLOSE, path='line')
         if robo.state().arm(arm).gripper > 0.2:
             return True
     grip(arm, robo.OPEN, 0.55)
     m = mv([px, py, 0.90], arm, 'G4', path='line')
     return False
-
-def drop_upright(arm, hx, hy, cx, cy):
-    tx = cx + 0.006 * (1 if hx > cx else -1)
-    ty = cy + 0.006 * (1 if hy > cy else -1)
-    m = mv([tx, ty, 0.93], arm, 'H0', pitch=90, gripper=robo.CLOSE)
-    m = mv([tx, ty, 0.872], arm, 'H1', pitch=90, gripper=robo.CLOSE, path='line')
-    grip(arm, robo.OPEN, 0.5)
-    m2 = mv([tx, ty, 0.95], arm, 'H2', path='line')
-    return m.final_xyz
 
 def back_yaw(a):
     a = wrap(a)
@@ -411,7 +419,7 @@ def press(arm, px, py):
     m = mv([px, py, 0.90], arm, 'P0', pitch=90, yaw=cur, gripper=robo.CLOSE)
     if m.ik_error and m.steps_used == 0:
         return
-    m = robo.move_to([px, py, 0.833], arm=arm, pitch=90, gripper=robo.CLOSE, path='line')
+    m = robo.move_to([px, py, PLATE[0] + EB], arm=arm, pitch=90, gripper=robo.CLOSE, path='line')
     note_steps(m)
     P('  press (%.3f,%.3f) stop %.3f b%d s%d' % (px, py, m.final_xyz[2], bool(m.blocked), m.steps_used))
     m = mv([px, py, 0.90], arm, 'P1', path='line', gripper=robo.CLOSE)
@@ -428,8 +436,7 @@ def table_eggs(hx, hy, bx, by):
     K, T = head_cam()
     im = robo.image('cam_head').astype(int)
     R, G, B = im[..., 0], im[..., 1], im[..., 2]
-    m = (R > 185) & (G > 145) & (R - B >= 22) & (G - B >= 10)
-    m[:100] = False
+    m = shell_colour(R, G, B)
     m = ndi.binary_opening(m, iterations=1)
     lab, n = ndi.label(m)
     out = []
@@ -437,26 +444,24 @@ def table_eggs(hx, hy, bx, by):
         rr, cc = np.nonzero(lab == i)
         if len(rr) < 120 or len(rr) > 1500:
             continue
-        p = ray_z(K, T, rr.mean(), cc.mean(), TABLE + 0.021)
+        p = ray_z(K, T, rr.mean(), cc.mean(), TABLE + EB)
         x, y = float(p[0]), float(p[1])
         if math.hypot(x - bx, y - by) < 0.15:
             continue
         if abs(x - hx) < 0.09 and -0.09 < y - hy < 0.11:
             continue
-        if not (-0.45 < x < 0.45 and -0.32 < y < 0.10):
-            continue
+
         out.append((x, y))
     return out
 
 def egg_width_angle(w):
-    a, b = 0.0288, 0.0210
+    a, b = EA, EB
     we = min(max(w + 0.002, 2 * b + 1e-4), 2 * a - 1e-4)
     c2 = ((we / 2) ** 2 - b * b) / (a * a - b * b)
     return math.degrees(math.acos(math.sqrt(min(max(c2, 0.0), 1.0))))
 
-EA, EB = 0.0288, 0.0210
 CELL = 0.0025
-FZ = 0.810
+FZ = EGG_Z + EB / 2
 FSC = 0.85
 TPLS = []
 
@@ -479,7 +484,7 @@ def find_eggs(im, K, T, bx, by, half=0.12, rmax=0.085, accept=0.45):
     g = (R + G + B) / 3.0
     mu = ndi.uniform_filter(g, 7)
     sd = np.sqrt(np.maximum(ndi.uniform_filter(g * g, 7) - mu * mu, 0))
-    m = (sd < 7.0) & (g > 95) & (R > B + 15)
+    m = (sd < 8) & (R > 0.65 * 185) & (G > 0.65 * 141) & (R - B > 0.5 * 31)
     m = ndi.binary_fill_holes(m)
     m = ndi.binary_opening(m, structure=np.ones((9, 9), bool))
     lab, n = ndi.label(m)
@@ -542,11 +547,11 @@ def find_eggs(im, K, T, bx, by, half=0.12, rmax=0.085, accept=0.45):
         grid[big] = 0.0
     return eggs
 
-def rim_fit(im, K, T, gx, gy, R0=0.1067, zr=0.865):
+def rim_fit(im, K, T, gx, gy, R0=metres('rim_radius'), zr=metres('rim_z')):
     g = im.astype(np.float32).mean(2)
     mu = ndi.uniform_filter(g, 7)
     sd = np.sqrt(np.maximum(ndi.uniform_filter(g * g, 7) - mu * mu, 0))
-    rs = np.arange(0.085, 0.17, 0.0025)
+    rs = np.arange(0.7 * R0, 1.5 * R0, CELL)
     pts = []
     for phi in np.radians(np.arange(0, 360, 4)):
         X = gx + rs * math.cos(phi)
@@ -569,7 +574,7 @@ def rim_fit(im, K, T, gx, gy, R0=0.1067, zr=0.865):
                     break
             else:
                 cnt = 0
-        if edge is not None and edge > 0.088:
+        if edge is not None and edge > 0.75 * R0:
             pts.append((gx + edge * math.cos(phi), gy + edge * math.sin(phi)))
     if len(pts) < 6:
         return None
@@ -648,7 +653,7 @@ def look_eggs(arm, wc, bx, by):
 FING_D = 0.034
 FING_H = 0.010
 FING_T = 0.004
-WALL_R = 0.077
+WALL_R = metres('floor_radius')
 
 def clearance(e, eggs, bx, by):
     t = math.radians(e['ax'])
@@ -694,12 +699,12 @@ ROLLED = []
 
 def roll_clear(e, eggs, bx, by):
     ux, uy = (bx - e['x']) / max(e['r'], 1e-6), (by - e['y']) / max(e['r'], 1e-6)
-    d = min(max(e['r'] - 0.028, 0.0), 0.028)
+    d = min(max(e['r'] - EA, 0.0), EA)
     for o in eggs:
         if o is e:
             continue
         for f in (0.5, 1.0):
-            if math.hypot(o['x'] - e['x'] - f * d * ux, o['y'] - e['y'] - f * d * uy) < 0.058:
+            if math.hypot(o['x'] - e['x'] - f * d * ux, o['y'] - e['y'] - f * d * uy) < 2 * EA:
                 return False
     return True
 
@@ -709,14 +714,14 @@ def roll_in(arm, e, bx, by, gy):
     if n < 1e-6:
         return
     ux, uy = ux / n, uy / n
-    d = min(max(e['r'] - 0.028, 0.0), 0.028)
+    d = min(max(e['r'] - EA, 0.0), EA)
     sx, sy = e['x'] - 0.004 * ux, e['y'] - 0.004 * uy
     tx, ty = sx + 1.6 * d * ux, sy + 1.6 * d * uy
     grip(arm, robo.CLOSE)
     m = mv([sx, sy, 0.87], arm, 'R0', pitch=90, yaw=gy, gripper=robo.CLOSE)
-    m = mv([sx, sy, 0.831], arm, 'R1', pitch=90, yaw=gy, gripper=robo.CLOSE, path='line')
+    m = mv([sx, sy, EGG_Z + 1.5 * EB], arm, 'R1', pitch=90, yaw=gy, gripper=robo.CLOSE, path='line')
     z1 = m.final_xyz[2]
-    m = mv([tx, ty, 0.831], arm, 'R2', pitch=90, yaw=gy, gripper=robo.CLOSE, path='line')
+    m = mv([tx, ty, EGG_Z + 1.5 * EB], arm, 'R2', pitch=90, yaw=gy, gripper=robo.CLOSE, path='line')
     m2 = mv([m.final_xyz[0], m.final_xyz[1], 0.90], arm, 'R3', gripper=robo.CLOSE, path='line')
     P('  roll (%.3f,%.3f) r %.3f wall %.3f: press z %.3f, drag %.3f to %s env %d' % (e['x'], e['y'], e['r'], e['wall'], z1,
       1.6 * d, f3(m.final_xyz), ENV[0]))
@@ -828,7 +833,7 @@ def grasp_egg(arm, wc, bx, by, first, hx, hy):
         gz = m.final_xyz[2]
         gyaw = m.yaw
         DIST.append((ex, ey))
-        if gz >= 0.822 + dz:
+        if gz >= GRASP_Z + EB + dz:
 
             P('egg %d%s (%.3f,%.3f) yaw %.0f gz %.3f hold 0 w 0.000 env %d high t%d' % (attempt, 'v' if close_view else '', ex, ey, gyaw, gz, ENV[0], tsteps))
             ATT[-1][4] = 'B'
@@ -840,8 +845,8 @@ def grasp_egg(arm, wc, bx, by, first, hx, hy):
         P('egg %d%s (%.3f,%.3f) yaw %.0f gz %.3f hold %d w %.3f env %d t%d' % (attempt, 'v' if close_view else '', ex, ey, gyaw, gz, g.holding, w, ENV[0], tsteps))
         ATT[-1][4] = 'E' if (not g.holding or w < 0.005) else 'n' if w < 0.03 else 'o' if w < 0.047 else 'W'
         tries = 0
-        turn = 90.0 - egg_width_angle(w) if w >= 0.047 else 0.0
-        while g.holding and w >= 0.047 and gz < 0.82 + dz and tries < 2:
+        turn = 90.0 - egg_width_angle(w) if w >= EA + 0.9 * EB else 0.0
+        while g.holding and w >= EA + 0.9 * EB and gz < 0.82 + dz and tries < 2:
 
             d = turn if tries == 0 else -2.0 * turn
             tries += 1
@@ -854,7 +859,7 @@ def grasp_egg(arm, wc, bx, by, first, hx, hy):
             g = grip(arm, robo.CLOSE)
             w = g.width_m or 0.0
             P('  regrip %+.0f w %.3f gz %.3f' % (d, w, gz))
-        if g.holding and 0.030 < w < 0.0475 and gz < 0.822 + dz:
+        if g.holding and 1.4 * EB < w < EA + 0.9 * EB and gz < GRASP_Z + EB + dz:
             m = mv([ex, ey, 0.92], arm, 'L', gripper=robo.CLOSE, path='line')
             if robo.state().arm(arm).gripper > 0.2:
                 GZ[0] = gz - dz
@@ -864,18 +869,6 @@ def grasp_egg(arm, wc, bx, by, first, hx, hy):
         open_full(arm)
         m = mv([ex, ey, 0.90], arm, 'U', path='line')
     return False
-
-def wrist_egg(wc):
-    im = robo.image(wc).astype(int)
-    R, G, B = im[..., 0], im[..., 1], im[..., 2]
-    rb = R - B
-    m = (R > 140) & (G * 100 > 68 * R) & (rb > 20) & (rb < 120)
-    m[:, :120] = False
-    m[:, 520:] = False
-    rr, cc = np.nonzero(m)
-    if len(rr) == 0:
-        return 0, 0.0
-    return int(len(rr)), float(rr.mean())
 
 def seg_box(p, q, x0, x1, y0, y1):
     for k in range(21):
@@ -893,9 +886,9 @@ def carry_to(arm, tx, ty, hx, hy, gr=None):
     far = ty > hy
     wy = max(ty - 0.06, -0.25) if far else ty
     legs = []
-    if seg_box(p0, (tx, wy), hx - 0.125, hx + 0.125, hy - 0.005, hy + 0.17):
+    if seg_box(p0, (tx, wy), hx - HW[0], hx + HW[0], hy - FING_T, hy + 1.5 * HW[0]):
         s = 1.0 if p0[0] > hx else -1.0
-        legs.append((hx + s * 0.13, max(min(p0[1], hy - 0.01), -0.25)))
+        legs.append((hx + s * (HW[0] + FING_H), max(min(p0[1], hy - 0.01), -0.25)))
     if far:
         legs.append((tx, wy))
     m = None
@@ -1007,12 +1000,20 @@ GZ = [GRASP_Z]
 try:
     hb = holder_from_head()
     bk = None
-    for tr in range(4):
+    if ASTRA_MARKS:
+        K, T = head_cam()
+        col, row = ASTRA_MARKS[0]
+        bx, by = ray_z(K, T, row, col, metres('rim_z'))[:2]
+        if hb is None:
+            col, row = ASTRA_MARKS[1]
+            hb = ray_z(K, T, row, col, PLATE[0])[:2]
+    for tr in range(0 if ASTRA_MARKS else 4):
         bk = loc('woven basket', 'cam_head') or loc('basket', 'cam_head')
         if bk is not None:
             break
         time.sleep(3.0)
-    bx, by = bk.center_xyz[0], bk.center_xyz[1]
+    if not ASTRA_MARKS:
+        bx, by = bk.center_xyz[:2]
     if hb is None:
         hl = loc('white egg holder', 'cam_head')
         hb = (hl.center_xyz[0], hl.center_xyz[1] - 0.02)
@@ -1027,8 +1028,13 @@ try:
         hg = look_holder(arm, wc, hx, hy - 0.02)
     if hg is None:
 
-        P('cups NOT seen: guessing from the body outline')
-        CUPXY[:] = [(hx + kx * 0.25 * HW[0], hy + ky * 0.25 * HW[0]) for kx, ky in CUPS]
+        K, T = head_cam()
+        cups = grid4(find_cups(robo.image('cam_head'), K, T, hx, hy, PLATE[0]))
+        if cups is None:
+            raise RuntimeError('cup grid not visible')
+        hx, hy = np.mean([q[:2] for q in cups], axis=0)
+        by_sign = {(1 if q[0] > hx else -1, 1 if q[1] > hy else -1): q[:2] for q in cups}
+        CUPXY[:] = [by_sign[k] for k in CUPS]
     else:
         P('holder centre from cups (%.4f,%.4f), outline guess was (%.4f,%.4f)' % (hg[0], hg[1], hx, hy))
         hx, hy = hg
@@ -1109,11 +1115,9 @@ try:
                     P('  repair L -> cup %d %s rel %s env %d' % (kb, how, f3(fx), ENV[0]))
             hover_basket(arm, bx, by)
             continue
-        if ENV[0] > 520:
-            break
         if not got:
             fails += 1
-            if fails >= 2:
+            if ENV[0] > 520 or fails >= 2:
                 break
             continue
         eggs_left -= 1
@@ -1126,16 +1130,16 @@ try:
     p0 = robo.state().arm(arm).tcp_pos
     m = mv([p0[0], p0[1], 0.985], arm, 'l0', path='line')
     for pt in (55, 60, 50, 65):
-        m = robo.move_to([hx, hy + 0.10, 0.985], arm=arm, pitch=pt, yaw=0, roll=0)
+        m = robo.move_to([hx, hy + HW[0], PLATE[0] + 1.55 * HW[0]], arm=arm, pitch=pt, yaw=0, roll=0)
         note_steps(m)
         if m.ik_error or m.dist_to_target_m > 0.03:
             P('  lid over p%d %s %s' % (pt, f3(m.final_xyz), (m.ik_error or '')[:40]))
             continue
         g = grip(arm, robo.CLOSE)
-        m = mv([hx, hy + 0.145, 0.925], arm, 'l1', pitch=pt, yaw=0, roll=0, gripper=robo.CLOSE, path='line')
-        m = mv([hx, hy + 0.135, 0.895], arm, 'l2', pitch=pt, yaw=0, roll=0, gripper=robo.CLOSE, path='line')
-        m = mv([hx, hy + 0.035, 0.891], arm, 'l3', pitch=pt, yaw=0, roll=0, gripper=robo.CLOSE, path='line')
-        m = mv([hx, hy + 0.013, 0.976], arm, 'l4', pitch=pt, yaw=0, roll=0, gripper=robo.CLOSE, path='line')
+        m = mv([hx, hy + 1.25 * HW[0], PLATE[0] + HW[0]], arm, 'l1', pitch=pt, yaw=0, roll=0, gripper=robo.CLOSE, path='line')
+        m = mv([hx, hy + 1.15 * HW[0], PLATE[0] + 0.8 * HW[0]], arm, 'l2', pitch=pt, yaw=0, roll=0, gripper=robo.CLOSE, path='line')
+        m = mv([hx, hy + 0.3 * HW[0], PLATE[0] + 0.75 * HW[0]], arm, 'l3', pitch=pt, yaw=0, roll=0, gripper=robo.CLOSE, path='line')
+        m = mv([hx, hy + 0.1 * HW[0], PLATE[0] + 1.5 * HW[0]], arm, 'l4', pitch=pt, yaw=0, roll=0, gripper=robo.CLOSE, path='line')
         done = True
         break
     g = grip(arm, robo.OPEN)

@@ -2,18 +2,36 @@ import math
 import numpy as np
 import cv2
 
-TABLE_Z = 0.765
-T_TOP = 0.780
+TABLE_Z, T_TOP = PUSH_FIT['table'], PUSH_FIT['top']
 
-T_POLY = np.array([(-0.04, -0.03), (-0.02, -0.03), (-0.02, -0.01), (0.04, -0.01), (0.04, 0.01),
-                   (-0.02, 0.01), (-0.02, 0.03), (-0.04, 0.03)])
-PAD_POLY = np.array([(-0.042, -0.034), (-0.022, -0.034), (-0.022, -0.01), (0.042, -0.01), (0.042, 0.01),
-                     (-0.022, 0.01), (-0.022, 0.034), (-0.042, 0.034)])
-T_CENTROID_X = -0.010
-PAD_CENTROID_X = -0.0116
+def face(length, span, bar, stem):
+    x, y, h = length / 2, span / 2, stem / 2
+    return np.array([(-x,-y),(-x+bar,-y),(-x+bar,-h),(x,-h),
+                     (x,h),(-x+bar,h),(-x+bar,y),(-x,y)])
 
-TABLE_X = (-0.55, 0.55)
-TABLE_Y = (-0.40, 0.30)
+T_POLY = face(*PUSH_FIT['block'])
+PAD_POLY = face(*PUSH_FIT['pad'])
+tm, pm = (cv2.moments(p.astype(np.float32)) for p in (T_POLY, PAD_POLY))
+T_CENTROID_X = tm['m10'] / tm['m00']
+PAD_AREA = pm['m00']
+PAD_CENTROID_X = pm['m10'] / PAD_AREA
+PAD_SD = np.sqrt(np.sort([pm['mu20'], pm['mu02']]) / PAD_AREA)
+
+BASE = {arm: np.asarray(matrix) for arm, matrix in WORKSPACE['bases'].items()}
+MID = (BASE['left'][:2, 3] + BASE['right'][:2, 3]) / 2
+SIDE = BASE['right'][:2, 3] - BASE['left'][:2, 3]
+SIDE = SIDE / np.linalg.norm(SIDE)
+FORWARD = BASE['left'][:2, 0] + BASE['right'][:2, 0]
+FORWARD = FORWARD / np.linalg.norm(FORWARD)
+
+def base_distance(arm, xy):
+    return np.linalg.norm(np.asarray(xy) - BASE[arm][:2, 3], axis=-1)
+
+def workspace_visible(xy):
+    slack = np.linalg.norm(PAD_POLY, axis=1).max()
+    return np.logical_or.reduce([
+        base_distance(arm, xy) <= WORKSPACE['radius'][arm][1] + slack for arm in BASE
+    ])
 
 def wrap180(a):
     return (a + 180.0) % 360.0 - 180.0
@@ -109,16 +127,14 @@ def px_area_m2(K, E, r, c, z):
 
 def pad_regions(K, E, im, exclude, tol=10, step=4):
     H, W = im.shape[:2]
-    corners = np.array([[x, y, TABLE_Z] for x in TABLE_X for y in (TABLE_Y if x < 0 else TABLE_Y[::-1])])
-    q = project(K, E, corners)
-    roi = np.zeros((H, W), np.uint8)
-    cv2.fillPoly(roi, [np.round(q).astype(np.int32)], 1)
-    roi = roi.astype(bool) & ~exclude
+    rows, cols = np.mgrid[:H:step, :W:step]
+    xy = on_plane(K, E, rows.ravel(), cols.ravel(), TABLE_Z)
+    roi = workspace_visible(xy).reshape(rows.shape) & ~exclude[::step, ::step]
     sm = cv2.GaussianBlur(np.ascontiguousarray(im).astype(np.uint8), (3, 3), 0)
     done = np.zeros((H + 2, W + 2), np.uint8)
     out = []
     flags = 4 | cv2.FLOODFILL_MASK_ONLY | cv2.FLOODFILL_FIXED_RANGE | (1 << 8)
-    rr, cc = np.nonzero(roi[::step, ::step])
+    rr, cc = np.nonzero(roi)
     for r, c in zip(rr * step, cc * step):
         if done[r + 1, c + 1]:
             continue
@@ -136,11 +152,11 @@ def pad_regions(K, E, im, exclude, tol=10, step=4):
         ys, xs = np.nonzero(reg)
         cr, ccen = ys.mean(), xs.mean()
         area = n * px_area_m2(K, E, cr, ccen, TABLE_Z)
-        if not (0.6 * 0.00264 < area < 1.6 * 0.00264):
+        if not (0.6 * PAD_AREA < area < 1.6 * PAD_AREA):
             continue
         xy = on_plane(K, E, ys, xs, TABLE_Z)
         sd = np.sqrt(np.maximum(np.linalg.eigvalsh(np.cov(xy.T)), 0.0))
-        dev = abs(math.log(max(sd[0], 1e-6) / 0.01473)) + abs(math.log(max(sd[1], 1e-6) / 0.02502))
+        dev = abs(math.log(max(sd[0], 1e-6) / PAD_SD[0])) + abs(math.log(max(sd[1], 1e-6) / PAD_SD[1]))
         if dev > 0.6:
             continue
         out.append((reg, int(reg.sum()), (cr, ccen), dev))
@@ -198,7 +214,7 @@ def fit_shape(K, E, im, which, near=None, down=1, max_dist=0.08, exclude=None):
         c = xy.mean(0)
         if near is not None and math.hypot(c[0] - near[0], c[1] - near[1]) > max_dist:
             continue
-        if which == 'pad' and not (TABLE_X[0] < c[0] < TABLE_X[1] and TABLE_Y[0] < c[1] < TABLE_Y[1]):
+        if which == 'pad' and not workspace_visible(c):
             continue
         ext = xy.max(0) - xy.min(0)
         if ext.max() > 0.16 or ext.max() < 0.035:
@@ -247,9 +263,8 @@ import time
 
 T0_WALL = time.time()
 S_STEM = 0.006
-Z_ABOVE = 0.86
-Z_GRIP = 0.782
-BASE_X = {'left': -0.30, 'right': 0.30}
+Z_ABOVE = WORKSPACE['hover']
+Z_GRIP = WORKSPACE['grip']
 TOL_MM, TOL_DEG = 2.0, 1.5
 STEPS = [0]
 
@@ -262,24 +277,12 @@ def see_pad(T, camera='cam_head'):
     ex = t_silhouette(K, E, T, im.shape[:2]) if T is not None else None
     return fit_shape(K, E, im, 'pad', exclude=ex)
 
-def see_T_head():
-    T = see('T')
-    if T is not None and T['iou'] >= 0.85:
-        return T
-
-    best = None
-    for prompt in ('blue T-shaped block', 'red T-shaped block', 'T-shaped block'):
-        try:
-            L = robo.locate(prompt)
-        except Exception:
-            continue
-        if L.found and L.center_xyz is not None and (L.score or 0) > 0.5 and (best is None or L.score > best.score):
-            best = L
-    if best is not None:
-        T2 = see('T', near=(best.center_xyz[0], best.center_xyz[1]), max_dist=0.05)
-        if T2 is not None and (T is None or T2['iou'] > T['iou'] - 0.05):
-            return T2
-    return T
+def initial_fit(which, uv, exclude=None):
+    K, E = cam_of('cam_head')
+    im = robo.image('cam_head')
+    z = T_TOP if which == 'T' else TABLE_Z
+    xy = on_plane(K, E, [uv[1]], [uv[0]], z)[0]
+    return fit_shape(K, E, im, which, near=xy, max_dist=0.07, exclude=exclude)
 
 def used(r):
     try:
@@ -292,16 +295,13 @@ def unit(phi):
     return np.array([math.cos(math.radians(phi)), math.sin(math.radians(phi))])
 
 def j1_deg(arm, x, y):
-    return math.degrees(math.atan2(-(x - BASE_X[arm]), y + 0.45))
+    delta = np.array([x, y]) - BASE[arm][:2, 3]
+    local = BASE[arm][:2, :2].T @ delta
+    return math.degrees(math.atan2(local[1], local[0]))
 
 def reach_ok(arm, x, y, margin=0.0):
-
-    if not (-0.30 <= y <= -0.04):
-        return False
-    xmin = -0.06 if y <= -0.17 else -0.06 + (y + 0.17) / 0.07 * 0.05
-    if arm == 'right':
-        return xmin + margin <= x <= 0.60
-    return -0.60 <= x <= -xmin - margin
+    lo, hi = WORKSPACE['radius'][arm]
+    return lo + margin <= base_distance(arm, [x, y]) <= hi - margin
 
 def fmt(T):
     return None if T is None else '(%.4f, %.4f, %.1f iou %.2f)' % (T['x'], T['y'], T['phi'], T['iou'])
@@ -422,15 +422,26 @@ def clear_arm(arm):
             break
 
 def main():
-    T = see_T_head()
-    P = see_pad(T)
+    points = ASTRA_CENTRES
+    T = initial_fit('T', points[0]) if points else None
+    if T is None or T['iou'] < 0.85:
+        T = see('T')
+    P = None
+    if points:
+        K, E = cam_of('cam_head')
+        im = robo.image('cam_head')
+        exclude = t_silhouette(K, E, T, im.shape[:2]) if T else None
+        P = initial_fit('pad', points[1], exclude)
+    if P is None or P['iou'] < 0.85:
+        P = see_pad(T)
     say('head T', fmt(T), 'pad', fmt(P), None if P is None else P.get('ratio'))
     bad = T is None or P is None or T['iou'] < 0.85 or P['iou'] < 0.85 or not 0.8 < P.get('ratio', 1) < 1.15
     if bad:
 
-        for arm, x in (('left', -0.50), ('right', 0.50)):
-            move(arm, [x, -0.36, 0.94], pitch=70, yaw=0, path='auto')
-        T2 = see_T_head()
+        for arm, sign in (('left', -1), ('right', 1)):
+            park = BASE[arm][:2, 3] + sign * 0.20 * SIDE + 0.09 * FORWARD
+            move(arm, [*park, TABLE_Z + 0.17], pitch=70, yaw=0, path='auto')
+        T2 = see('T')
         P2 = see_pad(T2 if T2 is not None else T)
         say('aside T', fmt(T2), 'pad', fmt(P2))
         if T2 is not None and (T is None or T2['iou'] >= T['iou'] - 0.02):
@@ -446,14 +457,18 @@ def main():
     sP = np.array([P['x'], P['y']]) + S_STEM * unit(P['phi'])
     single = [a for a in ('left', 'right') if reach_ok(a, *sT, 0.01) and reach_ok(a, *sP, 0.01)]
     if single:
-        arms = [min(single, key=lambda a: abs(T['x'] - BASE_X[a]) + abs(P['x'] - BASE_X[a]))]
-        plan = [(arms[0], goal)]
+        arm = min(single, key=lambda a: base_distance(a, sT) + base_distance(a, sP))
+        plan = [(arm, goal)]
     else:
-        a1 = 'right' if T['x'] > 0 else 'left'
+        a1 = min(BASE, key=lambda a: base_distance(a, sT))
         a2 = 'left' if a1 == 'right' else 'right'
-        hy = float(np.clip((T['y'] + P['y']) / 2.0, -0.21, -0.14))
+        desired = (np.array([T['x'] + P['x'], T['y'] + P['y']]) / 2 - MID) @ FORWARD
+        lateral = np.linalg.norm(BASE[a1][:2, 3] - MID)
+        common_radius = min(bounds[1] for bounds in WORKSPACE['radius'].values())
+        forward_limit = math.sqrt(max(0, common_radius ** 2 - lateral ** 2))
+        handoff = MID + np.clip(desired, 0.6 * forward_limit, 0.85 * forward_limit) * FORWARD
         hphi = wrap180(T['phi'] + wrap180(P['phi'] - T['phi']) / 2.0)
-        plan = [(a1, {'x': 0.0, 'y': hy, 'phi': hphi}), (a2, goal)]
+        plan = [(a1, {'x': handoff[0], 'y': handoff[1], 'phi': hphi}), (a2, goal)]
     say('plan', [(a, '(%.3f, %.3f, %.0f)' % (g['x'], g['y'], g['phi'])) for a, g in plan])
     last = None
     for i, (arm, g) in enumerate(plan):
@@ -513,7 +528,7 @@ def main():
         cands = [a for a in ('left', 'right') if reach_ok(a, F['x'], F['y']) and reach_ok(a, goal['x'], goal['y'])]
         if not cands:
             return
-        arm = min(cands, key=lambda a: abs(goal['x'] - BASE_X[a]))
+        arm = min(cands, key=lambda a: base_distance(a, [goal['x'], goal['y']]))
         segment(arm, F, goal, 'late%d' % rnd)
 
 try:

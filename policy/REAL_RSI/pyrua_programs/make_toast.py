@@ -2,15 +2,19 @@ import math
 import numpy as np
 import cv2
 
-TOP = 0.894
-HALF_T = 0.0059
+TOP = 0.896
+BREAD_LENGTH = 0.105
+BREAD_HEIGHT = 0.107
+TOASTER_TOP = 0.926
+BODY_LENGTH, BODY_WIDTH = 0.210, 0.146
+HALF_T = 0.010 / 2
 PITCH = [0.025]
 PITCH_SEEN = []
 OPEN_G = 0.22
 REL_OPEN = 0.50
-HG = (0.002 + 0.109 * OPEN_G) / 2.0
+FREE_OPENING = [0.0, 0.22, 0.26, 0.28, 0.3, 0.5, 0.616, 1.0]
+FREE_GAP_M = [0.001035, 0.003412, 0.006254, 0.007429, 0.008861, 0.026845, 0.040626, 0.079333]
 DEPTH = 0.016
-CLEAR = 0.0045
 RIGHT_MIN_X = -0.15
 T0 = time.time()
 GAIN = np.ones(3)
@@ -22,16 +26,20 @@ def P(*a):
 def f3(v):
     return "(%.3f,%.3f,%.3f)" % tuple(float(x) for x in v[:3])
 
-USE_FRONT = False
 KEY_TAGS = ("descend", "fdescend", "lower", "seat", "lev-press", "fupright")
 
 def mv(arm, xyz, pitch=None, yaw=None, roll=None, grip=0, path="auto", tag=""):
+    global REMAINING
+    before = REMAINING
+    REMAINING = None
     xyz = [float(v) for v in xyz]
     try:
         r = robo.move_to(xyz, arm=arm, gripper=grip, pitch=pitch, yaw=yaw, roll=roll, path=path)
     except ValueError as e:
         P("mv", tag, "ValueError", e)
         return None
+    if before is not None and isinstance(r.steps_used, int) and r.steps_used >= 0:
+        REMAINING = max(0, before - r.steps_used)
     if r.reached and not r.blocked and tag not in KEY_TAGS:
         return r
     P("mv %s %s %s p%s y%s: ok=%s d=%.3f z=%.3f blk=%s %s st=%d%s" % (
@@ -58,8 +66,8 @@ def to_plane(rows, cols, K, E, z):
 def balanced(img):
     return np.clip(img.astype(np.float32) * GAIN[None, None, :], 0, 255)
 
-def bread_mask(img):
-    a = balanced(img)
+def bread_mask(img, balance=True):
+    a = balanced(img) if balance else img.astype(np.float32)
     R, G, B = a[..., 0], a[..., 1], a[..., 2]
     return ((G - B) > 28) & (G > 130) & (R > 150) & (R - G < 70)
 
@@ -89,9 +97,6 @@ def heading_of_yaw(yaw):
     a = math.radians(yaw)
     return np.array([-math.sin(a), math.cos(a)])
 
-RACK_X, RACK_Y = (-0.50, 0.10), (-0.30, 0.08)
-TOASTER_X, TOASTER_Y = (0.0, 0.55), (-0.30, 0.15)
-
 ALT_BREAD = []
 
 def head_rough():
@@ -117,8 +122,13 @@ def head_rough():
     except Exception as e:
         P("segment toaster failed", e)
     P("white balance gains", np.round(GAIN, 2))
+    hints = ASTRA_TOAST
+    if hints and STATE["bread"] is None:
+        projected = [to_plane([v], [u], K, E, z)[0, :2]
+                     for (u, v), z in zip(hints, (TOP, TOASTER_TOP))]
+        P("Astra rough centres", projected)
+        return projected[0], projected[1], TOASTER_TOP
     m = bread_mask(img)
-    m[390:, :] = False
     bread = None
     n, lab, stats, cent = cv2.connectedComponentsWithStats(m.astype(np.uint8))
     best = None
@@ -126,10 +136,8 @@ def head_rough():
         if stats[i, cv2.CC_STAT_AREA] < 60:
             continue
         rr, cc = np.nonzero(lab == i)
-        W = to_plane(rr, cc, K, E, 0.885)
+        W = to_plane(rr, cc, K, E, TOP)
         c = np.median(W[:, :2], 0)
-        if not (RACK_X[0] < c[0] < RACK_X[1] and RACK_Y[0] < c[1] < RACK_Y[1]):
-            continue
         sc = len(rr)
         if sc > 6000:
             continue
@@ -142,11 +150,9 @@ def head_rough():
         try:
             sg = robo.segment(prompt, "cam_head")
             if sg.found and sg.centroid is not None:
-                bp = robo.back_project(int(sg.centroid[0]), int(sg.centroid[1]), "cam_head")
-                xy = np.array(bp.xyz[:2], float)
-                if RACK_X[0] < xy[0] < RACK_X[1] and RACK_Y[0] < xy[1] < RACK_Y[1]:
-                    sam = xy
-                    break
+                v, u = sg.centroid
+                sam = to_plane([v], [u], K, E, TOP)[0, :2]
+                break
         except Exception as e:
             P("segment bread failed", e)
     P("bread colour blob", None if bread is None else np.round(bread, 3), "sam", None if sam is None else np.round(sam, 3))
@@ -167,30 +173,17 @@ def head_rough():
         c = np.array(s.center_xyz[:2], float)
         P("locate %s: c (%.3f,%.3f) top %s L %s W %s views %s score %s" % (
             prompt, c[0], c[1], s.top_z, s.length_m, s.width_m, s.views, s.score))
-        if TOASTER_X[0] < c[0] < TOASTER_X[1] and TOASTER_Y[0] < c[1] < TOASTER_Y[1]:
-            toaster, ztop = c, s.top_z
-            break
+        toaster, ztop = c, s.top_z
+        break
     if toaster is None:
-
-        wm, _ = white_mask(img)
-        wm[:90, :] = False
-        wm[335:, :] = False
-        wm = cv2.morphologyEx(wm.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-        nw, lw, sw, cw = cv2.connectedComponentsWithStats(wm)
-        bestw = None
-        for i in range(1, nw):
-            if sw[i, cv2.CC_STAT_AREA] < 1500:
-                continue
-            rr, cc = np.nonzero(lw == i)
-            W = to_plane(rr, cc, K, E, 0.93)[:, :2]
-            yf = float(np.percentile(W[:, 1], 97))
-            far = W[W[:, 1] > yf - 0.06]
-            xy = np.array([float(np.median(far[:, 0])), yf - 0.10])
-            if TOASTER_X[0] < xy[0] < TOASTER_X[1] and TOASTER_Y[0] < xy[1] < TOASTER_Y[1]:
-                if bestw is None or sw[i, cv2.CC_STAT_AREA] > bestw[0]:
-                    bestw = (sw[i, cv2.CC_STAT_AREA], xy)
-        if bestw is not None:
-            toaster = bestw[1]
+        mask, _ = white_mask(img)
+        mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        candidates = [i for i in range(1, count) if stats[i, cv2.CC_STAT_AREA] >= 1500
+                      and 0 not in stats[i, :2] and not on_border(labels == i)]
+        if candidates:
+            rr, cc = np.nonzero(labels == max(candidates, key=lambda i: stats[i, cv2.CC_STAT_AREA]))
+            toaster = np.median(to_plane(rr, cc, K, E, TOASTER_TOP)[:, :2], axis=0)
     P("head rough: bread", None if bread is None else np.round(bread, 3), "toaster",
       None if toaster is None else np.round(toaster, 3), "top guess", ztop)
     return bread, toaster, ztop
@@ -429,9 +422,9 @@ def toaster_see(img, K, E, z, box=None, prior=None, dbg=None):
         a, b = pair[1], pair[2]
         u = a["d"] + (b["d"] if float(a["d"] @ b["d"]) > 0 else -b["d"])
         u = u / np.linalg.norm(u)
-        if u[1] < 0:
-            u = -u
         cen = 0.5 * (a["c"] + b["c"])
+        if (cen - np.asarray(HOME_TCP["right"][:2])) @ u < 0:
+            u = -u
         out["pair"] = (a, b)
         if len(pair) > 3:
             out["cands"] = [a, b]
@@ -519,7 +512,7 @@ def toaster_see(img, K, E, z, box=None, prior=None, dbg=None):
 
 CAM_FWD = {60: 0.014, 45: 0.035}
 TIP = 0.013
-TABLE_Z = 0.765
+TABLE_Z = 0.768
 
 def toaster_look(center):
     for pitch, dy, z in ((45, -0.12, 1.08), (30, -0.15, 1.10), (45, -0.10, 1.04), (60, -0.05, 1.04)):
@@ -529,7 +522,7 @@ def toaster_look(center):
     return False
 
 def touch_top(xy, z0):
-    robo.set_gripper("right", robo.CLOSE)
+    command_gripper("right", robo.CLOSE)
     for pitch in (60, 45, 75):
         sp, cp = math.sin(math.radians(pitch)), math.cos(math.radians(pitch))
         g = np.asarray(xy, float) - TIP * cp * np.array([0.0, 1.0])
@@ -549,14 +542,14 @@ def touch_top(xy, z0):
             z = z2
         c = robo.state().right.tcp_pos
         mv("right", [c[0], c[1], c[2] + 0.06], grip=1, path="line", tag="touch-up")
-        robo.set_gripper("right", robo.OPEN)
+        command_gripper("right", robo.OPEN)
         if hit is None:
             P("touch: nothing felt down to %.3f" % z)
             return None
         top = hit - TIP * sp - 0.002 * cp
         P("touch: stopped at tcp z %.3f (pitch %d) -> top %.3f" % (hit, pitch, top))
         return top
-    robo.set_gripper("right", robo.OPEN)
+    command_gripper("right", robo.OPEN)
     return None
 
 def see_log(tag, s):
@@ -567,6 +560,58 @@ def see_log(tag, s):
         tag, [(round(c["c"][0], 3), round(c["c"][1], 3), round(c["L"], 3), round(c["W"], 3)) for c in s["cands"]],
         None if s.get("front") is None else round(s["front"], 3),
         None if s.get("tab") is None else {k: round(v, 3) for k, v in s["tab"].items()}))
+
+def head_slots(img, K, E, top, rough):
+    gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+    rr, cc = np.indices(gray.shape)
+    xy = to_plane(rr.ravel(), cc.ravel(), K, E, top)[:, :2].reshape(*gray.shape, 2)
+    region = np.linalg.norm(xy - rough, axis=2) < 0.85 * BODY_LENGTH
+    if not region.any():
+        return None
+    best = None
+    for threshold in np.percentile(gray[region], [12, 20, 30, 40, 50]):
+        contours, _ = cv2.findContours(((gray <= threshold) & region).astype(np.uint8),
+                                       cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        slots = []
+        for contour in contours:
+            if cv2.contourArea(contour) < 24:
+                continue
+            uv = contour[:, 0]
+            pts = xy[uv[:, 1], uv[:, 0]].astype(np.float32)
+            rect = cv2.minAreaRect(pts)
+            box = cv2.boxPoints(rect)
+            edges = np.roll(box, -1, axis=0) - box
+            lens = np.linalg.norm(edges, axis=1)
+            length, width = float(lens.max()), float(lens.min())
+            if not (0.75 * BREAD_LENGTH < length < BODY_LENGTH and
+                    HALF_T < width < 0.4 * length):
+                continue
+            fill = cv2.contourArea(pts) / (length * width)
+            if fill > 0.55:
+                slots.append(dict(c=np.array(rect[0]), L=length, W=width,
+                                  d=edges[lens.argmax()] / length))
+        for i, a in enumerate(slots):
+            for b in slots[i + 1:]:
+                delta = b["c"] - a["c"]
+                gap = np.linalg.norm(delta)
+                if (abs(a["d"] @ b["d"]) < 0.94 or abs(delta @ a["d"]) > 0.3 * gap or
+                    min(a["L"], b["L"]) < 0.70 * max(a["L"], b["L"]) or
+                    not max(a["W"], b["W"]) < gap < BODY_WIDTH / 2):
+                    continue
+                cen = (a["c"] + b["c"]) / 2
+                error = np.linalg.norm(cen - rough) + abs(a["L"] - b["L"])
+                if best is None or error < best[0]:
+                    best = error, a, b, cen
+    if best is None:
+        return None
+    _, a, b, cen = best
+    u = a["d"].copy()
+    if (cen - np.asarray(HOME_TCP["right"][:2])) @ u < 0:
+        u = -u
+    sl_front = -0.5 * max(a["L"], b["L"])
+    return dict(u=u, side=np.array([u[1], -u[0]]), cen=cen, pair=(a, b),
+                front=None, tab=None, sl_front=sl_front, seed=cen + (sl_front - 0.012) * u)
+
 
 def measure_toaster(rough, z_guess):
     center = np.array(rough, float)
@@ -595,9 +640,15 @@ def measure_toaster(rough, z_guess):
             break
         center = s["cen"]
     if see is None:
-        return None
+        img = robo.image("cam_head")
+        K, E = cam_mats("cam_head")
+        see = head_slots(img, K, E, z0, np.asarray(rough))
+        if see is None:
+            return None
+        shot = (img, K, E, None)
+        P("slot pair recovered from head RGB")
 
-    fr = see["front"] if see.get("front") is not None else see["sl_front"] - 0.04
+    fr = see["front"] if see.get("front") is not None else -BODY_LENGTH / 2
     s_t = 0.5 * (see["sl_front"] + fr)
     top = touch_top(see["cen"] + s_t * see["u"], z0)
     if top is not None and abs(top - z0) < 0.07:
@@ -610,9 +661,30 @@ def measure_toaster(rough, z_guess):
     else:
         top = z0
         SUMMARY.append("top not touched")
+    lever_sign = 0
+    if ASTRA_TOAST and len(ASTRA_TOAST) >= 3:
+        col, row = ASTRA_TOAST[2]
+        K, E = cam_mats("cam_head")
+        offset = to_plane([row], [col], K, E, top)[0, :2] - see["cen"]
+        along = float(offset @ see["u"])
+        if (0.55 * abs(see["sl_front"]) < abs(along) < BODY_LENGTH and
+                abs(offset @ see["side"]) < 0.45 * BODY_WIDTH):
+            lever_sign = np.sign(along)
+    if lever_sign > 0 or (lever_sign == 0 and see.get("tab") is None):
+        direction = -see["u"]
+        opposite = {"u": direction, "cen": see["cen"], "sl_front": see["sl_front"],
+                    "seed": see["cen"] + (see["sl_front"] - 0.012) * direction}
+        opposite_view = toaster_see(*shot[:3], top, shot[3], prior=opposite)
+        if lever_sign > 0 and (opposite_view is None or opposite_view.get("front") is None):
+            opposite_view = dict(opposite, front=None, tab=None,
+                                 side=np.array([direction[1], -direction[0]]))
+        if opposite_view is not None and (lever_sign > 0 or opposite_view.get("tab") is not None):
+            slots = see["pair"]
+            see = opposite_view
+            see["pair"] = slots
     u, side, cen = see["u"], see["side"], see["cen"]
     a, b = see["pair"]
-    front = see["front"] if see.get("front") is not None else see["sl_front"] - 0.045
+    front = see["front"] if see.get("front") is not None else -BODY_LENGTH / 2
     back = see.get("back", -front)
     tab = see.get("tab")
 
@@ -632,15 +704,17 @@ def measure_toaster(rough, z_guess):
             front = s3["front"]
             if s3.get("tab") is not None:
                 tab = s3["tab"]
-            elif tab is not None and abs(s3["front"] - see["front"]) > 0.012:
+            elif tab is not None and see.get("front") is not None and abs(s3["front"] - see["front"]) > 0.012:
                 tab = None
         break
     lx = -u
     ly = np.array([-lx[1], lx[0]])
     slots = sorted([np.asarray(a["c"], float), np.asarray(b["c"], float)], key=lambda q: q[0])
     fit = {"cen": cen, "u": u, "lx": lx, "ly": ly, "side": side, "slots": slots, "top": float(top),
-           "front": float(front), "L": float(back - front), "W": float(see.get("W") or 0.15),
+           "front": float(front), "L": float(back - front), "W": float(see.get("W") or BODY_WIDTH),
            "slot_d": float(abs((slots[1] - slots[0]) @ side)), "tab": tab}
+    if TOAST_RANDOM:
+        fit["slot_width"] = min(a["W"], b["W"])
     if tab is not None:
         lat = tab["t"] if abs(tab["t"]) < 0.015 else 0.0
 
@@ -656,7 +730,7 @@ def measure_toaster(rough, z_guess):
         fit["lever"][0], fit["lever"][1], fit["lever_seen"]))
     return fit
 
-PRESS = {"body": None, "table": None, "good": [], "n": {}, "pitches": [50, 35, 65]}
+PRESS = {"body": None, "table": None, "good": [], "n": {}, "pitches": [50, 35, 65], "side_tries": []}
 
 def press_lever(fit, variant=0):
     u = np.asarray(fit["u"], float)
@@ -667,14 +741,22 @@ def press_lever(fit, variant=0):
     tab = fit.get("tab")
     lat = tab["t"] if (tab is not None and abs(tab["t"]) < 0.015) else 0.0
     front = float(fit["front"])
-    robo.set_gripper("right", robo.CLOSE)
+    tab_ray = None
+    if ASTRA_TOAST and len(ASTRA_TOAST) >= 4:
+        col, row = ASTRA_TOAST[3]
+        K, E = cam_mats("cam_head")
+        origin = E[:3, 3]
+        ray = to_plane([row], [col], K, E, top)[0] - origin
+        if abs(ray[:2] @ u) > 0.02:
+            tab_ray = origin, ray
+    command_gripper("right", robo.CLOSE)
     st = robo.state().right.tcp_pos
     if st[2] < 1.0:
         mv("right", [st[0], st[1], 1.0], grip=1, path="line", tag="lev-up0")
 
     off0, step = 0.012, 0.004
     if tab is not None:
-        off0 = float(min(0.03, max(0.008, front - tab["near"])))
+        off0 = float(min(0.03, max(0.008, front - (0.65 * tab["near"] + 0.35 * tab["tip"]))))
         step = float(max(0.004, 0.25 * abs(tab["near"] - tab["tip"])))
 
     def next_off():
@@ -693,6 +775,12 @@ def press_lever(fit, variant=0):
     result = False
     for attempt in range(5):
         off = next_off()
+        pitch0 = PRESS["pitches"][0]
+        side_entry = (off is None and PRESS["body"] is not None and PRESS["table"] is not None
+                      and pitch0 not in PRESS["side_tries"])
+        if side_entry:
+            PRESS["side_tries"].append(pitch0)
+            off = max(0.0, PRESS["body"] - HALF_T)
         if off is None and len(PRESS["pitches"]) > 1:
 
             P("lever: no press point left between %.4f and %.4f at pitch %d" % (
@@ -708,6 +796,14 @@ def press_lever(fit, variant=0):
         for pitch in pitches:
             sp, cp = math.sin(math.radians(pitch)), math.cos(math.radians(pitch))
             tipxy = cen + (front - off) * u + lat * side
+            tab_z = None
+            if tab_ray is not None:
+                origin, ray = tab_ray
+                point = origin + ray * ((tipxy - origin[:2]) @ u) / (ray[:2] @ u)
+                if (TABLE_Z + 0.01 < point[2] < top and
+                        abs((point[:2] - cen) @ side) < 0.3 * fit["W"]):
+                    tipxy = point[:2]
+                    tab_z = point[2]
             g = tipxy - TIP * cp * u
             z_start = top + 0.012 + TIP * sp
             a = g - 0.045 * u
@@ -715,6 +811,15 @@ def press_lever(fit, variant=0):
                    tag="lev-a%d" % pitch)
             if not moved(r, 0.012):
                 continue
+            g = hover_fix("right", a, z_start + 0.03) + (g - a)
+            if side_entry:
+                z_entry = top - 0.20 * (top - TABLE_Z)
+                if tab_z is not None:
+                    z_entry = min(top, max(z_entry, tab_z + TIP))
+                z_start = z_entry + TIP * sp
+                r = mv("right", [a[0], a[1], z_start], grip=1, path="line", tag="lev-side")
+                if not moved(r, 0.01):
+                    continue
             r = mv("right", [g[0], g[1], z_start], grip=1, path="line", tag="lev-over")
             if not moved(r, 0.012):
                 mv("right", [a[0], a[1], z_start + 0.03], grip=1, path="line", tag="lev-out")
@@ -772,10 +877,7 @@ def press_lever(fit, variant=0):
             PRESS["good"].append(off)
         PRESS["n"][off] = PRESS["n"].get(off, 0) + 1
 
-        h0 = HOME_TCP.get("right")
-        if h0 is not None:
-            mv("right", [h0[0], h0[1], max(1.0, h0[2])], grip=-1, path="auto", tag="lev-home")
-        robo.home("both")
+        command_gripper("right", robo.OPEN)
         result = True
         break
     c = robo.state().right.tcp_pos
@@ -785,7 +887,7 @@ def press_lever(fit, variant=0):
 
 def find_bands(Pxy):
     best = None
-    for th in np.arange(-28.0, 28.1, 1.0):
+    for th in np.arange(-89.0, 91.0, 1.0):
         n = unit(th)
         s = Pxy @ n
         h, _ = np.histogram(s, bins=np.arange(s.min() - 0.002, s.max() + 0.003, 0.001))
@@ -827,8 +929,8 @@ def look_at(arm, xy, H=0.11, shift_ok=False):
     side = 90.0 if arm == "right" else -90.0
     st = robo.state().arm(arm)
     if abs(st.gripper - OPEN_G) > 0.03:
-        robo.set_gripper(arm, robo.CLOSE)
-        robo.set_gripper(arm, robo.OPEN, opening=OPEN_G)
+        command_gripper(arm, robo.CLOSE)
+        command_gripper(arm, robo.OPEN, opening=OPEN_G)
     for pitch, yaw, hh in ((60, side, H), (60, side, H - 0.025), (45, side, H), (60, 0.0, H), (45, 0.0, H)):
         hd = heading_of_yaw(yaw)
         if pitch == 60:
@@ -873,7 +975,45 @@ def box_bright_mask(img, cam):
     P("view: box fallback", box[:4], "otsu", thr, "px", int(m.sum()))
     return m
 
-def view(cam, centre, radius):
+def exterior_band(s, t, bands):
+    narrow = sorted([b for b in bands if b["len"] > .05 and b["w"] < .034], key=lambda b:b["s"])
+    if len(narrow) != 2:
+        return None
+    spacing = narrow[-1]["s"] - narrow[-2]["s"]
+    if not .018 < spacing < .032:
+        return None
+    wide = [b for b in bands if b["lo"] > narrow[-1]["hi"] and
+            BREAD_LENGTH*.7 < b["len"] < BREAD_LENGTH*1.3 and
+            PITCH[0]+HALF_T < b["w"] < 2*PITCH[0]+2*HALF_T]
+    if len(wide) != 1:
+        return None
+    b = wide[0]
+    edges = np.arange(s.min()-.002, s.max()+.003, .001)
+    density = np.convolve(np.histogram(s,edges)[0], np.ones(3)/3., mode="same")
+    centers = .5*(edges[:-1]+edges[1:])
+    inside = (b["lo"] < centers) & (centers < b["hi"])
+    peaks = [k for k in range(1,len(centers)-1) if inside[k] and
+             density[k] >= density[k-1] and density[k] > density[k+1] and
+             density[k] >= .8 * np.max(density[inside])]
+    # Peaks must continue the observed row at two consecutive slice spacings.
+    pairs = [(i,j) for i in peaks for j in peaks
+             if abs(centers[i]-narrow[-1]["s"]-PITCH[0]) < HALF_T and
+             abs(centers[j]-centers[i]-PITCH[0]) < HALF_T and
+             min(density[i:j+1]) < .6*min(density[i],density[j])]
+    if not pairs:
+        return None
+    i,j=max(pairs,key=lambda p:density[p[0]]+density[p[1]])
+    sc=centers[j]
+    sel=np.abs(s-sc)<HALF_T
+    if sel.sum()<60:
+        return None
+    lo,hi=np.percentile(t[sel],[3,97])
+    if not BREAD_LENGTH*.7 < hi-lo < BREAD_LENGTH*1.3:
+        return None
+    return dict(s=float(sc),t0=float(lo),t1=float(hi),lo=float(sc-HALF_T),hi=float(sc+HALF_T),w=2*HALF_T,len=float(hi-lo))
+
+
+def view(cam, centre, radius, inspect_outer=False):
     img = robo.image(cam)
     K, E = cam_mats(cam)
     m = bread_mask(img)
@@ -894,6 +1034,7 @@ def view(cam, centre, radius):
             P("view: few px near centre", len(W))
             return None
     th, n, u, s, t, bands = find_bands(W)
+    outer = exterior_band(s, t, bands) if inspect_outer else None
     bands = [b for b in bands if b["len"] > 0.05 and b["w"] < 0.034]
     if not bands and not FALLBACK[0]:
         FALLBACK[0] = True
@@ -914,7 +1055,7 @@ def view(cam, centre, radius):
         cam, th, camx, [(round(b["s"], 3), round(b["lo"], 3), round(b["hi"], 3), round(b["len"], 3)) for b in bands]))
     if not bands:
         return None
-    return {"th": th, "n": n, "u": u, "s": s, "t": t, "bands": bands, "cam_s": camx}
+    return {"th": th, "n": n, "u": u, "s": s, "t": t, "bands": bands, "cam_s": camx, "outer": outer}
 
 def band_centre(v, b):
     return b["s"] * v["n"] + 0.5 * (b["t0"] + b["t1"]) * v["u"]
@@ -976,14 +1117,14 @@ def measure_target(arm, guess, o, th0=0.0):
 
 GRASP_TRIES = ((0.0, 0.22, 0.016), (-0.0015, 0.26, 0.022), (0.0015, 0.26, 0.022), (-0.0025, 0.28, 0.026))
 PULL = 0.012
-GOOD_W = 0.0145
+REGULAR_LIFT_OPENING = 0.10
 LAST_DEPTH = [DEPTH]
 
 def set_open(arm, opening):
     st = robo.state().arm(arm)
     if abs(st.gripper - opening) > 0.03:
-        robo.set_gripper(arm, robo.CLOSE)
-        gg = robo.set_gripper(arm, robo.OPEN, opening=opening)
+        command_gripper(arm, robo.CLOSE)
+        gg = command_gripper(arm, robo.OPEN, opening=opening)
         P("opening now %.3f" % gg.opening)
 
 def hover_fix(arm, G, z):
@@ -1012,17 +1153,30 @@ def hover_fix(arm, G, z):
             1000 * float(np.linalg.norm(cmd - G)), 1000 * float(np.linalg.norm(G - c))))
     return cmd
 
+def bread_between_jaws(arm):
+    img = robo.image("cam_" + arm + "_wrist")
+    height, width = img.shape[:2]
+    jaws = img[int(.57 * height):int(.76 * height), int(.484 * width):int(.516 * width)]
+    red, green, blue = jaws.astype(np.float32).transpose(2, 0, 1)
+    warm = (red - blue > 24) & (red - green > 5) & (green > 65)
+    return bread_mask(jaws, balance=False).mean() >= 0.5 or warm.mean() >= 0.7
+
+
+def usable_contact(receipt, arm):
+    if not receipt.holding or not 0.01 < receipt.opening <= 0.20:
+        return False
+    return receipt.opening >= 0.05 or bread_between_jaws(arm)
+
+
 def grasp(arm, tgt, o, pitches, allow_pull=False, du=0.0, tries=None):
     th = tgt["th"]
     n = tgt["n"]
     yaw = wrap90(th)
-    edge = tgt["sc"] + o * HALF_T
     weak = None
     pfirst = None
     tl = GRASP_TRIES if tries is None else tries
     for attempt, (delta, opn, depth) in enumerate(tl):
-        hg = (0.002 + 0.109 * opn) / 2.0
-        sg = edge - o * (2 * HALF_T + CLEAR - hg) + o * delta
+        sg = tgt["sc"] + o * delta
         G = sg * n + (tgt["tm"] + du) * tgt["u"]
         set_open(arm, opn)
         pused = None
@@ -1042,83 +1196,33 @@ def grasp(arm, tgt, o, pitches, allow_pull=False, du=0.0, tries=None):
         z = robo.state().arm(arm).tcp_pos[2]
         if z > TOP - 0.006:
             P("grasp: blocked at %.3f (attempt %d)" % (z, attempt))
+            if (TOAST_RANDOM and z <= TOP) or (attempt == len(tl) - 1 and z < TOP + 0.022):
+                if bread_between_jaws(arm):
+                    pinch = command_gripper(arm, robo.CLOSE)
+                    if usable_contact(pinch, arm):
+                        LAST_DEPTH[0] = TOP - z
+                        WEAK[0] = True
+                        P("wrist-confirmed shallow grip opening", pinch.opening, "TCP z", z)
+                        return pused
+                    command_gripper(arm, robo.OPEN, opening=opn)
             mv(arm, [G[0], G[1], TOP + 0.03], path="line", tag="back")
             continue
-        g = robo.set_gripper(arm, robo.CLOSE)
-        P("grip %s p%d z %.3f att %d: holding=%s width=%s" % (arm, pused, z, attempt, g.holding, g.width_m))
-        WEAK[0] = False
-        if g.holding and g.width_m is not None and GOOD_W <= g.width_m < 0.03:
+        g = command_gripper(arm, robo.CLOSE)
+        P("grip %s p%d z %.3f att %d: holding=%s opening=%s" % (arm, pused, z, attempt, g.holding, g.opening))
+        if usable_contact(g, arm):
+            WEAK[0] = g.opening < REGULAR_LIFT_OPENING
             LAST_DEPTH[0] = depth
             return pused
-        if g.holding and g.width_m is not None and PINCH_MIN <= g.width_m < GOOD_W:
-
-            LAST_DEPTH[0] = depth
-            WEAK[0] = True
-            P("grasp: pinched (%.4f): kept, slow lift" % g.width_m)
-            return pused
-        if allow_pull and g.holding and g.width_m is not None and 0.004 < g.width_m < GOOD_W:
-
+        if allow_pull and g.holding and 0.01 < g.opening < 0.05:
             pl = G + o * PULL * n
-            r = mv(arm, [pl[0], pl[1], z], grip=1, path="line", tag="pull")
-            robo.set_gripper(arm, robo.OPEN, opening=opn)
+            mv(arm, [pl[0], pl[1], z], grip=1, path="line", tag="pull")
+            command_gripper(arm, robo.OPEN, opening=opn)
             st = robo.state().arm(arm)
             mv(arm, [st.tcp_pos[0], st.tcp_pos[1], TOP + 0.03], path="line", tag="pull-up")
             return "pulled"
-        if g.holding and g.width_m is not None and 0.004 < g.width_m < GOOD_W and attempt == len(tl) - 1:
-            LAST_DEPTH[0] = depth
-            P("grasp: keeping a narrow grip")
-            return pused
-        robo.set_gripper(arm, robo.OPEN, opening=opn)
+        command_gripper(arm, robo.OPEN, opening=opn)
         mv(arm, [G[0], G[1], TOP + 0.03], path="line", tag="back")
     return None
-
-def rz(a):
-    c, s_ = math.cos(a), math.sin(a)
-    return np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
-
-def ry(a):
-    c, s_ = math.cos(a), math.sin(a)
-    return np.array([[c, 0.0, s_], [0.0, 1.0, 0.0], [-s_, 0.0, c]])
-
-def rx(a):
-    c, s_ = math.cos(a), math.sin(a)
-    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s_], [0.0, s_, c]])
-
-def orient(p, y, r):
-    return rz(math.radians(90.0 + y)) @ ry(math.radians(p)) @ rx(math.radians(r))
-
-def wrap180(d):
-    while d > 180:
-        d -= 360
-    while d <= -180:
-        d += 360
-    return d
-
-def angles_of(R):
-    pt = R[:, 0]
-    pitch = math.degrees(math.asin(max(-1.0, min(1.0, -pt[2]))))
-    yaw = math.degrees(math.atan2(pt[1], pt[0])) - 90.0
-    base = orient(pitch, yaw, 0.0)
-    rest = base.T @ R
-    roll = math.degrees(math.atan2(rest[2, 1], rest[1, 1]))
-    return pitch, wrap180(yaw), wrap180(roll)
-
-def tilted(n2, u2, alpha_deg, p_deg):
-    a = math.radians(alpha_deg)
-    pp = math.radians(p_deg)
-    n3 = np.array([n2[0], n2[1], 0.0])
-    u3 = np.array([u2[0], u2[1], 0.0])
-    z3 = np.array([0.0, 0.0, 1.0])
-    up = math.cos(a) * z3 + math.sin(a) * n3
-    nn = math.cos(a) * n3 - math.sin(a) * z3
-    d = math.cos(pp) * u3 - math.sin(pp) * up
-    best = None
-    for jaw in (nn, -nn):
-        R = np.stack([d, jaw, np.cross(d, jaw)], 1)
-        ang3 = angles_of(R)
-        if best is None or abs(ang3[2]) < abs(best[2]):
-            best = ang3
-    return best, up
 
 def project(K, E, Q):
     o = E[:3, 3]
@@ -1130,201 +1234,7 @@ def project(K, E, Q):
     ok = (zc > 0.01) & (cols >= 0) & (cols < 639.5) & (rows >= 0) & (rows < 479.5)
     return rows, cols, ok
 
-FZ = np.arange(0.848, 0.8905, 0.002)
-FS = 0.0005
-
-def front_view(arm, tgt, o):
-    n, u = tgt["n"], tgt["u"]
-    sc, tm = tgt["sc"], tgt["tm"]
-    yaw = wrap90(yaw_of_heading(u))
-    if heading_of_yaw(yaw) @ u < 0:
-        yaw = wrap180(yaw + 180.0)
-    s_cam = sc - o * 0.012
-    cam = None
-    for pitch, back, z in ((5, 0.11, 0.895), (5, 0.08, 0.895), (20, 0.10, 0.92), (35, 0.10, 0.96), (50, 0.10, 1.00)):
-        xy = s_cam * n + (tm - 0.0585 - back) * u
-        r = mv(arm, [xy[0], xy[1], z], pitch=pitch, yaw=yaw, roll=0, path="auto", tag="front%d" % pitch)
-        if moved(r, 0.02) and r.orientation_error_deg < 6:
-            cam = "cam_%s_wrist" % arm
-            break
-    if cam is None:
-        return None
-    img = robo.image(cam)
-    K, E = cam_mats(cam)
-    P("KE", np.round(K[[0, 1, 0, 1], [0, 1, 2, 2]], 2).tolist(), np.round(E[:3, :4], 4).tolist(), "sc %.4f tm %.4f n %s" % (sc, tm, np.round(n, 4).tolist()))
-    out = analyze_front(img, K, E, sc, tm, n, u, o)
-    if out is not None:
-        out["cam"] = cam
-    return out
-
-def analyze_front(img, K, E, sc, tm, n, u, o):
-    S = sc + np.arange(-0.05, 0.05 + 1e-9, FS)
-    ns = len(S)
-    fy = tm - 0.0585
-    Q = []
-    for z in FZ:
-        for sv in S:
-            q = sv * n + fy * u
-            Q.append((q[0], q[1], z))
-    Q = np.array(Q)
-    rr, cc, ok = project(K, E, Q)
-    a = balanced(img).max(2)
-    V = np.full(len(Q), np.nan)
-    V[ok] = a[np.round(rr[ok]).astype(int), np.round(cc[ok]).astype(int)]
-    V = V.reshape(len(FZ), ns)
-    good = V[np.isfinite(V)]
-    if good.size < 200:
-        P("front: too few samples")
-        return None
-    thr, _ = cv2.threshold(np.clip(good, 0, 255).astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    B = np.nan_to_num(V, nan=0.0) > thr
-    rows = []
-    win = np.abs(S - (sc - o * 0.008)) < 0.035
-    for i, z in enumerate(FZ):
-        if not np.all(np.isfinite(V[i][win])):
-            continue
-        b = B[i].copy()
-
-        for j in range(1, ns - 1):
-            if b[j - 1] == b[j + 1] and b[j] != b[j - 1]:
-                b[j] = b[j - 1]
-        idx = np.nonzero(b)[0]
-        if len(idx) == 0:
-            continue
-        rel = (S - sc) * o
-        cand = [j for j in idx if -0.012 <= rel[j] <= 0.032]
-        if not cand:
-            continue
-        jt = max(cand, key=lambda j: rel[j])
-
-        step = -1 if o > 0 else 1
-        j = jt
-        while 0 <= j < ns and b[j] and abs(S[j] - S[jt]) < 0.03:
-            j += step
-        g0 = j
-        while 0 <= j < ns and not b[j] and abs(S[j] - S[g0]) < 0.03:
-            j += step
-        g1 = j
-        e_t = S[jt] + o * FS / 2
-        if 0 <= g1 < ns and g1 != g0 and abs(S[g0] - S[jt]) < 0.028:
-            gin, gout = S[g1] + o * FS / 2, S[g0] - o * FS / 2
-            rows.append((z, e_t, gout, gin))
-        else:
-            rows.append((z, e_t, None, None))
-    if len(rows) < 6:
-        P("front: few rows", len(rows), "thr", thr)
-        return None
-    Z = np.array([r[0] for r in rows])
-    ET = np.array([r[1] for r in rows])
-    kk = np.polyfit(Z - 0.87, ET, 1)
-    res = ET - np.polyval(kk, Z - 0.87)
-    keep = np.abs(res) < 0.0025
-    if keep.sum() >= 5:
-        kk = np.polyfit(Z[keep] - 0.87, ET[keep], 1)
-    gaps = [(r[0], r[2], r[3]) for r in rows if r[2] is not None]
-    out = {"thr": float(thr), "et": kk, "rows": rows, "gaps": gaps}
-    P("front %s: thr %.0f rows %d edge s(0.87) %.4f slope %.3f (lean %.1f deg); gaps %s" % (
-        "", thr, len(rows), kk[1], kk[0], math.degrees(math.atan(kk[0] * o)) * o,
-        [(round(z, 3), round(o * (go - gi) * 1000, 1)) for z, go, gi in gaps[::3]]))
-    return out
-
-def finger_t(h):
-    return 0.003 + 0.010 * max(0.0, h) / 0.036
-
-def front_grasp(arm, tgt, o, pitches):
-    fv = front_view(arm, tgt, o)
-    if fv is None:
-        return None
-    gaps = fv["gaps"]
-    if len(gaps) < 5:
-        P("front grasp: gap not seen")
-        return None
-    Z = np.array([g[0] for g in gaps])
-    GO = np.array([g[1] for g in gaps])
-    GI = np.array([g[2] for g in gaps])
-    W = o * (GO - GI)
-    C = 0.5 * (GO + GI)
-    kc = np.polyfit(Z - 0.87, C, 1)
-    res = C - np.polyval(kc, Z - 0.87)
-    keep = np.abs(res) < 0.002
-    if keep.sum() >= 4:
-        kc = np.polyfit(Z[keep] - 0.87, C[keep], 1)
-    slope = float(kc[0])
-    alpha = math.degrees(math.atan(slope))
-    if abs(alpha) > 25:
-        P("front grasp: lean %.1f implausible" % alpha)
-        return None
-    n, u = tgt["n"], tgt["u"]
-    opn = OPEN_G
-    hg = (0.002 + 0.109 * opn) / 2.0
-    tf_pad = finger_t(0.013)
-    zg = None
-    for pitch in pitches:
-        sp = math.sin(math.radians(pitch))
-        for zt in np.arange(0.856, 0.8865, 0.002):
-            ztip = zt - 0.013 * sp
-            if ztip < 0.846:
-                continue
-            ok = True
-            for z, w in zip(Z, W):
-                if z < ztip - 0.001:
-                    continue
-                need = finger_t((z - ztip) / max(sp, 0.3)) + 0.0015
-                if w < need:
-                    ok = False
-                    break
-            if ok:
-                zg = zt
-                break
-        if zg is not None:
-            break
-    P("front grasp: lean %.1f, gap widths %s -> grasp z %s" % (alpha, [round(1000 * w, 1) for w in W[::3]],
-                                                                None if zg is None else round(zg, 3)))
-    if zg is None:
-        return None
-    set_open(arm, opn)
-    for pitch in pitches:
-        (pp, yy, rr), up = tilted(n, u, alpha, pitch)
-        s_g = float(np.polyval(kc, zg - 0.87)) + o * (hg + tf_pad / 2.0)
-        G2 = s_g * n + tgt["tm"] * u
-        G = np.array([G2[0], G2[1], zg])
-        Hp = G + 0.045 * up
-        r = mv(arm, Hp, pitch=pp, yaw=yy, roll=rr, path="auto", tag="fhover%d" % pitch)
-        if not (moved(r, 0.012) and r.orientation_error_deg < 4):
-            continue
-        r = mv(arm, G, path="line", tag="fdescend")
-        z = robo.state().arm(arm).tcp_pos[2]
-        if z > zg + 0.006:
-            P("front grasp: blocked at %.3f (target %.3f)" % (z, zg))
-            mv(arm, Hp, path="line", tag="fback")
-            return None
-        LAST_GRASP[0] = (np.array(G2, float), float(z), pitch, wrap90(tgt["th"]))
-        g = robo.set_gripper(arm, robo.CLOSE)
-        P("fgrip %s p%d z %.3f: holding=%s width=%s" % (arm, pitch, z, g.holding, g.width_m))
-        if not (g.holding and g.width_m is not None and g.width_m > 0.006):
-            robo.set_gripper(arm, robo.OPEN, opening=opn)
-            mv(arm, Hp, path="line", tag="fback")
-            return None
-        c = np.array(robo.state().arm(arm).tcp_pos)
-        mv(arm, c + 0.06 * up, grip=1, path="line", tag="flift")
-        c = np.array(robo.state().arm(arm).tcp_pos)
-        mv(arm, [c[0], c[1], max(c[2], zg + 0.13)], grip=1, path="line", tag="frise")
-        st = robo.state().arm(arm)
-        if st.gripper < 0.02:
-            P("front grasp: lost on the lift")
-            return "lost"
-        c = st.tcp_pos
-        r = mv(arm, c, pitch=pitch, yaw=wrap90(tgt["th"]), roll=0, grip=1, path="auto", tag="fupright")
-        st = robo.state().arm(arm)
-        P("after front lift: opening %.3f tcp %s" % (st.gripper, f3(st.tcp_pos)))
-        if st.gripper < 0.02:
-            return "lost"
-        LAST_DEPTH[0] = TOP - zg
-        return pitch
-    return None
-
 WEAK = [False]
-PINCH_MIN = 0.006
 
 def lift(arm):
     st = robo.state().arm(arm)
@@ -1344,10 +1254,10 @@ def lift(arm):
 
 def slice_geometry(pg, pc):
     d = math.radians(pg - pc)
-    cdist = 0.058 - LAST_DEPTH[0]
+    cdist = BREAD_HEIGHT / 2 - LAST_DEPTH[0]
     off_h = cdist * math.sin(d)
     off_z = -cdist * math.cos(d)
-    low = off_z - (0.0585 * abs(math.sin(d)) + 0.058 * math.cos(d))
+    low = off_z - ((BREAD_LENGTH / 2) * abs(math.sin(d)) + BREAD_HEIGHT / 2 * math.cos(d))
     return off_h, off_z, low
 
 def gentle(arm, xyz, pc, yaw, tag):
@@ -1369,18 +1279,18 @@ def gentle(arm, xyz, pc, yaw, tag):
 REL_UP1 = 0.010
 
 def release(arm, fit):
-    robo.set_gripper(arm, robo.OPEN, opening=REL_OPEN)
+    command_gripper(arm, robo.OPEN, opening=REL_OPEN)
     st = robo.state().arm(arm)
     c = np.array(st.tcp_pos, float)
     mv(arm, [c[0], c[1], c[2] + REL_UP1], grip=0, path="line", tag="rel-up")
     wide = 1.0
     if len(STATE["used"]) > 0:
-        hg = float(fit.get("slot_d", 0.05)) - 0.017
-        wide = max(REL_OPEN, min(1.0, (2.0 * hg - 0.002) / 0.109))
+        hg = float(fit["slot_d"]) - 0.017
+        wide = max(REL_OPEN, float(np.interp(2.0 * hg, FREE_GAP_M, FREE_OPENING)))
     if wide >= 0.99:
-        robo.set_gripper(arm, robo.OPEN)
+        command_gripper(arm, robo.OPEN)
     else:
-        robo.set_gripper(arm, robo.OPEN, opening=wide)
+        command_gripper(arm, robo.OPEN, opening=wide)
     st = robo.state().arm(arm)
     c1 = np.array(st.tcp_pos, float)
     pr = math.radians(float(st.pitch))
@@ -1389,14 +1299,14 @@ def release(arm, fit):
     r = mv(arm, c1 - 0.03 * pdir, grip=0, path="line", tag="rel-back")
     c2 = np.array(robo.state().arm(arm).tcp_pos, float)
     mv(arm, [c2[0], c2[1], max(c2[2] + 0.01, c[2] + 0.08)], grip=0, path="line", tag="away")
-    robo.set_gripper(arm, robo.OPEN)
+    command_gripper(arm, robo.OPEN)
     P("release: wide %.2f back-out %s" % (wide, "ok" if moved(r, 0.01) else "no"))
 
 def tamp(arm, slot, fit):
     try:
         yaw = wrap90(ang(fit["ly"]))
         hd = heading_of_yaw(yaw)
-        robo.set_gripper(arm, robo.CLOSE)
+        command_gripper(arm, robo.CLOSE)
         ok = False
         for pitch in (60, 45):
             sp, cp = math.sin(math.radians(pitch)), math.cos(math.radians(pitch))
@@ -1407,7 +1317,7 @@ def tamp(arm, slot, fit):
                 ok = True
                 break
         if not ok:
-            robo.set_gripper(arm, robo.OPEN)
+            command_gripper(arm, robo.OPEN)
             return
         z_min = float(fit["top"]) + 0.004 + TIP * sp
         z = float(robo.state().arm(arm).tcp_pos[2])
@@ -1423,11 +1333,132 @@ def tamp(arm, slot, fit):
         P("tamp: fingertips from %.3f down to %.3f (toaster top %.3f)" % (z0 - TIP * sp, z - TIP * sp, fit["top"]))
         c = robo.state().arm(arm).tcp_pos
         mv(arm, [c[0], c[1], c[2] + 0.07], grip=1, path="line", tag="tamp-up")
-        robo.set_gripper(arm, robo.OPEN)
+        command_gripper(arm, robo.OPEN)
     except ValueError as e:
         P("tamp failed", e)
 
-def place(arm, slot, fit, pg):
+def carried_center(arm, tcp, fit):
+    xy = np.arange(-BREAD_LENGTH, BREAD_LENGTH, 0.004)
+    z = np.arange(-1.25 * BREAD_HEIGHT, 0.25 * BREAD_HEIGHT, 0.004)
+    points = np.array(np.meshgrid(xy, xy, z, indexing="ij")).reshape(3, -1).T
+    for cam in ("cam_head", "cam_" + arm + "_wrist"):
+        img = robo.image(cam)
+        K, E = cam_mats(cam)
+        mask = cv2.dilate(bread_mask(img).astype(np.uint8), np.ones((3, 3), np.uint8))
+        rows, cols, ok = project(K, E, points + tcp)
+        points = points[ok][mask[np.rint(rows[ok]).astype(int), np.rint(cols[ok]).astype(int)] > 0]
+        if len(points) < 50:
+            return None
+    normal = np.asarray(fit["ly"])
+    along = np.asarray(fit["u"])
+    lateral = points[:, :2] @ normal
+    longitudinal = points[:, :2] @ along
+    h = np.percentile(points[:, 2], [5, 95])
+    w = np.percentile(lateral, [5, 95])
+    ends = np.percentile(longitudinal, [2, 98])
+    if (h[1] - h[0] < 0.4 * BREAD_HEIGHT or w[1] - w[0] > 0.4 * BREAD_LENGTH or
+            not 0.55 * BREAD_LENGTH < ends[1] - ends[0] < 1.35 * BREAD_LENGTH):
+        return None
+    offset = np.mean(w) * normal + np.mean(ends) * along
+    if np.linalg.norm(offset) > 0.5 * BREAD_LENGTH:
+        return None
+    return offset
+
+
+def wrist_stripe_offset(img):
+    height, width = img.shape[:2]
+    red, green, blue = img.astype(np.float32).transpose(2, 0, 1)
+    mask = (red - blue > 18) & (green - blue > 10) & (green > 80) & (red > 95)
+    centres = []
+    for fraction in (0.35, 0.40, 0.45, 0.50):
+        row = int(height * fraction)
+        line = (mask[row - 2:row + 3].mean(axis=0) >= 0.6).astype(np.uint8)
+        line = cv2.morphologyEx(line[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8)).ravel()
+        edges = np.flatnonzero(np.diff(np.r_[0, line, 0].astype(int)))
+        candidates = [(left + right) / 2 for left, right in edges.reshape(-1, 2)
+                      if 0.018 * width < right - left < 0.15 * width and left > 0.25 * width and right < 0.75 * width]
+        if candidates:
+            centre = min(candidates, key=lambda x: abs(x - width / 2))
+            if abs(centre - width / 2) < 0.13 * width:
+                centres.append(centre)
+    if len(centres) < 3 or np.ptp(centres) > 0.035 * width:
+        return None
+    return float(np.median(centres) - width / 2)
+
+
+def slot_edge_offset(arm, slot, fit):
+    cam = "cam_" + arm + "_wrist"
+    img = robo.image(cam)
+    dx = wrist_stripe_offset(img)
+    if dx is None:
+        return None
+    K, E = cam_mats(cam)
+    h, w = img.shape[:2]
+    z = robo.state().arm(arm).tcp_pos[2] + LAST_DEPTH[0]
+    p = to_plane([0.425 * h], [0.5 * w + dx], K, E, z)[0, :2]
+    return float((p - slot) @ fit["ly"])
+
+
+def enter_second_slot(arm, g, slot, fit, low, target_z):
+    half_width = fit["slot_width"] / 2
+    rim = fit["top"] - low
+    last = slot_edge_offset(arm, slot, fit)
+    for z in (rim + half_width, max(target_z, rim - half_width)):
+        st = robo.state().arm(arm)
+        old_z = float(st.tcp_pos[2])
+        if z >= old_z:
+            continue
+        mv(arm, [g[0], g[1], z], grip=1, path="line", tag="approach-rim")
+        actual = robo.state().arm(arm)
+        now = slot_edge_offset(arm, slot, fit)
+        P("slot entry probe", z, actual.tcp_pos[2], last, now, actual.gripper)
+        if actual.gripper < 0.02:
+            return None
+        if last is not None:
+            if now is None:
+                mv(arm, [g[0], g[1], old_z], grip=1, path="line", tag="recover-edge")
+                return None
+            if abs(now) > half_width - HALF_T and abs(now) - abs(last) > HALF_T:
+                mv(arm, [g[0], g[1], old_z], grip=1, path="line", tag="clear-edge")
+                g = g - float(np.clip(now, -half_width, half_width)) * fit["ly"]
+                mv(arm, [g[0], g[1], old_z], grip=1, path="line", tag="center-edge")
+                mv(arm, [g[0], g[1], z], grip=1, path="line", tag="return-to-edge")
+                now = slot_edge_offset(arm, slot, fit)
+        last = now
+    return g
+
+
+def slot_visibly_empty(arm, slot, fit):
+    camera = "cam_" + arm + "_wrist"
+    img = robo.image(camera)
+    K, E = cam_mats(camera)
+
+    def strip(length, offsets):
+        along, across = np.meshgrid(np.linspace(-length, length, 15), offsets)
+        xy = slot + along.reshape(-1, 1) * fit["lx"] + across.reshape(-1, 1) * fit["ly"]
+        points = np.column_stack((xy, np.full(len(xy), fit["top"])))
+        row, col, valid = project(K, E, points)
+        if not valid.all():
+            return None
+        return img[np.rint(row).astype(int), np.rint(col).astype(int)].astype(float)
+
+    cavity = strip(.042, [-.004, 0., .004])
+    if cavity is None:
+        return False
+    red, green, blue = cavity.T
+    warm = (red - blue > 24) & (red - green > 5) & (green > 65)
+    if (cavity.max(1) < 95).mean() <= .8 or warm.mean() >= .05:
+        return False
+    brightness = []
+    for side in (-1, 0, 1):
+        pixels = strip(.038, np.array([-.002, 0., .002]) + side * .46 * fit["slot_d"])
+        if pixels is None:
+            return False
+        brightness.append(float(np.median(pixels.max(1))))
+    return min(brightness[0], brightness[2]) > brightness[1] + 35
+
+
+def place(arm, slot, fit, pg, from_handover=False, preferred_pitch=None):
     ly = fit["ly"]
     yaw = wrap90(ang(ly))
     hd = heading_of_yaw(yaw)
@@ -1436,6 +1467,8 @@ def place(arm, slot, fit, pg):
     cur = np.array(st.tcp_pos)
     yaw_g = st.yaw if st.pitch < 85 else None
     cands = [pg, 60, 45, 30, 20, 0] if arm == "left" else [pg, 60, 45, 30]
+    if TOAST_RANDOM and preferred_pitch in cands:
+        cands = [preferred_pitch] + cands
     seen = []
     for pc in cands:
         if pc in seen or pc > pg or (arm == "left" and pg - pc > 20):
@@ -1445,6 +1478,9 @@ def place(arm, slot, fit, pg):
         off_h, off_z, low = slice_geometry(pg, pc)
         g = np.asarray(slot) - off_h * hd
         zc = top_t + 0.018 - low
+        if TOAST_RANDOM and not from_handover:
+            corner = math.hypot(BREAD_HEIGHT, BREAD_LENGTH / 2)
+            zc = max(zc, top_t + corner + 2 * HALF_T)
         zsafe = TOP + 0.02 - low
         if pc != pg:
 
@@ -1459,14 +1495,25 @@ def place(arm, slot, fit, pg):
         zt = max(zc, zsafe)
         mid = 0.5 * (c[:2] + g)
         r = mv(arm, [c[0], c[1], max(c[2], min(zt, c[2] + 0.06))], grip=1, path="line", tag="rise")
-        if WEAK[0] and pc == pg:
-
+        slow = WEAK[0] and pc == pg
+        if slow:
             r = gentle(arm, [mid[0], mid[1], zt], pc, yaw, "mid%d" % pc)
-            r = gentle(arm, [g[0], g[1], zc], pc, yaw, "over%d" % pc)
         else:
             r = mv(arm, [mid[0], mid[1], zt], pitch=pc, yaw=yaw, roll=0, grip=1, path="auto", tag="mid%d" % pc)
+        if from_handover and moved(r, 0.012):
+            offset = carried_center(arm, np.array(robo.state().arm(arm).tcp_pos), fit)
+            if offset is not None:
+                P("carried slice relative to TCP (m)", offset)
+                g = np.asarray(slot) - offset
+        if slow:
+            r = gentle(arm, [g[0], g[1], zc], pc, yaw, "over%d" % pc)
+        else:
             r = mv(arm, [g[0], g[1], zc], pitch=pc, yaw=yaw, roll=0, grip=1, path="auto", tag="over%d" % pc)
         if not moved(r, 0.012):
+            if TOAST_RANDOM and (arm == "left" or WEAK[0]):
+                lateral = (np.array(robo.state().arm(arm).tcp_pos[:2]) - g) @ ly
+                if abs(lateral) > HALF_T:
+                    continue
             r = mv(arm, [g[0], g[1], zc - 0.02], pitch=pc, yaw=yaw, roll=0, grip=1, path="auto", tag="over%db" % pc)
             if not moved(r, 0.012):
                 continue
@@ -1474,19 +1521,38 @@ def place(arm, slot, fit, pg):
         if st.gripper < 0.02:
             P("place: slice lost during carry")
             return False
+        g = hover_fix(arm, g, st.tcp_pos[2])
         zr = top_t - 0.06 - low
         zr = max(zr, top_t + (0.018 if pc >= 50 else 0.02))
+        if TOAST_RANDOM and STATE["used"] and not from_handover and pc == pg:
+            g = enter_second_slot(arm, g, slot, fit, low, zr)
+            if g is None:
+                return False
         r = mv(arm, [g[0], g[1], zr], grip=1, path="line", tag="lower")
         z = robo.state().arm(arm).tcp_pos[2]
         if z > zr + 0.005:
 
             lxv = fit["lx"]
             best = (z, g)
-            for dv in ((0.003, 0.0), (-0.003, 0.0), (0.006, 0.0), (-0.006, 0.0), (0.0, 0.003), (0.0, -0.003),
-                       (0.009, 0.0), (-0.009, 0.0)):
+            if TOAST_RANDOM:
+                across = float((g - np.asarray(robo.state().arm(arm).tcp_pos[:2])) @ ly)
+                if (not from_handover and z + low <= top_t - 2 * HALF_T
+                        and abs(across) < fit["slot_width"] / 2 and bread_between_jaws(arm)):
+                    P("release after contact below the rim", z + low, top_t, across)
+                    release(arm, fit)
+                    return True
+            probes = [(0.003, 0.0), (-0.003, 0.0), (0.006, 0.0), (-0.006, 0.0),
+                      (0.0, 0.003), (0.0, -0.003), (0.009, 0.0), (-0.009, 0.0)]
+            if TOAST_RANDOM and abs(across) > HALF_T / 2:
+                limit = min(0.25 * fit["slot_d"], 0.5 * fit["slot_width"])
+                probes.insert(0, (0., float(np.clip(across, -limit, limit))))
+            for dv in probes:
                 gg = g + dv[0] * lxv + dv[1] * ly
-                mv(arm, [best[1][0], best[1][1], best[0] + 0.012], grip=1, path="line", tag="nudge-up")
-                mv(arm, [gg[0], gg[1], best[0] + 0.012], grip=1, path="line", tag="nudge-side")
+                clear_z = best[0] + 0.012
+                if TOAST_RANDOM and not from_handover:
+                    clear_z = max(zc, clear_z)
+                mv(arm, [best[1][0], best[1][1], clear_z], grip=1, path="line", tag="nudge-up")
+                mv(arm, [gg[0], gg[1], clear_z], grip=1, path="line", tag="nudge-side")
                 r = mv(arm, [gg[0], gg[1], zr], grip=1, path="line", tag="nudge-down")
                 z2 = robo.state().arm(arm).tcp_pos[2]
                 if z2 < best[0] - 0.002:
@@ -1510,6 +1576,9 @@ def place(arm, slot, fit, pg):
                 z = z2 + 0.003
         P("release at z %.3f (target %.3f) pitch %d" % (z, zr, pc))
         release(arm, fit)
+        if not TOAST_RANDOM and slot_visibly_empty(arm, slot, fit):
+            P("wrist sees empty slot after withdrawal", slot)
+            return None
         return True
     P("place: no reachable pose over the slot")
     return False
@@ -1525,9 +1594,9 @@ def left_place_pitch(slot, fit):
         zc = fit["top"] + 0.018 - low
         r = mv("left", [slot[0], slot[1], zc], pitch=p, yaw=yaw, roll=0, path="auto", tag="reach%d" % p)
         if moved(r, 0.012) and r.orientation_error_deg < 5:
-            safe_home("left")
+            park_arm("left")
             return p
-    safe_home("left")
+    park_arm("left")
     return None
 
 def put_back(arm):
@@ -1539,40 +1608,29 @@ def put_back(arm):
     mv(arm, [c[0], c[1], max(c[2], TOP + 0.08)], grip=1, path="line", tag="pb-up")
     mv(arm, [G[0], G[1], TOP + 0.08], pitch=p, yaw=yaw, roll=0, grip=1, path="auto", tag="pb-over")
     mv(arm, [G[0], G[1], z + 0.004], grip=1, path="line", tag="pb-down")
-    robo.set_gripper(arm, robo.OPEN, opening=0.26)
+    command_gripper(arm, robo.OPEN, opening=0.26)
     st = robo.state().arm(arm)
     mv(arm, [st.tcp_pos[0], st.tcp_pos[1], TOP + 0.06], path="line", tag="pb-away")
     P("put the slice back")
 
-def safe_home(arm):
-    arms = ("left", "right") if arm == "both" else (arm,)
-    for a in arms:
+def park_arm(arm):
+    for a in (("left", "right") if arm == "both" else (arm,)):
         c = robo.state().arm(a).tcp_pos
         if c[2] < 1.0:
-            mv(a, [c[0], c[1], min(1.05, c[2] + 0.08)], path="line", tag="up-home")
-        h0 = HOME_TCP.get(a)
-        c = robo.state().arm(a).tcp_pos
-        if h0 is not None and math.hypot(c[0] - h0[0], c[1] - h0[1]) > 0.05:
-            mv(a, [h0[0], h0[1], max(1.0, h0[2], min(c[2], 1.05))], path="auto", tag="to-home")
-    h = None
-    for _ in range(3):
-        h = robo.home(arm)
-        if h.reached:
-            return
-    if h is not None:
-        P("home %s not reached: joint error %.3f" % (arm, h.max_joint_error_rad))
-        SUMMARY.append("home %s err %.3f" % (arm, h.max_joint_error_rad))
+            mv(a, [c[0], c[1], min(1.05, c[2] + 0.08)], path="line", tag="park-lift")
+        origin = HOME_TCP[a]
+        # Withdraw above the near side of the workspace with the wrist facing down.
+        target = [origin[0], origin[1], origin[2] + BREAD_HEIGHT]
+        mv(a, target, pitch=60, yaw=0, roll=0, tag="park")
 
 HANDOVER = True
 HO_S = (-0.08, -0.17)
 HO_DU = -0.045
 HO_D_MIN = 0.042
-HO_H = 0.111
-HO_H_END = 0.1097
 HO_PL = (45, 60, 30)
 HO_PR = 60
 HO_REACH = {}
-HO_W = [0.0]
+
 
 def left_slot_pitch(fit, used):
     free = [i for i in range(len(fit["slots"])) if i not in used]
@@ -1594,8 +1652,8 @@ def ho_spot(fit):
     lx = np.asarray(fit["lx"], float)
     ly = np.asarray(fit["ly"], float)
     cen = np.asarray(fit["cen"], float)
-    L = max(float(fit.get("L", 0.24)), 0.24)
-    W = max(float(fit.get("W", 0.15)), 0.15)
+    L = float(fit["L"])
+    W = float(fit["W"])
     xmin = cen[0] - 0.5 * (L * abs(lx[0]) + W * abs(ly[0]))
     return (min(HO_S[0], xmin - 0.12), HO_S[1])
 
@@ -1620,7 +1678,6 @@ def handover(fit, tgt, used):
         return "nograsp"
     G, z_g, pused, yaw_g = LAST_GRASP[0]
     weak = WEAK[0]
-    HO_W[0] = float(robo.state().arm("left").gripper) * 0.109 + 0.002
     if not lift("left"):
         return "liftlost"
     depth_g = (TOP - 0.0015) - z_g
@@ -1643,8 +1700,8 @@ def handover(fit, tgt, used):
         ho_turn_back_and_put(pg, yaw_g)
         return "back"
 
-    below = HO_H_END - depth_g
-    zt = 0.765 + below
+    below = BREAD_HEIGHT - depth_g
+    zt = TABLE_Z + below
     mv("left", [S[0], S[1], zt + 0.02], grip=1, path="line", tag="ho-down")
     r = mv("left", [S[0], S[1], zt - 0.008], grip=1, path="line", tag="ho-set")
     st = robo.state().arm("left")
@@ -1654,7 +1711,7 @@ def handover(fit, tgt, used):
         P("ho: slice lost at the set-down")
         return "lost"
 
-    ztop = 0.765 + HO_H
+    ztop = TABLE_Z + BREAD_HEIGHT
     xg = lc[0] + d_est
     yg = lc[1]
     zg = ztop - 0.020
@@ -1671,34 +1728,34 @@ def handover(fit, tgt, used):
                 break
         r = mv("right", [xg, yg + dy, zg + dz], path="line", tag="ho-r-down")
         zr = robo.state().arm("right").tcp_pos[2]
-        g = robo.set_gripper("right", robo.CLOSE)
-        P("ho: right grip try %d z %.3f (target %.3f): holding=%s width=%s" % (k, zr, zg + dz, g.holding, g.width_m))
-        if g.holding and g.width_m is not None and g.width_m >= PINCH_MIN:
-            held = (g.width_m, zr)
+        g = command_gripper("right", robo.CLOSE)
+        P("ho: right grip try %d z %.3f (target %.3f): holding=%s opening=%s" % (k, zr, zg + dz, g.holding, g.opening))
+        if usable_contact(g, "right"):
+            held = (g.opening, zr)
             break
-        robo.set_gripper("right", robo.OPEN, opening=0.30)
+        command_gripper("right", robo.OPEN, opening=0.30)
         mv("right", [xg, yg + dy, zg + 0.05], path="line", tag="ho-r-back")
     if held is None:
-        robo.set_gripper("right", robo.OPEN)
-        safe_home("right")
+        command_gripper("right", robo.OPEN)
+        park_arm("right")
         ho_turn_back_and_put(pg, yaw_g)
         return "back"
 
-    robo.set_gripper("left", robo.OPEN)
+    command_gripper("left", robo.OPEN)
     c = robo.state().arm("left").tcp_pos
     mv("left", [c[0], c[1], c[2] + 0.04], path="line", tag="ho-l-up")
     mv("left", [c[0] - 0.10, c[1] - 0.02, c[2] + 0.07], path="line", tag="ho-l-back")
     mv("left", [-0.25, -0.20, 1.0], pitch=30, yaw=0, roll=0, path="auto", tag="ho-l-park")
-    safe_home("left")
+    park_arm("left")
     LAST_DEPTH[0] = max(0.012, min(0.03, ztop - held[1]))
-    WEAK[0] = held[0] < GOOD_W
+    WEAK[0] = held[0] < REGULAR_LIFT_OPENING
     if not lift("right"):
         P("ho: lost on the right lift")
         return "lost"
     free = [i for i in range(len(fit["slots"])) if i not in used]
     si = max(free, key=lambda i: fit["slots"][i][0])
-    ok = place("right", fit["slots"][si], fit, HO_PR)
-    SUMMARY.append("ho grip L%.3f R%.3f %s" % (HO_W[0], held[0], "placed" if ok else "not placed"))
+    ok = place("right", fit["slots"][si], fit, HO_PR, from_handover=True)
+    SUMMARY.append("ho right opening %.3f %s" % (held[0], "placed" if ok else "not placed"))
     if ok:
         used.append(si)
         return "placed"
@@ -1706,8 +1763,19 @@ def handover(fit, tgt, used):
 
 def slice_pass(fit, bread_xy, used, placed, rnd):
 
-    cam = look_at("left", bread_xy, H=0.16, shift_ok=True)
-    ov = view(cam, bread_xy, 0.15) if cam else None
+    ov = None
+    anchor = STATE.get("rack_anchor")
+    if not TOAST_RANDOM and rnd and anchor is not None and np.linalg.norm(bread_xy - anchor) > BREAD_LENGTH:
+        cam = look_at("left", anchor, H=0.16, shift_ok=True)
+        observed = view(cam, anchor, 0.15) if cam else None
+        if observed is not None:
+            centres = [band_centre(observed, b) for b in observed["bands"]]
+            if len(centres) >= 2 and np.linalg.norm(np.median(centres, axis=0) - anchor) < BREAD_LENGTH:
+                P("rack reobserved at prior band centre", anchor, "bands", len(centres))
+                ov = observed
+    if ov is None:
+        cam = look_at("left", bread_xy, H=0.16, shift_ok=True)
+        ov = view(cam, bread_xy, 0.15, inspect_outer=(not TOAST_RANDOM and rnd == 0)) if cam else None
     if ov is None:
         for alt in list(ALT_BREAD):
             P("no rack at (%.3f,%.3f): the other candidate (%.3f,%.3f)" % (bread_xy[0], bread_xy[1], alt[0], alt[1]))
@@ -1717,7 +1785,7 @@ def slice_pass(fit, bread_xy, used, placed, rnd):
                 ALT_BREAD[:] = [np.asarray(bread_xy, float)]
                 STATE["bread"] = np.asarray(alt, float)
                 break
-    safe_home("left")
+    park_arm("left")
     if ov is None:
         P("no rack view")
         return placed
@@ -1735,10 +1803,13 @@ def slice_pass(fit, bread_xy, used, placed, rnd):
     if len(cents) >= 3:
         d = np.diff([float(c @ n) for c in cents])
         if 0.018 < float(np.median(d)) < 0.032:
+            if not TOAST_RANDOM and STATE.get("rack_anchor") is None:
+                STATE["rack_anchor"] = np.median(cents, axis=0)
             PITCH_SEEN.append(float(np.median(d)))
             PITCH[0] = float(np.median(PITCH_SEEN))
             P("overview slice spacing %.4f" % PITCH[0])
     ends = {"right": np.asarray(cents[-1], float), "left": np.asarray(cents[0], float)}
+    outer = band_centre(ov, ov["outer"]) if ov.get("outer") is not None else None
     taken = {"right": 0, "left": 0}
     failed = {}
     tries = 0
@@ -1754,7 +1825,8 @@ def slice_pass(fit, bread_xy, used, placed, rnd):
         if rnd >= 2:
             order = order[::-1]
         done = False
-        for arm in order:
+        for rack_end in order:
+            arm = rack_end
             if taken["right"] + taken["left"] >= 3:
                 break
             if failed.get(arm, 0) >= 2:
@@ -1762,46 +1834,45 @@ def slice_pass(fit, bread_xy, used, placed, rnd):
             if rnd > 0 and steps_left() < RESERVE + PER_SLICE:
                 P("repair: %d steps left, stop" % steps_left())
                 return placed
-            if arm == "left" and far and HANDOVER and failed.get("ho", 0) < 2:
+            if arm == "left" and far and HANDOVER and failed.get("ho", 0) < 2 and left_slot_pitch(fit, used) is None:
 
-                if True:
-                    if steps_left() < RESERVE + 280:
-                        P("ho: %d steps left, stop" % steps_left())
-                        return placed
-                    tries += 1
-                    P("--- slice %d: hand-over, left arm takes the right end (%.3f,%.3f)" % (k, ends["right"][0], ends["right"][1]))
-                    tgt = measure_target("left", ends["right"], 1.0, th)
-                    if tgt is None:
-                        failed["ho"] = failed.get("ho", 0) + 1
-                        safe_home("left")
-                        continue
-                    res = handover(fit, tgt, used)
-                    P("ho result:", res)
-                    SUMMARY.append("ho " + res)
-                    if res == "placed":
-                        placed += 1
-                        taken["left"] += 1
-                        ends["right"] = tgt["T"] - PITCH[0] * tgt["n"]
-                        safe_home("right")
-                        k += 1
-                        done = True
-                        break
-                    robo.set_gripper("left", robo.OPEN)
-                    safe_home("left")
-                    if res == "nograsp":
-                        failed["ho"] = failed.get("ho", 0) + 1
-                        continue
-                    if res in ("liftlost", "back"):
-                        failed["ho"] = failed.get("ho", 0) + 1
-                        done = True
-                        break
+                if steps_left() < RESERVE + 280:
+                    P("ho: %d steps left, stop" % steps_left())
+                    return placed
+                tries += 1
+                P("--- slice %d: hand-over, left arm takes the right end (%.3f,%.3f)" % (k, ends["right"][0], ends["right"][1]))
+                tgt = measure_target("left", ends["right"], 1.0, th)
+                if tgt is None:
                     failed["ho"] = failed.get("ho", 0) + 1
+                    park_arm("left")
+                    continue
+                res = handover(fit, tgt, used)
+                P("ho result:", res)
+                SUMMARY.append("ho " + res)
+                if res == "placed":
+                    placed += 1
                     taken["left"] += 1
                     ends["right"] = tgt["T"] - PITCH[0] * tgt["n"]
-                    robo.set_gripper("right", robo.OPEN)
-                    safe_home("right")
+                    park_arm("right")
+                    k += 1
                     done = True
                     break
+                command_gripper("left", robo.OPEN)
+                park_arm("left")
+                if res == "nograsp":
+                    failed["ho"] = failed.get("ho", 0) + 1
+                    continue
+                if res in ("liftlost", "back"):
+                    failed["ho"] = failed.get("ho", 0) + 1
+                    done = True
+                    break
+                failed["ho"] = failed.get("ho", 0) + 1
+                taken["left"] += 1
+                ends["right"] = tgt["T"] - PITCH[0] * tgt["n"]
+                command_gripper("right", robo.OPEN)
+                park_arm("right")
+                done = True
+                break
             if arm == "left" and far and HANDOVER and failed.get("ho", 0) >= 2 and left_slot_pitch(fit, used) is None:
                 continue
             tries += 1
@@ -1809,71 +1880,84 @@ def slice_pass(fit, bread_xy, used, placed, rnd):
             guess = ends[arm]
             P("--- slice %d: %s arm, guess (%.3f,%.3f)" % (k, arm, guess[0], guess[1]))
             LEFT_LOOKED[0] = False
-            tgt = measure_target(arm, guess, o, th)
+            tgt = None
+            if arm == "right" and outer is not None:
+                checked = measure_target(arm, outer, o, th)
+                if (checked is not None and np.linalg.norm(checked["T"] - outer) < .5*PITCH[0]
+                        and abs(wrap90(checked["th"] - th)) <= 10):
+                    tgt = checked
+                    P("right wrist confirmed outer crust", checked["T"])
+                else:
+                    P("right wrist could not confirm outer crust")
+                outer = None
+            if tgt is None:
+                tgt = measure_target(arm, guess, o, th)
             if LEFT_LOOKED[0]:
-                safe_home("left")
+                park_arm("left")
             if tgt is None:
                 failed[arm] = failed.get(arm, 0) + 2
-                safe_home(arm)
+                park_arm(arm)
                 continue
             pitches = (60, 45, 75, 90)
             if arm == "left":
                 free = [i for i in range(len(fit["slots"])) if i not in used]
                 if free:
-                    sl = fit["slots"][min(free, key=lambda i: fit["slots"][i][0])]
-                    pl = left_place_pitch(sl, fit)
+                    pl = left_slot_pitch(fit, used)
                     if pl is not None:
                         pitches = (pl,) + tuple(q for q in (60, 45, 75, 90, 30) if q != pl and q >= pl)
                         P("left arm: slot reachable at pitch %d -> grasp pitches %s" % (pl, pitches))
+                    elif not TOAST_RANDOM and rnd == 0:
+                        # Keep the outer-edge approach measured by the left camera.
+                        # Reconfirm the same slice from the arm that can deliver it.
+                        park_arm("left")
+                        original = tgt
+                        tgt = measure_target("right", original["T"], o, original["th"])
+                        if (tgt is None or np.linalg.norm(tgt["T"] - original["T"]) >= 0.5 * PITCH[0]
+                                or abs(wrap90(tgt["th"] - original["th"])) > 10):
+                            P("cross-arm observation: no matching slice")
+                            park_arm("right")
+                            failed["left"] = 2
+                            continue
+                        arm = "right"
+                        pitches = (60,)
+                        P("cross-arm observation: matched slice, right 60-degree approach")
                     elif rnd > 0:
 
                         P("repair: left arm cannot reach a free slot, skip it")
                         failed["left"] = 2
                         tries -= 1
                         continue
-            pg = front_grasp(arm, tgt, o, pitches) if USE_FRONT else None
-            if pg == "lost":
-                P("lost after the front lift: retry the same slice")
-                failed[arm] = failed.get(arm, 0) + 1
-                robo.set_gripper(arm, robo.OPEN)
-                safe_home(arm)
-                ends[arm] = tgt["T"]
-                done = True
-                break
-            if pg is not None:
-                lifted = True
-            else:
-                lifted = False
-                pg = grasp(arm, tgt, o, pitches, allow_pull=False)
+            pg = grasp(arm, tgt, o, pitches, allow_pull=False)
             if pg == "pulled":
                 tgt2 = measure_target(arm, tgt["T"] + o * 0.006 * tgt["n"], o, th)
                 pg = grasp(arm, tgt2, o, pitches) if tgt2 is not None else None
                 if tgt2 is not None:
                     tgt = tgt2
             if pg is None:
-                failed[arm] = failed.get(arm, 0) + 1
-                robo.set_gripper(arm, robo.OPEN)
-                safe_home(arm)
+                failed[rack_end] = failed.get(rack_end, 0) + 1
+                command_gripper(arm, robo.OPEN)
+                park_arm(arm)
                 continue
-            if not lifted and not lift(arm):
+            if not lift(arm):
                 P("lost after lift: retry the same slice")
-                failed[arm] = failed.get(arm, 0) + 1
-                robo.set_gripper(arm, robo.OPEN)
-                safe_home(arm)
-                ends[arm] = tgt["T"]
+                failed[rack_end] = failed.get(rack_end, 0) + 1
+                command_gripper(arm, robo.OPEN)
+                park_arm(arm)
+                ends[rack_end] = tgt["T"]
                 done = True
                 break
-            taken[arm] += 1
-            ends[arm] = tgt["T"] - o * PITCH[0] * tgt["n"]
+            taken[rack_end] += 1
+            ends[rack_end] = tgt["T"] - o * PITCH[0] * tgt["n"]
             free = [i for i in range(len(fit["slots"])) if i not in used]
             si = min(free, key=lambda i: fit["slots"][i][0]) if arm == "left" else max(free, key=lambda i: fit["slots"][i][0])
-            ok = place(arm, fit["slots"][si], fit, pg)
-            if not ok and robo.state().arm(arm).gripper > 0.02:
+            tested_pitch = HO_REACH.get(si) if TOAST_RANDOM and arm == "left" else None
+            ok = place(arm, fit["slots"][si], fit, pg, preferred_pitch=tested_pitch)
+            if ok is False and robo.state().arm(arm).gripper > 0.02:
                 put_back(arm)
-                taken[arm] -= 1
-                ends[arm] = tgt["T"]
-                failed[arm] = failed.get(arm, 0) + 2
-            safe_home(arm)
+                taken[rack_end] -= 1
+                ends[rack_end] = tgt["T"]
+                failed[rack_end] = failed.get(rack_end, 0) + 2
+            park_arm(arm)
             if ok:
                 placed += 1
                 used.append(si)
@@ -1890,14 +1974,12 @@ def main():
     for a in ("left", "right"):
         HOME_TCP[a] = tuple(robo.state(0).arm(a).tcp_pos)
     bread_xy, toaster_xy, ztop = head_rough()
-    if bread_xy is None:
-        bread_xy = np.array([np.mean(RACK_X), np.mean(RACK_Y)])
-    if toaster_xy is None:
-        toaster_xy = np.array([np.mean(TOASTER_X), np.mean(TOASTER_Y)])
-
-    z_guess = 0.93 if ztop is None else float(min(0.97, max(0.90, ztop)))
+    if bread_xy is None or toaster_xy is None:
+        P("Could not locate bread and toaster in this frame")
+        return
+    z_guess = TOASTER_TOP if ztop is None or abs(ztop - TOASTER_TOP) > 0.07 else float(ztop)
     fit = measure_toaster(toaster_xy, z_guess)
-    safe_home("right")
+    park_arm("right")
     if fit is None:
         P("no toaster")
         return
@@ -1911,9 +1993,9 @@ def main():
     for rnd in (1, 2):
         if STATE["placed"] >= 2:
             break
-        robo.set_gripper("right", robo.OPEN)
-        robo.set_gripper("left", robo.OPEN)
-        safe_home("both")
+        command_gripper("right", robo.OPEN)
+        command_gripper("left", robo.OPEN)
+        park_arm("both")
         left = steps_left()
         if left < RESERVE + PER_SLICE:
             P("retry %d: only %d steps left" % (rnd, left))
@@ -1925,67 +2007,37 @@ def main():
         p0 = STATE["placed"]
         STATE["placed"] = slice_pass(fit, bxy, used, p0, rnd)
         SUMMARY.append("retry %d: %d -> %d placed" % (rnd, p0, STATE["placed"]))
-    safe_home("left")
+    park_arm("left")
     ok = press_lever(fit)
+    if not ok and (PRESS["body"] is not None or PRESS["table"] is not None) and steps_left() >= RESERVE:
+        park_arm("right")
+        ok = press_lever(fit, 1)
     SUMMARY.append("lever %s" % ("down" if ok else "not found"))
-    robo.set_gripper("right", robo.OPEN)
+    command_gripper("right", robo.OPEN)
 
 STATE = {"placed": 0, "fit": None, "used": [], "bread": None}
 RESERVE = 130
 PER_SLICE = 170
-LAST_G = [None]
+REMAINING = None
+
+def command_gripper(*args, **kwargs):
+    global REMAINING
+    REMAINING = None
+    receipt = robo.set_gripper(*args, **kwargs)
+    if receipt.step is not None and receipt.step_limit is not None and 0 <= receipt.step <= receipt.step_limit:
+        REMAINING = receipt.step_limit - receipt.step
+    return receipt
 
 def steps_left():
-    g = LAST_G[0]
-    try:
-        g = robo.set_gripper("left", robo.OPEN)
-        LAST_G[0] = g
-    except Exception:
-        pass
-    if g is None or g.step is None or not g.step_limit:
-        return 100000
-    return int(g.step_limit) - int(g.step)
+    return REMAINING if REMAINING is not None else 0
 
 try:
     main()
 except Exception as e:
     P("ERROR", repr(e)[:300])
-try:
-    robo.set_gripper("right", robo.OPEN)
-    robo.set_gripper("left", robo.OPEN)
-    safe_home("both")
-except Exception as e:
-    P("end error", repr(e)[:200])
-def finished():
+finally:
     try:
-        g = robo.set_gripper("left", robo.OPEN)
-        LAST_G[0] = g
-        return bool(robo.state().truncated)
-    except Exception:
-        return False
-
-try:
-    fit_ = STATE["fit"]
-    tamped = False
-    for k in (1, 2, 3, 4, 5):
-        if fit_ is None or finished():
-            break
-        if steps_left() < 110:
-            break
-        if not tamped and STATE["placed"] >= 2 and not PRESS["good"] and k >= 3 and steps_left() > 200:
-
-            P("still running after home: push both slices down")
-            for sl in fit_["slots"]:
-                tamp("right", sl, fit_)
-            tamped = True
-            robo.set_gripper("right", robo.OPEN)
-            safe_home("both")
-            continue
-        P("still running after home: lever again (finger pose %d)" % k)
-        press_lever(fit_, k)
-        robo.set_gripper("right", robo.OPEN)
-        safe_home("both")
-except Exception as e:
-    P("repair error", repr(e)[:200])
-P("summary:", "; ".join(SUMMARY))
-P("end: %.0fs step %d" % (time.time() - T0, robo.state().step))
+        command_gripper("right", robo.OPEN)
+        command_gripper("left", robo.OPEN)
+    finally:
+        robo.home("both")

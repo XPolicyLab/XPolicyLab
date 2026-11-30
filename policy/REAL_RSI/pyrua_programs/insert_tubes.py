@@ -2,30 +2,22 @@ import math
 import time
 import numpy as np
 import cv2
+from scipy.spatial.transform import Rotation
 
 T0 = time.time()
-TABLE_Z = 0.765
-PLATE_MID_Z = TABLE_Z + 0.06
-CONE_LEN = 0.0145
-R_BODY = 0.0140
-TILT = math.radians(2.2)
-G_GRASP = 0.085
-TIP_RELEASE_Z = 0.797
-TAMP_ABOVE = 0.897
+TABLE_Z = FIT['table_z']
+PLATE_MID_Z = FIT['plate_z']
+TUBE_TOP = FIT['length']
+CAP_R = FIT['cap_radius']
+CAP_RIM = TUBE_TOP - FIT['band']
+G_GRASP = 0.72 * TUBE_TOP
+TIP_RELEASE_Z = (TABLE_Z + PLATE_MID_Z) / 2
+SEATED_TOP = TABLE_Z + TUBE_TOP
+TAMP_ABOVE = SEATED_TOP + CAP_R
 UNLOAD = 0.003
-CARRY_Z = 0.995
-UP_PITCH = 2.2
-PITCH = [0.035, 0.035]
-
-def make_grid(du, dv):
-    return np.array([(du * kx, dv * ky) for ky in (-0.5, 0.5) for kx in (-2, -1, 0, 1, 2)])
-
-GRID = make_grid(*PITCH)
-FRONT = {'A': 0, 'B': 2, 'C': 4}
-BASE = {'left': np.array([-0.30, -0.45]), 'right': np.array([0.30, -0.45])}
-
-HOUSINGS = [np.array([[108, 270], [108, 292], [30, 292], [30, 280], [46, 268], [79, 253]], np.int32),
-            np.array([[524, 268], [596, 268], [612, 282], [612, 292], [524, 290]], np.int32)]
+CARRY_Z = PLATE_MID_Z + TUBE_TOP + 0.055
+UP_PITCH = 2.0
+BASE = {arm: np.asarray(xy) for arm, xy in BASE.items()}
 STEPS = [0]
 
 def say(*a):
@@ -35,16 +27,26 @@ def deg(r):
     return math.degrees(r)
 
 def axis_z(g):
-    return TABLE_Z + R_BODY + max(0.0, g - CONE_LEN) * math.tan(TILT)
+    return FIT['z'] + (g - TUBE_TOP / 2) * math.sin(FIT['tilt'])
 
-def cam(camera):
-    m = robo.camera_meta(camera)
-    return np.array(m['intrinsic_matrix'], float), np.array(m['extrinsic_matrix'], float)
+def cam(c):
+
+    calibration = CAMERAS[c]
+    if 'T' in calibration:
+        transform = np.asarray(calibration['T'])
+    else:
+        arm = robo.state().arm('left' if c == 'cam_left_wrist' else 'right')
+        w, x, y, z = arm.eef_quat
+        flange = np.eye(4)
+        flange[:3, :3] = Rotation.from_quat([x, y, z, w]).as_matrix()
+        flange[:3, 3] = arm.eef_pos
+        transform = flange @ calibration['mount']
+    return np.asarray(calibration['K']), transform
 
 def to_plane(K, T, rows, cols, z):
     rows = np.asarray(rows, float)
     cols = np.asarray(cols, float)
-    d = np.stack([(cols + 0.5 - K[0, 2]) / K[0, 0], -(rows + 0.5 - K[1, 2]) / K[1, 1],
+    d = np.stack([(cols - K[0, 2]) / K[0, 0], -(rows - K[1, 2]) / K[1, 1],
                   -np.ones_like(rows)], -1) @ T[:3, :3].T
     t = (z - T[2, 3]) / d[..., 2]
     return T[:2, 3] + d[..., :2] * t[..., None]
@@ -52,7 +54,7 @@ def to_plane(K, T, rows, cols, z):
 def to_pix(K, T, P):
     q = (np.asarray(P, float) - T[:3, 3]) @ T[:3, :3]
     dep = -q[..., 2]
-    return K[1, 2] - K[1, 1] * q[..., 1] / dep - 0.5, K[0, 2] + K[0, 0] * q[..., 0] / dep - 0.5
+    return K[1, 2] - K[1, 1] * q[..., 1] / dep, K[0, 2] + K[0, 0] * q[..., 0] / dep
 
 def hsv_masks(img):
     hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
@@ -65,10 +67,6 @@ def hsv_masks(img):
     return blue, white, orange
 
 TH_REF = -1.0
-TUBE_TOP = 0.117
-CAP_RIM = 0.105
-CAP_R = 0.0175
-D_AXIS = 0.003
 TH_GRID = np.arange(-16.0, 10.01, 0.25)
 DG_GRID = np.arange(-0.025, 0.0081, 0.001)
 _ANG = np.linspace(0, 2 * math.pi, 48, endpoint=False)
@@ -111,10 +109,9 @@ def cap_rows_model(K, T, tcp, yaw_deg, g, to_pix):
     a = np.radians(TH_GRID)[:, None]
     ax = np.cos(a) * np.array([0.0, 0.0, 1.0]) + np.sin(a) * np.cross(fl, [0.0, 0.0, 1.0])
     e1 = np.cos(a) * h + np.sin(a) * np.cross(fl, h)
-    base = tcp + D_AXIS * e1
     ring = CAP_R * (np.cos(_ANG)[None, :, None] * e1[:, None, :] + np.sin(_ANG)[None, :, None] * fl[None, None, :])
     hs = np.stack([TUBE_TOP - (g + DG_GRID), CAP_RIM - (g + DG_GRID)], 0)
-    P = (base[None, :, None, None, :] + ax[None, :, None, None, :] * hs[:, None, :, None, None]
+    P = (tcp + ax[None, :, None, None, :] * hs[:, None, :, None, None]
          + ring[None, :, None, :, :])
     r, _ = to_pix(K, T, P)
     return r.min(axis=(0, 3)), r.max(axis=(0, 3))
@@ -124,31 +121,6 @@ def fit_tilt(obs, K, T, tcp, yaw_deg, g, to_pix):
     e = (mt - obs[0]) ** 2 + (mb - obs[1]) ** 2
     i, j = np.unravel_index(int(np.argmin(e)), e.shape)
     return float(TH_GRID[i]), float(DG_GRID[j]), float(math.sqrt(e[i, j]))
-
-def fit_grid(pts):
-    pts = np.asarray(pts)
-    c = pts.mean(0)
-    _, _, vt = np.linalg.svd(pts - c)
-    ax = vt[0]
-    th = math.atan2(ax[1], ax[0])
-    A = B = None
-    for _ in range(6):
-        Rm = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
-        pred = c + GRID @ Rm.T
-        idx = [int(np.argmin(np.linalg.norm(pred - p, axis=1))) for p in pts]
-        A = GRID[idx]
-        B = pts
-        Am, Bm = A.mean(0), B.mean(0)
-        Hm = (A - Am).T @ (B - Bm)
-        th = math.atan2(Hm[0, 1] - Hm[1, 0], Hm[0, 0] + Hm[1, 1])
-        Rm = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
-        c = Bm - Rm @ Am
-    res = np.linalg.norm(B - (c + A @ Rm.T), axis=1)
-    while th > math.pi / 2:
-        th -= math.pi
-    while th <= -math.pi / 2:
-        th += math.pi
-    return c, th, float(res.max()), len(set(idx))
 
 def find_rack(img, K, T):
     blue, _, _ = hsv_masks(img)
@@ -163,52 +135,29 @@ def find_rack(img, K, T):
     filled = np.zeros_like(plate)
     cv2.fillPoly(filled, [hull], 1)
     holes = (filled & (1 - plate)).astype(np.uint8)
-    n2, lab2, st2, cen2 = cv2.connectedComponentsWithStats(holes, 4)
+    n2, lab2, _, _ = cv2.connectedComponentsWithStats(holes, 4)
+    # Reject edge cut-outs and apertures narrower than the measured tube body.
     pts = []
     for i in range(1, n2):
-        if 50 <= st2[i, cv2.CC_STAT_AREA] <= 170:
-            cx, cy = cen2[i]
-            pts.append(to_plane(K, T, cy, cx, PLATE_MID_Z))
-    if len(pts) < 4:
-        return None
-    global GRID
-    c, th, res, nmatch = fit_grid(pts)
-    for _ in range(3):
-
-        Rm = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
-        L = (np.asarray(pts) - c) @ Rm
-        idx = [int(np.argmin(np.linalg.norm(c + GRID @ Rm.T - p, axis=1))) for p in pts]
-        kx = np.array([GRID[i][0] / PITCH[0] for i in idx])
-        ky = np.array([GRID[i][1] / PITCH[1] for i in idx])
-        du, dv = PITCH
-        if len(set(np.round(kx).tolist())) >= 2:
-            kc = kx - kx.mean()
-            du = float((kc @ (L[:, 0] - L[:, 0].mean())) / (kc @ kc))
-        if len(set(ky.tolist())) >= 2:
-            kc = ky - ky.mean()
-            dv = float((kc @ (L[:, 1] - L[:, 1].mean())) / (kc @ kc))
-        if not (0.02 < du < 0.05 and 0.02 < dv < 0.05):
-            break
-        PITCH[0], PITCH[1] = du, dv
-        GRID = make_grid(du, dv)
-        c, th, res, nmatch = fit_grid(pts)
-    say('rack hole pitch %.4f x %.4f, plate z %.4f' % (PITCH[0], PITCH[1], PLATE_MID_Z))
-    return {'c': c, 'th': th, 'res': res, 'n': len(pts), 'nmatch': nmatch}
+        rr, cc = np.nonzero(lab2 == i)
+        if len(rr) < 5:
+            continue
+        xy = to_plane(K, T, rr, cc, PLATE_MID_Z)
+        _, singular, _ = np.linalg.svd(xy - xy.mean(0), full_matrices=False)
+        radius = 2 * singular[-1] / np.sqrt(len(xy))
+        if FIT['body_radius'] * 0.74 < radius < CAP_R * 1.8:
+            pts.append(xy.mean(0))
+    return {'holes': np.asarray(pts), 'mask': filled} if pts else None
 
 def hole_xy(rack, i):
-    lx, ly = GRID[i]
-    c, s = math.cos(rack['th']), math.sin(rack['th'])
-    return rack['c'] + np.array([c * lx - s * ly, s * lx + c * ly])
+    return rack['holes'][i]
 
 def tube_from_points(P, is_orange):
     ctr = P.mean(0)
     _, _, vt = np.linalg.svd(P - ctr, full_matrices=False)
     u = vt[0]
     proj = (P - ctr) @ u
-    if is_orange.sum() >= 5:
-        if proj[is_orange].mean() < 0:
-            u, proj = -u, -proj
-    elif u[1] < 0:
+    if proj[is_orange].mean() < 0:
         u, proj = -u, -proj
     lo, hi = np.percentile(proj, 0.5), np.percentile(proj, 99.5)
     perp = (P - ctr) @ np.array([-u[1], u[0]])
@@ -216,27 +165,12 @@ def tube_from_points(P, is_orange):
             'wid': float(np.percentile(perp, 95) - np.percentile(perp, 5)), 'norange': int(is_orange.sum())}
 
 def centre(t):
-    return t['tip'] + 0.0585 * t['u']
+    return t['tip'] + 0.5 * t['len'] * t['u']
 
-def find_tubes_head(img, K, T, rack, arms_home=True):
+def find_tubes_head(img, K, T, rack):
     _, white, orange = hsv_masks(img)
     m = (white | orange).astype(np.uint8)
-    if arms_home:
-        for poly in HOUSINGS:
-            cv2.fillPoly(m, [poly], 0)
-    if rack is not None:
-        c, s = math.cos(rack['th']), math.sin(rack['th'])
-        corners = []
-        for lx in (-0.115, 0.115):
-            for ly in (-0.06, 0.06):
-                for z in (0.765, 0.83):
-                    p = [rack['c'][0] + c * lx - s * ly, rack['c'][1] + s * lx + c * ly, z]
-                    r_, c_ = to_pix(K, T, p)
-                    corners.append([c_, r_])
-        hull = cv2.convexHull(np.array(corners, np.float32)).astype(np.int32)
-        cv2.fillPoly(m, [hull], 0)
-    m[:100] = 0
-    m[420:] = 0
+    m[rack['mask'] != 0] = 0
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
     out = []
     for i in range(1, n):
@@ -246,13 +180,27 @@ def find_tubes_head(img, K, T, rack, arms_home=True):
         orr = orange[rr, cc]
         if orr.sum() < 20:
             continue
-        P = to_plane(K, T, rr, cc, 0.781)
+        P = to_plane(K, T, rr, cc, FIT['z'])
         t = tube_from_points(P, orr)
-        t['tip'] = t['tip'] - 0.0014 * t['u']
         t['area'] = int(st[i, cv2.CC_STAT_AREA])
-        ctr = centre(t)
-        if 0.06 < abs(ctr[0]) < 0.6 and -0.4 < ctr[1] < 0.2:
+        if plausible_tube(t):
             out.append(t)
+        else:
+            # When the white housing touches the tube, the coloured cap and the
+            # adjacent white shaft still give its position and pointing direction.
+            cap = np.median(P[orr], axis=0)
+            offset = P - cap
+            radius = np.linalg.norm(offset, axis=1)
+            shaft = offset[(~orr) & (radius > 1.3 * CAP_R) & (radius < 2.6 * CAP_R)]
+            if len(shaft) < 20:
+                continue
+            direction = -shaft.mean(axis=0)
+            if np.linalg.norm(direction) < CAP_R:
+                continue
+            u = direction / np.linalg.norm(direction)
+            out.append(dict(tip=cap - (TUBE_TOP - FIT['band']/2) * u, u=u,
+                            len=TUBE_TOP, wid=2 * FIT['body_radius'], norange=int(orr.sum()),
+                            area=int(st[i, cv2.CC_STAT_AREA])))
     return out
 
 def find_tubes_cam(camn):
@@ -270,16 +218,18 @@ def find_tubes_cam(camn):
         orr = orange[rr, cc]
         if orr.sum() < 20:
             continue
-        P = to_plane(K, T, rr, cc, 0.781)
+        P = to_plane(K, T, rr, cc, FIT['z'])
         t = tube_from_points(P, orr)
-        ctr = centre(t)
-        if 0.08 < t['len'] < 0.16 and 0.015 < t['wid'] < 0.045 and 0.06 < abs(ctr[0]) < 0.6 and -0.4 < ctr[1] < 0.2:
+        if plausible_tube(t):
             t['area'] = int(st[i, cv2.CC_STAT_AREA])
             out.append(t)
     return out
 
+def plausible_tube(t):
+    return 0.65 * TUBE_TOP < t['len'] < 1.45 * TUBE_TOP and FIT['body_radius'] < t['wid'] < 3 * CAP_R
+
 def tube_quality(t):
-    return abs(t['len'] - 0.125) + 2 * abs(t['wid'] - 0.027)
+    return abs(t['len'] - TUBE_TOP) + 2 * abs(t['wid'] - 2 * FIT['body_radius'])
 
 def find_tube_wrist(arm, expect):
     camn = 'cam_left_wrist' if arm == 'left' else 'cam_right_wrist'
@@ -295,12 +245,13 @@ def find_tube_wrist(arm, expect):
             continue
         rr, cc = np.nonzero(lab == i)
         orr = orange[rr, cc]
-        P = to_plane(K, T, rr, cc, 0.781)
+        if orr.sum() < 5:
+            continue
+        P = to_plane(K, T, rr, cc, FIT['z'])
         t = tube_from_points(P, orr)
-        t['tip'] = t['tip'] - 0.0015 * t['u']
         dist = float(np.linalg.norm(centre(t) - ectr))
         cosang = abs(float(t['u'] @ expect['u']))
-        if dist < 0.04 and cosang > 0.94 and 0.08 < t['len'] < 0.16:
+        if dist < 0.04 and cosang > 0.94 and plausible_tube(t):
             if best is None or dist < best[0]:
                 best = (dist, t)
     return None if best is None else best[1]
@@ -348,9 +299,10 @@ def pick_and_insert(arm, tube, hxy):
 
     grip(arm, robo.OPEN, opening=0.55)
     hov = g_used = None
-    for g in (G_GRASP, 0.075, 0.065, 0.055):
+    for g in G_GRASP * np.array([1.0, 0.88, 0.76, 0.65]):
         P = tube['tip'] + g * u
-        for hz in (0.865, 0.845, 0.825):
+        for clearance in (0.10, 0.08, 0.06):
+            hz = TABLE_Z + clearance
             m = mv(arm, [P[0], P[1], hz], pitch=90, yaw=yaw_g, grip=0, path='auto', tag='hover')
             if exact(m):
                 hov, g_used = hz, g
@@ -375,7 +327,7 @@ def pick_and_insert(arm, tube, hxy):
     zg = axis_z(g_used) + 0.0005
     m = mv(arm, [P[0], P[1], hov], pitch=90, yaw=yaw_g, grip=0, tag='realign')
     if not exact(m):
-        hov = 0.825
+        hov = TABLE_Z + 0.06
         mv(arm, [P[0], P[1], hov], pitch=90, yaw=yaw_g, grip=0, tag='realign2')
     mv(arm, [P[0], P[1], zg], pitch=90, yaw=yaw_g, grip=0, tag='descend')
     zr = tcp(arm)[2]
@@ -389,7 +341,7 @@ def pick_and_insert(arm, tube, hxy):
     d_off = zr - axis_z(g_used)
 
     lifted = None
-    for zl in (hov, 0.845, 0.825, 0.81):
+    for zl in (hov, TABLE_Z + 0.08, TABLE_Z + 0.06, TABLE_Z + 0.045):
         if zl > hov + 1e-6:
             continue
         m = mv(arm, [P[0], P[1], zl], grip=1, tag='lift')
@@ -403,7 +355,8 @@ def pick_and_insert(arm, tube, hxy):
     yaw_r = yaw_of(rad)
     mv(arm, [P[0], P[1], lifted], pitch=90, yaw=yaw_r, grip=1, tag='turn')
     up = None
-    for dr, zu in ((0.0, 0.955), (0.0, 0.93), (-0.03, 0.955), (0.04, 0.955), (0.08, 0.95)):
+    for dr, clearance in ((0.0, 0.13), (0.0, 0.10), (-0.03, 0.13), (0.04, 0.13), (0.08, 0.125)):
+        zu = PLATE_MID_Z + clearance
         Q = P + dr * rad
         if dr != 0.0:
             m = mv(arm, [Q[0], Q[1], lifted], pitch=90, yaw=yaw_r, grip=1, tag='shift')
@@ -487,14 +440,14 @@ def pick_and_insert(arm, tube, hxy):
         mv(arm, [tgt[0], tgt[1], zg2], grip=-1, tag='re-approach')
         g2 = grip(arm, robo.CLOSE)
         if g2.holding:
-            m = mv(arm, [tgt[0], tgt[1], zg2 - (zs[0] - 0.887) - 0.003], grip=1, tag='push')
+            m = mv(arm, [tgt[0], tgt[1], zg2 - (zs[0] - SEATED_TOP) - 0.003], grip=1, tag='push')
             cur = tcp(arm)
             mv(arm, [tgt[0], tgt[1], cur[2] + UNLOAD], grip=1, tag='unload2')
         grip(arm, robo.OPEN)
         now = tcp(arm)
         mv(arm, [back[0], back[1], now[2] + 0.01], grip=-1, tag='back2')
         seat_z(arm, hxy)
-    mv(arm, [back[0], back[1], 0.985], grip=-1, tag='up')
+    mv(arm, [back[0], back[1], CARRY_Z - 0.01], grip=-1, tag='up')
     return 'ok'
 
 def seat_z(arm, hxy):
@@ -507,9 +460,9 @@ def seat_z(arm, hxy):
     m = ((hsv[..., 0] >= 5) & (hsv[..., 0] <= 25) & (hsv[..., 1] >= 35) & (hsv[..., 2] >= 185)).astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     best = None
-    for z in np.arange(0.870, 0.951, 0.002):
+    for z in np.arange(SEATED_TOP - CAP_R, PLATE_MID_Z + TUBE_TOP + CAP_R, 0.002):
         P = np.vstack([np.column_stack([hxy[0] + CAP_R * np.cos(_ANG), hxy[1] + CAP_R * np.sin(_ANG), np.full(len(_ANG), zz)])
-                       for zz in np.linspace(z - 0.012, z, 5)])
+                       for zz in np.linspace(z - FIT['band'], z, 5)])
         r, c = to_pix(K, T, P)
         ok = (r >= 0) & (r < 480) & (c >= 0) & (c < 640)
         if ok.sum() < 50:
@@ -527,7 +480,7 @@ def seat_z(arm, hxy):
 def cap_pixels(img, K, T, hxy):
 
     _, _, orange = hsv_masks(img)
-    r, c = to_pix(K, T, [hxy[0], hxy[1], 0.882])
+    r, c = to_pix(K, T, [hxy[0], hxy[1], SEATED_TOP])
     r, c = int(round(float(r))), int(round(float(c)))
     win = orange[max(0, r - 8):r + 9, max(0, c - 8):c + 9]
     return int(win.sum())
@@ -535,19 +488,10 @@ def cap_pixels(img, K, T, hxy):
 say('task:', robo.task)
 img0 = robo.image('cam_head')
 Kh, Th = cam('cam_head')
-try:
-    s = robo.locate('the blue test tube rack')
-except Exception as e:
-    say('rack locate failed', repr(e)[:120])
-    s = robo.locate('the blue rack')
-say('rack from locate', s)
-if s.found and s.top_z is not None and s.views >= 2 and TABLE_Z + 0.03 < s.top_z < TABLE_Z + 0.12:
-    PLATE_MID_Z = float(s.top_z) - 0.002
 rack = find_rack(img0, Kh, Th)
 if rack is None:
-    rack = {'c': np.array(s.center_xyz[:2]), 'th': math.radians(s.long_axis_deg or 0.0), 'res': -1, 'n': 0, 'nmatch': 0}
-say('rack c (%.4f, %.4f) yaw %.2f deg  holes %d matched %d resid %.1f mm' % (
-    rack['c'][0], rack['c'][1], deg(rack['th']), rack['n'], rack['nmatch'], rack['res'] * 1000))
+    raise ValueError('No usable opening in rack RGB')
+say('visible holes', rack['holes'].round(4))
 tubes = find_tubes_head(img0, Kh, Th, rack)
 if len(tubes) < 3:
     say('WARNING: %d tubes found in the head image, looking with the wrist cameras' % len(tubes))
@@ -565,37 +509,51 @@ for t in tubes:
     say('tube tip (%.4f, %.4f) axis %.1f deg len %.3f wid %.3f area %d orange %d' % (
         t['tip'][0], t['tip'][1], deg(math.atan2(t['u'][1], t['u'][0])), t['len'], t['wid'], t.get('area', 0), t['norange']))
 
-left = sorted([t for t in tubes if centre(t)[0] < 0], key=lambda t: -centre(t)[0])
-right = sorted([t for t in tubes if centre(t)[0] >= 0], key=lambda t: centre(t)[0])
+def nearest_arm(t):
+    return min(BASE, key=lambda arm: np.linalg.norm(centre(t) - BASE[arm]))
 
-if len(left) >= len(right):
-    hl = ['A', 'B', 'C'][:len(left)]
-    hr = ['C', 'B', 'A'][:len(right)]
-    hr = [k for k in ['C', 'B', 'A'] if k not in hl][:len(right)]
-else:
-    hr = ['C', 'B', 'A'][:len(right)]
-    hl = [k for k in ['A', 'B', 'C'] if k not in hr][:len(left)]
-jobs = [('left', t, k) for t, k in zip(left, sorted(hl, reverse=True))] + \
-       [('right', t, k) for t, k in zip(right, sorted(hr))]
-say('plan:', [(a, k) for a, _, k in jobs])
+left = sorted([t for t in tubes if nearest_arm(t) == 'left'], key=lambda t: -centre(t)[0])
+right = sorted([t for t in tubes if nearest_arm(t) == 'right'], key=lambda t: centre(t)[0])
 
+# Prefer the accessible row and spread targets to leave room for the grippers.
+holes = rack['holes']
+_, _, axes = np.linalg.svd(holes - holes.mean(0), full_matrices=False)
+across = axes[-1]
+if across[1] < 0:
+    across = -across
+depth = holes @ across
+front = np.flatnonzero(depth <= depth.min() + CAP_R)
+selected = []
+for _ in tubes:
+    remaining = [i for i in front if i not in selected]
+    if not remaining:
+        remaining = [i for i in range(len(holes)) if i not in selected]
+    if not remaining:
+        break
+    if selected:
+        idx = max(remaining, key=lambda i: min(np.linalg.norm(holes[i]-holes[j]) for j in selected))
+    else:
+        idx = min(remaining, key=lambda i: holes[i,0])
+    selected.append(idx)
+selected.sort(key=lambda i: holes[i,0])
+pending = list(zip(['left'] * len(left), left, reversed(selected[:len(left)])))
+pending += list(zip(['right'] * len(right), right, selected[len(left):]))
 occupied = []
 spent = set()
-pending = [(arm, t, FRONT[key]) for arm, t, key in jobs]
 retries = 0
 
 def spare_hole(arm):
     occ_xy = [hole_xy(rack, j) for j in occupied]
     planned = [hole_xy(rack, j) for _, _, j in pending if j is not None]
     cands = []
-    for j in range(10):
+    for j in range(len(holes)):
         if j in spent or j in occupied:
             continue
         hxy = hole_xy(rack, j)
         near = min([np.linalg.norm(hxy - o) for o in occ_xy + planned] + [1.0])
         if near < 0.06 or conflict(arm, hxy, occ_xy):
             continue
-        cands.append((j >= 5, -near, j))
+        cands.append((j not in front, -near, j))
     return min(cands)[2] if cands else None
 
 while pending:
@@ -616,7 +574,7 @@ while pending:
             say('retry: no tube found on the table')
             continue
         t = min(again, key=lambda x: np.linalg.norm(centre(x) - centre(t)))
-        arm = 'left' if centre(t)[0] < 0 else 'right'
+        arm = nearest_arm(t)
         hi = spare_hole(arm)
         if hi is None:
             say('retry: no free hole without a conflict')
@@ -632,21 +590,19 @@ while pending:
         say('  error:', repr(e)[:200])
     if robo.state().arm(arm).gripper < 0.9:
         grip(arm, robo.OPEN)
-    h = robo.home(arm)
-    STEPS[0] += h.steps_used
     img = robo.image('cam_head')
     cap = cap_pixels(img, Kh, Th, hxy)
-    say('  result %s, cap pixels %d, home %s, step %d' % (res, cap, h.reached, STEPS[0]))
+    say('  result %s, cap pixels %d, step %d' % (res, cap, STEPS[0]))
     if cap >= 60:
         occupied.append(hi)
     elif retries < 2:
         retries += 1
         pending.append((arm, t, None))
+    if any(target is not None for _, _, target in pending):
+        STEPS[0] += robo.home(arm).steps_used
 
 for a in ('left', 'right'):
     if robo.state().arm(a).gripper < 0.9:
         grip(a, robo.OPEN)
 h = robo.home('both')
-if not h.reached:
-    h = robo.home('both')
 say('final: home %s, seated %s, steps ~%d, %.0f s' % (h.reached, occupied, STEPS[0], time.time() - T0))
