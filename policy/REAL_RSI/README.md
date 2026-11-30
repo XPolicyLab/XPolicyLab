@@ -33,50 +33,6 @@ another model directory; the default is `model_assets/`. `HF_ENDPOINT` supports 
 compatible mirror. These weights run locally. Install the simulator separately using
 RoboDojo's instructions.
 
-Task dispatch is listed in `routes.json`. The fixed and random laptop routes estimate tabletop and camera geometry from
-archived RGB and proprioception. A deterministic opening grasps a clearly visible
-headband, then GPT-6 Astra controls the remaining motions in the simulator client. The simulator client and the policy server use the Astra Responses API. Export
-`ASTRA_API_KEY` (or `ARK_API_KEY`) in the process that makes the request.
-`ASTRA_BASE_URL` selects the API base before `/responses`, and `ASTRA_MODEL`
-defaults to `gpt-6-astra`.
-Set `L4_INSPECT_TRACE_DIR` to an episode-specific directory to retain the
-agent transcript. The historical scores in `_summary.md` predate the online route.
-
-For `pick_from_conveyor_by_image`, the policy server uses the Astra API to name the object on the print. A colour and
-border detector finds the paper in the live head RGB. Only the crop goes to
-the model. The policy records the frame and crop hashes, detected box and
-phrases in `astra_photo.json`. Public RGB and robot state determine the grasp,
-tracking and interception. Colour comparison also works without a phrase.
-
-For `match_and_pick_from_conveyor`, the policy server asks Astra once per
-episode for a segmentation phrase describing the first object in the live head RGB.
-For a multipart object Astra may also give one component noun. Only a measured
-footprint wider than the public gripper aperture triggers two-view component fitting.
-The controller selects grasp position and orientation from the measured footprint,
-height and public gripper aperture.
-The server uses the provider API. Each PyRUA episode directory
-contains `astra_reference.json` with the input image hash, model, response
-status and decision. When the model abstains or the request fails, the policy
-uses the current RGB silhouette and visually measured geometry.
-
-For `arrange_largest_number` and its random variant, set the Astra runtime variables on the policy server. Astra reads values and rotations
-from current head and wrist RGB after both arms move to survey poses. It
-rechecks ambiguous readings across views. The fixed and random variants load
-separate RGB plane fits from `number_rgb_planes.json`. The controller measures
-a pinch axis on each silhouette. If a digit disappears during placement,
-it searches the surrounding RGB for its colour and rotated shape. Unread digits use
-the OpenCV Hershey font. The PyRUA episode directory contains
-`number_crops.png` and `astra_digits.json` with the response and mask hashes.
-
-For `play_stacking_toy`, the policy server uses the Astra API to ask for the tallest and shortest peg in the live head
-RGB. It saves the returned endpoints, status and image digest to
-`astra_pegs.json` in the episode directory. The controller aligns them with
-the observed base contour and uses wrist RGB for grasp refinement. If the
-endpoints are unavailable it fits both orientations of the visible base.
-`stacking_geometry.json` contains millimetre-rounded measurements from an
-archived camera calibration rollout. The parent workspace includes the input
-images, annotations and exporter in `scripts/geometry_audit/`.
-
 ## Data Processing
 
 Not applicable. 
@@ -139,37 +95,6 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <
 bash eval.sh RoboDojo stack_blocks . arx_x5 joint 0 0 0 real-rsi RoboDojo
 ```
 
-### Official evaluation on pro6000
-
-The installed official RoboDojo checkout is revision `f57e163`. From the Mac
-submission host, run the following in Bash. Pick a fresh ID for a new run and
-reuse that ID when retrying the same submission.
-
-```bash
-task=organize_table
-seed=0
-run_id="official-${task}-s${seed}-$(date +%Y%m%d-%H%M%S)"
-policy=/root/workspace/RoboDojo/XPolicyLab/policy/REAL_RSI
-/Users/quincy/.local/bin/dojo-pro --task "$task" --cwd "$policy" --id "$run_id" -- \
-  unshare --mount --propagation private bash ./eval_pro6000.sh "$task" "$seed" "$run_id"
-```
-
-The queued script uses the installed policy interpreter and simulator environment,
-mounts the current policy into the official checkout for this job, and calls
-`eval.sh` at the native episode count when `EVAL_NUM` is unset. For authenticated
-Astra calls, provision `$HOME/.config/real-rsi/astra.key` on pro6000 for the
-remote job account (mode `0600`). The file contains just the key. The launcher
-reads it at runtime and uses the base URL and model shown above. During
-`organize_table`, Astra is called when the local detector cannot locate the display pad.
-
-The `action_type` argument is also part of the result directory name
-(`<seed>_ckpt_name=.,action_type=<action_type>`).
-
-Use the required benchmark seed in the sixth argument. Set `EVAL_ENV_TYPE=sim` or
-leave it unset for simulation; unset `EVAL_NUM` to retain native episode counts.
-The ninth argument accepts a conda environment name, a virtualenv directory, or
-an executable Python path. Only sequential evaluation is supported
-(`eval_batch: false`).
 
 ## Configuration
 
