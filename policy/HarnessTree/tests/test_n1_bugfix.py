@@ -122,6 +122,142 @@ class DigitRecoveryUnpackTests(unittest.TestCase):
                 self.assertEqual(bad, [], f"{name}.recover overview unpack arity {bad}")
 
 
+def _direct_returns(fn):
+    """Return ast.Return nodes belonging directly to fn (skipping nested defs/lambdas)."""
+    out = []
+
+    def visit(node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(node, ast.Return):
+            out.append(node)
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    for stmt in fn.body:
+        visit(stmt)
+    return out
+
+
+def _scan_unpack_arities(source, filename="<memory>"):
+    """Scan a module for tuple/list unpack arity mismatches against same-module FunctionDefs.
+
+    Skips:
+    - Functions redefined at module top level (ambiguous active binding).
+    - Functions whose direct returns include starred tuples or multiple distinct tuple arities
+      (e.g. classify_objects.py:grasp returning 1-tuple and 3-tuple).
+    - Functions whose last non-None direct return is not a literal Tuple.
+    - Starred unpack targets (e.g. ``a, *rest = f()``).
+    - Bare ``return`` / ``return None`` sentinels when computing tuple arity.
+    """
+    tree = ast.parse(source, filename=filename)
+    top_defs = {}
+    dup_defs = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            if node.name in top_defs:
+                dup_defs.add(node.name)
+            top_defs[node.name] = node
+
+    fn_arities = {}
+    skipped_multi_arity = []
+    for name, fn in top_defs.items():
+        if name in dup_defs:
+            continue
+        rets = _direct_returns(fn)
+        non_none = [
+            r.value for r in rets
+            if r.value is not None and not (isinstance(r.value, ast.Constant) and r.value.value is None)
+        ]
+        if not non_none:
+            continue
+        tuple_arities = set()
+        has_starred = False
+        for val in non_none:
+            if isinstance(val, ast.Tuple):
+                if any(isinstance(e, ast.Starred) for e in val.elts):
+                    has_starred = True
+                else:
+                    tuple_arities.add(len(val.elts))
+        if has_starred:
+            continue
+        if len(tuple_arities) > 1:
+            skipped_multi_arity.append((name, sorted(tuple_arities)))
+            continue
+        last_val = non_none[-1]
+        if isinstance(last_val, ast.Tuple) and len(tuple_arities) == 1:
+            fn_arities[name] = len(last_val.elts)
+
+    mismatches = []
+    checked = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+            continue
+        func = node.value.func
+        if not isinstance(func, ast.Name) or func.id not in fn_arities:
+            continue
+        expected = fn_arities[func.id]
+        for target in node.targets:
+            if not isinstance(target, (ast.Tuple, ast.List)):
+                continue
+            if any(isinstance(e, ast.Starred) for e in target.elts):
+                continue
+            checked += 1
+            actual = len(target.elts)
+            if actual != expected:
+                mismatches.append(f"{filename}:{node.lineno}: {func.id}() unpacked as {actual}, returns {expected}")
+    return mismatches, checked, skipped_multi_arity
+
+
+class ProgramUnpackArityTests(unittest.TestCase):
+    def test_all_programs_match_same_module_tuple_return_arity(self):
+        program_files = sorted(PROGRAMS.glob("*.py"))
+        self.assertGreaterEqual(len(program_files), 54)
+        all_mismatches = []
+        total_checked = 0
+        for path in program_files:
+            mismatches, checked, _ = _scan_unpack_arities(path.read_text(encoding="utf-8"), path.name)
+            all_mismatches.extend(mismatches)
+            total_checked += checked
+        self.assertGreater(total_checked, 400)
+        self.assertEqual(all_mismatches, [], "\n".join(all_mismatches))
+
+    def test_scanner_catches_mismatch_and_skips_nested_and_multi_arity(self):
+        bad_src = (
+            "def overview():\n"
+            "    return 1, 2, 3\n"
+            "def recover():\n"
+            "    a, b, c, d = overview()\n"
+        )
+        mismatches, checked, _ = _scan_unpack_arities(bad_src, "bad.py")
+        self.assertEqual(checked, 1)
+        self.assertEqual(mismatches, ["bad.py:4: overview() unpacked as 4, returns 3"])
+
+        nested_src = (
+            "def fit_slots():\n"
+            "    def scores():\n"
+            "        return 1, 2, 3, 4\n"
+            "    return 1, 2, 3, 4, 5\n"
+            "a, b, c, d, e = fit_slots()\n"
+        )
+        mismatches, checked, _ = _scan_unpack_arities(nested_src, "nested.py")
+        self.assertEqual(checked, 1)
+        self.assertEqual(mismatches, [])
+
+        multi_src = (
+            "def grasp(flag):\n"
+            "    if flag:\n"
+            "        return (1,)\n"
+            "    return 1, 2, 3\n"
+            "a, b = grasp(False)\n"
+        )
+        mismatches, checked, skipped = _scan_unpack_arities(multi_src, "multi.py")
+        self.assertEqual(checked, 0)
+        self.assertEqual(mismatches, [])
+        self.assertEqual(skipped, [("grasp", [1, 3])])
+
+
 class EggFinalizationTests(unittest.TestCase):
     def test_unverified_loading_finishes_open_and_real_errors_propagate(self):
         tail = skill_tree("fill_egg_holder").body[-2:]
