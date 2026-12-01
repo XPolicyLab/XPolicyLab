@@ -25,10 +25,11 @@ python download_models.py
 `constraints.txt` pins the tested transitive dependency resolution, including the
 XPolicyLab server dependencies. `install.sh` ends with `pip check`.
 
-The downloader retrieves approximately 4.8 GB of public vision weights using pinned
-Hugging Face revisions and verifies their hashes. This includes SAM3 (`facebook/sam3`,
-3.45 GB), a gated repository: accept its licence on the model page and run
-`hf auth login` before downloading. Set `REAL_RSI_MODEL_DIR` to choose
+The downloader installs and verifies two pinned model snapshots (3.63 GB total).
+The random number-arrangement task uses SAM2.1 Small (`facebook/sam2.1-hiera-small`,
+184 MB) for box-prompted digit masks. PyRUA uses SAM3 (`facebook/sam3`, 3.45 GB)
+for text-prompted segmentation. SAM3 requires accepting the licence on its model
+page and running `hf auth login` before downloading. Set `REAL_RSI_MODEL_DIR` to choose
 another model directory; the default is `model_assets/`. `HF_ENDPOINT` supports a
 compatible mirror. These weights run locally. Install the simulator separately using
 RoboDojo's instructions.
