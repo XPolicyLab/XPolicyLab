@@ -1,0 +1,153 @@
+diff --git a/src/curobo/__init__.py b/src/curobo/__init__.py
+index 85e12af..38e9075 100644
+--- a/src/curobo/__init__.py
++++ b/src/curobo/__init__.py
+@@ -77,8 +77,8 @@ def _get_version():
+             return "v0.7.0-no-tag"
+ 
+ 
+-# Set `__version__` attribute
+-__version__ = _get_version()
++# Explicit marker for the RoboTwin reproducibility fork.
++__version__ = "0.7.8+robotwin.1"
+ 
+ # Remove `_get_version` so it is not added as an attribute
+ del _get_version
+diff --git a/src/curobo/curobolib/cpp/kinematics_fused_kernel.cu b/src/curobo/curobolib/cpp/kinematics_fused_kernel.cu
+index fac5c85..a4bd41a 100644
+--- a/src/curobo/curobolib/cpp/kinematics_fused_kernel.cu
++++ b/src/curobo/curobolib/cpp/kinematics_fused_kernel.cu
+@@ -665,6 +665,12 @@ namespace Curobo
+       *(float4 *)&cumul_mat[matAddrBase + col_idx * M] =
+         *(float4 *)&fixedTransform[col_idx * M];
+ 
++      // The four lanes of a batch element each write one column of the
++      // transform; they must see each other's columns before any of them
++      // reads a full row below.
++      const unsigned lane_mask = 0xFu << ((threadIdx.x & 31) & ~3);
++      __syncwarp(lane_mask);
++
+       if (use_global_cumul)
+       {
+         *(float4 *)&global_cumul_mat[batch * nlinks * 16 + col_idx * M] =
+@@ -723,6 +729,10 @@ namespace Curobo
+             dot(*(float4 *)&cumul_mat[inAddrStart + (i * M)], make_float4(JM[0], JM[1], JM[2], JM[3]));
+         }
+ 
++        // Publish this link's columns to the other three lanes before the next
++        // link (or the sphere transform below) reads them as rows.
++        __syncwarp(lane_mask);
++
+         if (use_global_cumul)
+         {
+           *(float4 *)&global_cumul_mat[batch * nlinks * 16 + l * 16 + col_idx * M] =
+diff --git a/src/curobo/curobolib/cpp/lbfgs_step_kernel.cu b/src/curobo/curobolib/cpp/lbfgs_step_kernel.cu
+index be14450..4c5042f 100644
+--- a/src/curobo/curobolib/cpp/lbfgs_step_kernel.cu
++++ b/src/curobo/curobolib/cpp/lbfgs_step_kernel.cu
+@@ -161,18 +161,20 @@ namespace Curobo
+         __syncthreads();
+ 
+         int elems      = (m + 31) / 32;
+-        unsigned mask2 = __ballot_sync(FULL_MASK, threadIdx.x < elems);
+ 
+         if (threadIdx.x / 32 == 0) // only the first warp will do this work
+         {
+-          psum_t val2  = data[threadIdx.x % 32];
+-          int    shift = 1;
++          // Only data[0, elems) was written by this call; the remaining slots of
++          // the shared scratch hold whatever the previous kernel on this SM left
++          // there. Lanes >= elems contribute 0, and the tree runs over the full
++          // warp so that no lane reads a value from outside the shuffle mask.
++          // All 32 lanes of warp 0 are active here because m >= 32.
++          psum_t val2 = (threadIdx.x < elems) ? data[threadIdx.x] : (psum_t)0;
+ 
+           #pragma unroll
+-          for (int i = elems - 1; i > 0; i /= 2)
++          for (int offset = 16; offset > 0; offset >>= 1)
+           {
+-            val2  += __shfl_down_sync(mask2, val2, shift);
+-            shift *= 2;
++            val2 += __shfl_down_sync(FULL_MASK, val2, offset);
+           }
+ 
+           //psum_t val2 = warpReduce(data[threadIdx.x % 32], elems - 1, mask2);
+diff --git a/src/curobo/curobolib/cpp/pose_distance_kernel.cu b/src/curobo/curobolib/cpp/pose_distance_kernel.cu
+index 1616993..08253b2 100644
+--- a/src/curobo/curobolib/cpp/pose_distance_kernel.cu
++++ b/src/curobo/curobolib/cpp/pose_distance_kernel.cu
+@@ -473,6 +473,21 @@ namespace Curobo
+ 
+         if (((position_weight == 0.0) && (rotation_weight == 0.0)) || (sum_weight == 0.0))
+         {
++          // The cost and its gradient still read this step's outputs, so clear them instead of
++          // leaving values from an earlier call in which this step had a nonzero weight (e.g. a
++          // plan with a partial-pose constraint).
++          out_distance[batch_idx * horizon + h_idx] = 0.0;
++          out_gidx[batch_idx * horizon + h_idx]     = 0;
++
++          if (write_grad)
++          {
++            out_p_vec[batch_idx * horizon * 3 + h_idx * 3]     = 0.0;
++            out_p_vec[batch_idx * horizon * 3 + h_idx * 3 + 1] = 0.0;
++            out_p_vec[batch_idx * horizon * 3 + h_idx * 3 + 2] = 0.0;
++            out_q_vec[batch_idx * horizon * 4 + h_idx * 4 + 1] = 0.0;
++            out_q_vec[batch_idx * horizon * 4 + h_idx * 4 + 2] = 0.0;
++            out_q_vec[batch_idx * horizon * 4 + h_idx * 4 + 3] = 0.0;
++          }
+           return;
+         }
+       }
+diff --git a/src/curobo/rollout/cost/bound_cost.py b/src/curobo/rollout/cost/bound_cost.py
+index 394b038..bcafb44 100644
+--- a/src/curobo/rollout/cost/bound_cost.py
++++ b/src/curobo/rollout/cost/bound_cost.py
+@@ -105,6 +105,13 @@ class BoundCost(CostBase, BoundCostConfig):
+             (0, 0, 0), device=self.tensor_args.device, dtype=self.tensor_args.dtype
+         )
+         self._out_gv_buffer = self._out_ga_buffer = self._out_gj_buffer = empty_buffer
++        # update_dt() rescales the smoothness weights for the current time step. Keep the
++        # configured weights and the time step they refer to, so that every rescale starts from
++        # them instead of from the previous (already rescaled) values.
++        self._reference_smooth_weight = None
++        self._reference_dt = self._dt
++        if self.smooth_weight is not None:
++            self._reference_smooth_weight = self.smooth_weight.clone()
+         if self.use_l2_kernel:
+             if not is_runtime_warp_kernel_enabled():
+                 log_warn("Runtime warp kernel generation is disabled.")
+@@ -318,11 +325,16 @@ class BoundCost(CostBase, BoundCostConfig):
+ 
+     def update_dt(self, dt: Union[float, torch.Tensor]):
+         if self.cost_type == BoundCostType.BOUNDS_SMOOTH:
+-            v_scale = dt / self._dt
++            # Scale from the configured weights rather than multiplying the current ones in
++            # place: repeated in-place rescaling accumulates float32 rounding, which made the
++            # weights, and every trajectory optimized with them, depend on the full history of
++            # time steps this cost had seen. The write stays in place so CUDA graphs that
++            # captured self.smooth_weight see the new values.
++            v_scale = dt / self._reference_dt
+             a_scale = v_scale**2
+             j_scale = v_scale**3
+-            self.smooth_weight[1] *= a_scale
+-            self.smooth_weight[2] *= j_scale
++            self.smooth_weight[1] = self._reference_smooth_weight[1] * a_scale
++            self.smooth_weight[2] = self._reference_smooth_weight[2] * j_scale
+ 
+         return super().update_dt(dt)
+ 
+diff --git a/src/curobo/wrap/reacher/motion_gen.py b/src/curobo/wrap/reacher/motion_gen.py
+index c2b3d97..076acc7 100644
+--- a/src/curobo/wrap/reacher/motion_gen.py
++++ b/src/curobo/wrap/reacher/motion_gen.py
+@@ -2054,6 +2054,10 @@ class MotionGen(MotionGenConfig):
+                             link_poses=link_poses,
+                         )
+ 
++        # Warmup plans draw seeds from the same generators (and fill the same graph buffer) as
++        # later queries. Reset them so the first query after warmup starts from the same state
++        # as every later query issued after reset(), instead of from wherever warmup left them.
++        self.reset(reset_seed=True)
+         log_info("Warmup complete")
+ 
+     def plan_single_js(

@@ -1,0 +1,740 @@
+{
+  "schema_version": 1,
+  "validation": {
+    "enabled": true,
+    "split_unit": "episode",
+    "ratio": 0.02,
+    "num_episodes": null,
+    "seed": 42,
+    "selection_strategy": "per_root_numpy",
+    "min_val_episodes_per_root": 1,
+    "manifest_name": "validation_split_manifest.json",
+    "groups": null
+  },
+  "train": {
+    "split_unit": "episode",
+    "split": "train",
+    "seed": 42,
+    "episode_selection_strategy": "per_root_numpy",
+    "validation_groups": null,
+    "target_val_episodes": 50,
+    "selected_episode_count": 2419,
+    "sample_count": 528998,
+    "candidate_starts": 528998,
+    "val_episodes": [
+      {
+        "root": "adjust_bottle-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 0,
+        "local_episode_idx": 8,
+        "candidate_count": 135
+      },
+      {
+        "root": "beat_block_hammer-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 1,
+        "local_episode_idx": 8,
+        "candidate_count": 116
+      },
+      {
+        "root": "blocks_ranking_rgb-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 2,
+        "local_episode_idx": 8,
+        "candidate_count": 471
+      },
+      {
+        "root": "blocks_ranking_size-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 3,
+        "local_episode_idx": 8,
+        "candidate_count": 466
+      },
+      {
+        "root": "click_alarmclock-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 4,
+        "local_episode_idx": 8,
+        "candidate_count": 78
+      },
+      {
+        "root": "click_bell-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 5,
+        "local_episode_idx": 8,
+        "candidate_count": 75
+      },
+      {
+        "root": "dump_bin_bigbin-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 6,
+        "local_episode_idx": 8,
+        "candidate_count": 163
+      },
+      {
+        "root": "grab_roller-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 7,
+        "local_episode_idx": 8,
+        "candidate_count": 97
+      },
+      {
+        "root": "handover_block-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 8,
+        "local_episode_idx": 8,
+        "candidate_count": 274
+      },
+      {
+        "root": "handover_mic-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 9,
+        "local_episode_idx": 8,
+        "candidate_count": 223
+      },
+      {
+        "root": "hanging_mug-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 10,
+        "local_episode_idx": 8,
+        "candidate_count": 341
+      },
+      {
+        "root": "lift_pot-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 11,
+        "local_episode_idx": 8,
+        "candidate_count": 112
+      },
+      {
+        "root": "move_can_pot-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 12,
+        "local_episode_idx": 8,
+        "candidate_count": 142
+      },
+      {
+        "root": "move_pillbottle_pad-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 13,
+        "local_episode_idx": 8,
+        "candidate_count": 142
+      },
+      {
+        "root": "move_playingcard_away-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 14,
+        "local_episode_idx": 8,
+        "candidate_count": 116
+      },
+      {
+        "root": "move_stapler_pad-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 15,
+        "local_episode_idx": 8,
+        "candidate_count": 152
+      },
+      {
+        "root": "open_laptop-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 16,
+        "local_episode_idx": 8,
+        "candidate_count": 152
+      },
+      {
+        "root": "open_microwave-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 17,
+        "local_episode_idx": 8,
+        "candidate_count": 447
+      },
+      {
+        "root": "pick_diverse_bottles-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 18,
+        "local_episode_idx": 8,
+        "candidate_count": 114
+      },
+      {
+        "root": "pick_dual_bottles-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 19,
+        "local_episode_idx": 8,
+        "candidate_count": 120
+      },
+      {
+        "root": "place_a2b_left-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 20,
+        "local_episode_idx": 8,
+        "candidate_count": 145
+      },
+      {
+        "root": "place_a2b_right-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 21,
+        "local_episode_idx": 8,
+        "candidate_count": 139
+      },
+      {
+        "root": "place_bread_basket-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 22,
+        "local_episode_idx": 8,
+        "candidate_count": 233
+      },
+      {
+        "root": "place_bread_skillet-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 23,
+        "local_episode_idx": 8,
+        "candidate_count": 156
+      },
+      {
+        "root": "place_burger_fries-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 24,
+        "local_episode_idx": 8,
+        "candidate_count": 241
+      },
+      {
+        "root": "place_can_basket-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 25,
+        "local_episode_idx": 8,
+        "candidate_count": 248
+      },
+      {
+        "root": "place_cans_plasticbox-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 26,
+        "local_episode_idx": 8,
+        "candidate_count": 285
+      },
+      {
+        "root": "place_container_plate-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 27,
+        "local_episode_idx": 8,
+        "candidate_count": 155
+      },
+      {
+        "root": "place_dual_shoes-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 28,
+        "local_episode_idx": 8,
+        "candidate_count": 218
+      },
+      {
+        "root": "place_empty_cup-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 29,
+        "local_episode_idx": 8,
+        "candidate_count": 174
+      },
+      {
+        "root": "place_fan-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 30,
+        "local_episode_idx": 8,
+        "candidate_count": 132
+      },
+      {
+        "root": "place_mouse_pad-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 31,
+        "local_episode_idx": 8,
+        "candidate_count": 152
+      },
+      {
+        "root": "place_object_basket-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 32,
+        "local_episode_idx": 8,
+        "candidate_count": 259
+      },
+      {
+        "root": "place_object_scale-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 33,
+        "local_episode_idx": 8,
+        "candidate_count": 151
+      },
+      {
+        "root": "place_object_stand-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 34,
+        "local_episode_idx": 8,
+        "candidate_count": 139
+      },
+      {
+        "root": "place_phone_stand-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 35,
+        "local_episode_idx": 8,
+        "candidate_count": 127
+      },
+      {
+        "root": "place_shoe-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 36,
+        "local_episode_idx": 8,
+        "candidate_count": 188
+      },
+      {
+        "root": "press_stapler-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 37,
+        "local_episode_idx": 8,
+        "candidate_count": 114
+      },
+      {
+        "root": "put_bottles_dustbin-piper_clean_50-50",
+        "group": null,
+        "store_idx": 38,
+        "local_episode_idx": 8,
+        "candidate_count": 658
+      },
+      {
+        "root": "put_object_cabinet-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 39,
+        "local_episode_idx": 8,
+        "candidate_count": 264
+      },
+      {
+        "root": "rotate_qrcode-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 40,
+        "local_episode_idx": 8,
+        "candidate_count": 155
+      },
+      {
+        "root": "scan_object-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 41,
+        "local_episode_idx": 8,
+        "candidate_count": 166
+      },
+      {
+        "root": "shake_bottle-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 42,
+        "local_episode_idx": 8,
+        "candidate_count": 258
+      },
+      {
+        "root": "shake_bottle_horizontally-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 43,
+        "local_episode_idx": 8,
+        "candidate_count": 288
+      },
+      {
+        "root": "stack_blocks_three-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 44,
+        "local_episode_idx": 8,
+        "candidate_count": 458
+      },
+      {
+        "root": "stack_blocks_two-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 45,
+        "local_episode_idx": 8,
+        "candidate_count": 305
+      },
+      {
+        "root": "stack_bowls_three-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 46,
+        "local_episode_idx": 8,
+        "candidate_count": 485
+      },
+      {
+        "root": "stack_bowls_two-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 47,
+        "local_episode_idx": 8,
+        "candidate_count": 290
+      },
+      {
+        "root": "stamp_seal-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 48,
+        "local_episode_idx": 8,
+        "candidate_count": 143
+      },
+      {
+        "root": "turn_switch-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 49,
+        "local_episode_idx": 8,
+        "candidate_count": 91
+      }
+    ]
+  },
+  "validation_split": {
+    "split_unit": "episode",
+    "split": "validation",
+    "seed": 42,
+    "episode_selection_strategy": "per_root_numpy",
+    "validation_groups": null,
+    "target_val_episodes": 50,
+    "selected_episode_count": 50,
+    "sample_count": 10753,
+    "candidate_starts": 10753,
+    "val_episodes": [
+      {
+        "root": "adjust_bottle-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 0,
+        "local_episode_idx": 8,
+        "candidate_count": 135
+      },
+      {
+        "root": "beat_block_hammer-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 1,
+        "local_episode_idx": 8,
+        "candidate_count": 116
+      },
+      {
+        "root": "blocks_ranking_rgb-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 2,
+        "local_episode_idx": 8,
+        "candidate_count": 471
+      },
+      {
+        "root": "blocks_ranking_size-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 3,
+        "local_episode_idx": 8,
+        "candidate_count": 466
+      },
+      {
+        "root": "click_alarmclock-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 4,
+        "local_episode_idx": 8,
+        "candidate_count": 78
+      },
+      {
+        "root": "click_bell-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 5,
+        "local_episode_idx": 8,
+        "candidate_count": 75
+      },
+      {
+        "root": "dump_bin_bigbin-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 6,
+        "local_episode_idx": 8,
+        "candidate_count": 163
+      },
+      {
+        "root": "grab_roller-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 7,
+        "local_episode_idx": 8,
+        "candidate_count": 97
+      },
+      {
+        "root": "handover_block-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 8,
+        "local_episode_idx": 8,
+        "candidate_count": 274
+      },
+      {
+        "root": "handover_mic-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 9,
+        "local_episode_idx": 8,
+        "candidate_count": 223
+      },
+      {
+        "root": "hanging_mug-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 10,
+        "local_episode_idx": 8,
+        "candidate_count": 341
+      },
+      {
+        "root": "lift_pot-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 11,
+        "local_episode_idx": 8,
+        "candidate_count": 112
+      },
+      {
+        "root": "move_can_pot-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 12,
+        "local_episode_idx": 8,
+        "candidate_count": 142
+      },
+      {
+        "root": "move_pillbottle_pad-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 13,
+        "local_episode_idx": 8,
+        "candidate_count": 142
+      },
+      {
+        "root": "move_playingcard_away-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 14,
+        "local_episode_idx": 8,
+        "candidate_count": 116
+      },
+      {
+        "root": "move_stapler_pad-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 15,
+        "local_episode_idx": 8,
+        "candidate_count": 152
+      },
+      {
+        "root": "open_laptop-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 16,
+        "local_episode_idx": 8,
+        "candidate_count": 152
+      },
+      {
+        "root": "open_microwave-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 17,
+        "local_episode_idx": 8,
+        "candidate_count": 447
+      },
+      {
+        "root": "pick_diverse_bottles-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 18,
+        "local_episode_idx": 8,
+        "candidate_count": 114
+      },
+      {
+        "root": "pick_dual_bottles-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 19,
+        "local_episode_idx": 8,
+        "candidate_count": 120
+      },
+      {
+        "root": "place_a2b_left-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 20,
+        "local_episode_idx": 8,
+        "candidate_count": 145
+      },
+      {
+        "root": "place_a2b_right-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 21,
+        "local_episode_idx": 8,
+        "candidate_count": 139
+      },
+      {
+        "root": "place_bread_basket-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 22,
+        "local_episode_idx": 8,
+        "candidate_count": 233
+      },
+      {
+        "root": "place_bread_skillet-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 23,
+        "local_episode_idx": 8,
+        "candidate_count": 156
+      },
+      {
+        "root": "place_burger_fries-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 24,
+        "local_episode_idx": 8,
+        "candidate_count": 241
+      },
+      {
+        "root": "place_can_basket-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 25,
+        "local_episode_idx": 8,
+        "candidate_count": 248
+      },
+      {
+        "root": "place_cans_plasticbox-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 26,
+        "local_episode_idx": 8,
+        "candidate_count": 285
+      },
+      {
+        "root": "place_container_plate-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 27,
+        "local_episode_idx": 8,
+        "candidate_count": 155
+      },
+      {
+        "root": "place_dual_shoes-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 28,
+        "local_episode_idx": 8,
+        "candidate_count": 218
+      },
+      {
+        "root": "place_empty_cup-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 29,
+        "local_episode_idx": 8,
+        "candidate_count": 174
+      },
+      {
+        "root": "place_fan-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 30,
+        "local_episode_idx": 8,
+        "candidate_count": 132
+      },
+      {
+        "root": "place_mouse_pad-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 31,
+        "local_episode_idx": 8,
+        "candidate_count": 152
+      },
+      {
+        "root": "place_object_basket-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 32,
+        "local_episode_idx": 8,
+        "candidate_count": 259
+      },
+      {
+        "root": "place_object_scale-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 33,
+        "local_episode_idx": 8,
+        "candidate_count": 151
+      },
+      {
+        "root": "place_object_stand-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 34,
+        "local_episode_idx": 8,
+        "candidate_count": 139
+      },
+      {
+        "root": "place_phone_stand-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 35,
+        "local_episode_idx": 8,
+        "candidate_count": 127
+      },
+      {
+        "root": "place_shoe-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 36,
+        "local_episode_idx": 8,
+        "candidate_count": 188
+      },
+      {
+        "root": "press_stapler-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 37,
+        "local_episode_idx": 8,
+        "candidate_count": 114
+      },
+      {
+        "root": "put_bottles_dustbin-piper_clean_50-50",
+        "group": null,
+        "store_idx": 38,
+        "local_episode_idx": 8,
+        "candidate_count": 658
+      },
+      {
+        "root": "put_object_cabinet-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 39,
+        "local_episode_idx": 8,
+        "candidate_count": 264
+      },
+      {
+        "root": "rotate_qrcode-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 40,
+        "local_episode_idx": 8,
+        "candidate_count": 155
+      },
+      {
+        "root": "scan_object-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 41,
+        "local_episode_idx": 8,
+        "candidate_count": 166
+      },
+      {
+        "root": "shake_bottle-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 42,
+        "local_episode_idx": 8,
+        "candidate_count": 258
+      },
+      {
+        "root": "shake_bottle_horizontally-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 43,
+        "local_episode_idx": 8,
+        "candidate_count": 288
+      },
+      {
+        "root": "stack_blocks_three-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 44,
+        "local_episode_idx": 8,
+        "candidate_count": 458
+      },
+      {
+        "root": "stack_blocks_two-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 45,
+        "local_episode_idx": 8,
+        "candidate_count": 305
+      },
+      {
+        "root": "stack_bowls_three-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 46,
+        "local_episode_idx": 8,
+        "candidate_count": 485
+      },
+      {
+        "root": "stack_bowls_two-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 47,
+        "local_episode_idx": 8,
+        "candidate_count": 290
+      },
+      {
+        "root": "stamp_seal-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 48,
+        "local_episode_idx": 8,
+        "candidate_count": 143
+      },
+      {
+        "root": "turn_switch-demo_clean_collect_200-50",
+        "group": null,
+        "store_idx": 49,
+        "local_episode_idx": 8,
+        "candidate_count": 91
+      }
+    ]
+  }
+}
