@@ -20,7 +20,7 @@ def responses(payload):
     base = os.getenv("ASTRA_BASE_URL") or os.getenv("SWEEP_ASTRA_BASE_URL", "https://aidp.bytedance.net/api/modelhub/online")
     request = Request(base.rstrip("/") + "/responses", data=json.dumps(payload).encode(),
                       headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-    with urlopen(request, timeout=60) as reply:
+    with urlopen(request, timeout=None) as reply:
         return json.load(reply)
 
 
