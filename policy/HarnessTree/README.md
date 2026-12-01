@@ -37,10 +37,14 @@ EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls eval-only arx_x5 joint 0 0
   <policy_conda_env> <eval_env_conda_env>
 EVAL_ENV_TYPE=debug DEBUG_OBS_ENCODED=1 bash eval.sh RoboDojo stack_bowls eval-only arx_x5 joint 0 0 0 \
   <policy_conda_env> <eval_env_conda_env>
+
+# Simulator smoke (SAM 3 must already be serving; see Model Assets):
+export HARNESS_SAM3_URL=http://127.0.0.1:8810
+EVAL_ENV_TYPE=sim EVAL_NUM=1 bash eval.sh RoboDojo push_T eval-only arx_x5 joint 0 0 0 \
+  <policy_conda_env> <eval_env_conda_env>
 ```
 
-Debug mode sends hold actions to check transport and action shapes, not task success. For simulation, leave `EVAL_ENV_TYPE` unset or set it to `sim`, start the SAM 3 service, and point the policy server at it with `HARNESS_SAM3_URL`. For split-machine setup, see [Deployment Flow](../../README.md#-deployment-flow).
-
+Debug mode sends hold actions to check transport and action shapes, not task success. For simulation, leave `EVAL_ENV_TYPE` unset or set it to `sim`, start the SAM 3 service, and point the policy server at it with `HARNESS_SAM3_URL`. Local packaging + one-GPU `push_T` n=1 evidence: [docs/local_verify.md](docs/local_verify.md). For split-machine setup, see [Deployment Flow](../../README.md#-deployment-flow).
 ## Model Assets
 
 There is no adapter-owned VLA or policy checkpoint. SAM 3 weights are required for simulation, not for debug mode.
@@ -109,16 +113,23 @@ Environment variables:
 - Private deploy may clear evaluator `success` to trigger the native final check on early stop (§6); not an official evaluator-owned stop API (same early-stop pattern as other merged agent adapters; left as-is).
 - Kong layout-as-identity, retained calibrations (tubes/mugs), and related priors: not cleared for verified listing.
 
+### Local verification evidence
+
+Packaging / closed-loop checks and a one-GPU simulator smoke are recorded in [docs/local_verify.md](docs/local_verify.md) (head `7edde9ab` tree; sim smoke on this packaging):
+
+- Debug `eval.sh` plain + `DEBUG_OBS_ENCODED=1` → `[MAIN] eval finished`
+- Unit tests: 15 passed / 2 skipped; `install.sh` deps include SciPy; `scripts/check_sam3_paths.sh` PASS
+- Simulator: `EVAL_ENV_TYPE=sim EVAL_NUM=1` on `push_T` (seed 0, GPU 0, live SAM3 `:8810`) → `success_rate=1.0`, score `100`
+
 ### Local seed-0 native evidence
 
-Run `compliant_desens_s0_native_12w_20261125_2324` used seed 0 and `--eval-num native`. The table is from `robodojo.sh summarize` on an isolated staging root (42 of 126 cells).
+Run `compliant_desens_s0_native_12w_20261125_2324` used seed 0 and `--eval-num native`. The table is from `robodojo.sh summarize` on an isolated staging root (42 of 126 cells). Details: [docs/local_seed0_summarize.md](docs/local_seed0_summarize.md), [docs/local_eval_note.md](docs/local_eval_note.md).
 
 | Policy | Progress | Avg SR (%) | Avg Score |
 | --- | ---: | ---: | ---: |
 | HarnessTree | 33.3% (42/126) | 68.92 | 75.42 |
 
 The operator forced SR and score to 0 for `store_laptop_and_headphones` after the native client hung mid-run on November 26, 2026. These are partial local results, not a verified multi-seed leaderboard listing.
-
 ### License / attribution
 
 The vendored colour helpers are licensed under Apache-2.0; see [NOTICE](NOTICE) and the [Apache license](LICENSE-Apache-2.0-colour-host.txt). See [Attribution](ATTRIBUTION.md) for design inspiration. Keep `results/`, `checkpoints/`, caches and credentials out of git (see `.gitignore`).
