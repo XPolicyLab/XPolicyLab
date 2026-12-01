@@ -12,6 +12,8 @@ policy server. XPolicyLab supplies the
 RoboDojo supplies the instruction, calibrated RGB, robot state and native
 step limit and scores each episode.
 
+[Evaluation results and episode records](#evaluation-results).
+
 ## Installation
 
 Use a Linux NVIDIA host. The reference stack used Isaac Sim **5.1.0**, a 580
@@ -103,7 +105,7 @@ and credentials inaccessible to it. The policy server can also run without
 
 No dataset conversion is required. The policy consumes the current episode's
 RoboDojo observations. The stored evaluation records are separate from the
-runtime. [Reference results](https://huggingface.co/datasets/DisproofAILab/disproofrua-robodojo-pilot/blob/832f108742c8ca6be1cb021b64fd82e4911d36b7/_summary.md).
+runtime.
 
 ## Training
 
@@ -136,6 +138,18 @@ done
 ```
 
 The standard RoboDojo result files are written under `eval_result/`. Policy
-sessions are written to `$WORK/run/sessions/`. The reference cohort reported
-**82.29% success** and **85.49 score** using RoboDojo's summary script.
-Those are cohort results, not expected scores for a single rollout.
+sessions are written to `$WORK/run/sessions/`.
+
+## Evaluation Results
+
+Our local RoboDojo Sim Agent Track evaluation covered **1,700 episodes** across
+**34 tasks**, with 50 episodes per task at seed 0. Generalization tasks used
+25 standard and 25 randomized episodes. RoboDojo's `summarize` reported
+**82.29% average success rate** and an **85.49/100 average score**.
+
+- [Full RoboDojo summary on Hugging Face](https://huggingface.co/datasets/DisproofAILab/disproofrua-robodojo-pilot/blob/832f108742c8ca6be1cb021b64fd82e4911d36b7/_summary.md)
+- [Per-task episode records on Hugging Face](https://huggingface.co/datasets/DisproofAILab/disproofrua-robodojo-pilot/tree/832f108742c8ca6be1cb021b64fd82e4911d36b7/tasks)
+
+The summary's progress column uses the script's default denominator of 42 tasks
+across three seeds. All 34 tasks are complete for the seed-0 evaluation reported
+here.
