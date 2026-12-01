@@ -13,7 +13,7 @@ cd XPolicyLab/policy/HarnessTree
 bash install.sh /path/to/python
 ```
 
-Use the Python interpreter from your policy Conda environment. The script installs XPolicyLab in editable mode and installs Pillow, NumPy, and OpenCV headless. Use a separate RoboDojo evaluation environment with Isaac Sim and cuRobo for simulation. Keep RoboDojo's `env_cfg/` beside `XPolicyLab/` in the parent workspace.
+Use the Python interpreter from your policy Conda environment. The script installs XPolicyLab in editable mode and installs Pillow, NumPy, OpenCV headless, and **SciPy** (required by several skill programs: `scipy.ndimage` / `scipy.optimize.linear_sum_assignment`). Use a separate RoboDojo evaluation environment with Isaac Sim and cuRobo for simulation. Keep RoboDojo's `env_cfg/` beside `XPolicyLab/` in the parent workspace.
 
 ## Data Processing
 

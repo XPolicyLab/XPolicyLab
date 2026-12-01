@@ -18,14 +18,32 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 XPL_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
+# Policy-server third-party imports used by skill programs / perception helpers:
+#   numpy, cv2 (opencv), PIL (pillow), scipy (ndimage + linear_sum_assignment).
+# torch + sam3 stay in the separate SAM3 service env (see README Model Assets).
+DEPS=(
+  "pillow>=10"
+  "numpy>=1.24"
+  "opencv-python-headless>=4.8"
+  "scipy>=1.10"
+)
+
 # Editable XPolicyLab so XPolicyLab.policy.HarnessTree imports resolve.
 if command -v uv >/dev/null 2>&1; then
   uv pip install --python "${python_bin}" -e "${XPL_ROOT}"
-  uv pip install --python "${python_bin}" "pillow>=10" "numpy>=1.24" "opencv-python-headless>=4.8"
+  uv pip install --python "${python_bin}" "${DEPS[@]}"
 else
   "${python_bin}" -m pip install -e "${XPL_ROOT}"
-  "${python_bin}" -m pip install "pillow>=10" "numpy>=1.24" "opencv-python-headless>=4.8"
+  "${python_bin}" -m pip install "${DEPS[@]}"
 fi
+
+"${python_bin}" - <<'PY'
+import importlib.util
+missing = [name for name in ("numpy", "cv2", "PIL", "scipy") if importlib.util.find_spec(name) is None]
+if missing:
+    raise SystemExit(f"[INSTALL][ERROR] missing after install: {', '.join(missing)}")
+print("[INSTALL] import check ok: numpy, cv2, PIL, scipy")
+PY
 
 echo "[INSTALL] HarnessTree client deps installed into ${python_bin}."
 echo "[INSTALL] For sim eval: use the RoboDojo/Isaac eval env as arg 10 of eval.sh."
