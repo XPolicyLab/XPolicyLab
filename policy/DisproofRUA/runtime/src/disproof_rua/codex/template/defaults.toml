@@ -1,0 +1,39 @@
+# Native Codex instructions and tools, with session-local writes.
+model_provider = "disproof_rua"
+model_reasoning_effort = "low"
+# One context policy for every model; leave room above the compaction threshold.
+model_context_window = 400000
+model_auto_compact_token_limit = 300000
+web_search = "disabled"
+allow_login_shell = false
+cli_auth_credentials_store = "ephemeral"
+default_permissions = "session-write"
+
+[model_providers.disproof_rua]
+name = "Disproof RUA"
+wire_api = "responses"
+requires_openai_auth = false
+request_max_retries = 2
+stream_max_retries = 2
+supports_websockets = false
+
+[features]
+shell_snapshot = false
+apps = false
+plugins = false
+remote_plugin = false
+browser_use = false
+computer_use = false
+image_generation = false
+code_mode = false
+enable_request_compression = false
+api_key_model_discovery = false
+
+[permissions.session-write.filesystem]
+":root" = "read"
+[permissions.session-write.filesystem.":workspace_roots"]
+"." = "write"
+"lib" = "read"
+# Python device communication uses a Unix socket. No network isolation framework.
+[permissions.session-write.network]
+enabled = true
