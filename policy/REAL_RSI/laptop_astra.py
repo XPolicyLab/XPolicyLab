@@ -1,11 +1,13 @@
 """Online EEF control for the fixed laptop and headphones task."""
+from collections.abc import Mapping
 from dataclasses import replace
+from typing import Any
 import json
 from pathlib import Path
 
 import numpy as np
 
-from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.deploy import joint_deploy
+from .laptop_episode import run_laptop_episode
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.policy import EefAgentPolicy
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import pose
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.policy import MotionOutcome
@@ -46,6 +48,48 @@ class LaptopPolicy(EefAgentPolicy):
         if axis == "z":
             return self.surface_z - 0.10, self.surface_z + 1.
         return pose.bounds(label)
+
+    def _parse_targets(
+        self, raw: Any
+    ) -> tuple[dict[str, dict[str, float]] | None, str | None]:
+        if not isinstance(raw, Mapping) or not raw:
+            return None, (
+                "move_eef.targets must be a non-empty object of dimension "
+                "name to value"
+            )
+        valid = pose.labels()
+        by_arm: dict[str, dict[str, float]] = {}
+        for raw_label, raw_value in raw.items():
+            label = str(raw_label)
+            if label not in valid:
+                return None, (
+                    f"unknown dimension {label!r}; valid names: {', '.join(valid)}"
+                )
+            if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+                return None, (
+                    f"value for {label!r} must be a finite number, got {raw_value!r}"
+                )
+            value = float(raw_value)
+            if not np.isfinite(value):
+                return None, (
+                    f"value for {label!r} must be a finite number, got {raw_value!r}"
+                )
+            low, high = self._bounds(label)
+            if not low <= value <= high:
+                return None, (
+                    f"target for {label!r} is outside [{low:.4g}, {high:.4g}]"
+                )
+            arm, _, axis = label.partition("_")
+            by_arm.setdefault(arm, {})[axis] = value
+        return by_arm, None
+
+    def audit_config(self):
+        config = super().audit_config()
+        embodiment = config["embodiment"]
+        limits = [self._bounds(label) for label in embodiment["labels"]]
+        embodiment["low"] = [low for low, _ in limits]
+        embodiment["high"] = [high for _, high in limits]
+        return config
 
     def reset(self):
         super().reset()
@@ -160,7 +204,16 @@ class LaptopPolicy(EefAgentPolicy):
 
     def _build_tools(self, action_spec):
         tools = super()._build_tools(action_spec)
-        tools[0]["function"]["parameters"]["properties"]["head_pixel"] = {
+        move = tools[0]["function"]
+        bounds_text = ", ".join(
+            f"{label}: [{low:.4g}, {high:.4g}]"
+            for label in pose.labels()
+            for low, high in [self._bounds(label)]
+        )
+        move["description"] = move["description"].partition("Per-dimension bounds:")[0] + (
+            f"Per-dimension bounds: {bounds_text}."
+        )
+        move["parameters"]["properties"]["head_pixel"] = {
             "type": "object",
             "description": "Aim the named hand at a visible point in cam_head (640 x 480). "
                            "Give its pixel (u right, v down) and your estimated height z in metres. "
@@ -310,7 +363,4 @@ def _policy(*, action_spec, env, task_env):
 
 
 def run_episode(task_env, model_client):
-    joint_deploy.eval_one_episode(
-        task_env, model_client, policy_factory=_policy, include_episode_metadata=False,
-        action_spec_factory=joint_deploy._debug_action_spec
-    )
+    run_laptop_episode(task_env, _policy)
