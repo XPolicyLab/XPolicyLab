@@ -47,6 +47,9 @@ PY
 
 echo "[INSTALL] HarnessTree client deps installed into ${python_bin}."
 echo "[INSTALL] For sim eval: use the RoboDojo/Isaac eval env as arg 10 of eval.sh."
-echo "[INSTALL] For SAM3: bash download_checkpoint.sh ${python_bin}"
-echo "[INSTALL]   then run scripts/serve_sam3.py in an env with torch + the sam3 package"
+echo "[INSTALL] For SAM3 (absolute paths; service env needs torch + sam3 package):"
+echo "[INSTALL]   bash ${SCRIPT_DIR}/download_checkpoint.sh ${python_bin}"
+echo "[INSTALL]   /path/to/sam3-env/bin/python -u ${SCRIPT_DIR}/scripts/serve_sam3.py \\"
+echo "[INSTALL]     --checkpoint ${SCRIPT_DIR}/checkpoints/sam3/sam3.pt --host 127.0.0.1 --port 8810"
+echo "[INSTALL]   export HARNESS_SAM3_URL=http://127.0.0.1:8810   # in the policy/eval shell"
 echo "[INSTALL]   (RLinf/sam3 @ c1f6b1e83967c912f675d8975d437ccdc41e17d8 recommended)."

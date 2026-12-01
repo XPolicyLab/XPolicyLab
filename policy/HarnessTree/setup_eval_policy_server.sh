@@ -21,12 +21,18 @@ policy_name="$(basename "${SCRIPT_DIR}")"
 yaml_file="${XPL_ROOT}/policy/${policy_name}/deploy.yml"
 
 echo "[SERVER] policy=${policy_name}, task=${task_name}, policy_server_port=${policy_server_port}"
+if [[ -z "${HARNESS_SAM3_URL:-}" ]]; then
+  echo "[SERVER] HARNESS_SAM3_URL unset; model will use deploy.yml sam3_url (default http://127.0.0.1:8810)."
+  echo "[SERVER] Start scripts/serve_sam3.py on that URL before sim eval (debug hold does not need it)."
+else
+  echo "[SERVER] HARNESS_SAM3_URL=${HARNESS_SAM3_URL}"
+fi
 
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate "${policy_conda_env}"
 
 # BENCH_ROOT on the path: the adapter resolves whether or not XPolicyLab
-# was pip-installed into this environment.
+# was pip-installed into this environment. HARNESS_SAM3_URL is inherited when set.
 exec env \
     PYTHONUNBUFFERED=1 \
     PYTHONWARNINGS=ignore::UserWarning \

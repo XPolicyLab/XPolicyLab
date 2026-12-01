@@ -51,16 +51,25 @@ There is no adapter-owned VLA or policy checkpoint. SAM 3 weights are required f
 | SAM 3 service environment | Install PyTorch with CUDA and `RLinf/sam3` at `c1f6b1e83967c912f675d8975d437ccdc41e17d8` (or an equivalent build). |
 | RoboDojo simulator assets | Provision through RoboDojo; not shipped with this adapter. |
 
-From `XPolicyLab/policy/HarnessTree`, download the weights and start the service:
+Use absolute paths so the service and policy server agree (also see [docs/sam3_paths.md](docs/sam3_paths.md)):
 
 ```bash
-bash download_checkpoint.sh /path/to/python
-/path/to/sam3-env/bin/python -u scripts/serve_sam3.py \
-  --checkpoint checkpoints/sam3/sam3.pt \
+POLICY_DIR=/path/to/XPolicyLab/policy/HarnessTree
+bash "${POLICY_DIR}/download_checkpoint.sh" /path/to/python
+# → ${POLICY_DIR}/checkpoints/sam3/sam3.pt
+# SHA-256: 9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e
+
+# Service process (torch + sam3 package env):
+/path/to/sam3-env/bin/python -u "${POLICY_DIR}/scripts/serve_sam3.py" \
+  --checkpoint "${POLICY_DIR}/checkpoints/sam3/sam3.pt" \
   --host 127.0.0.1 --port 8810
+
+# Policy / eval shell (must match host:port above):
+export HARNESS_SAM3_URL=http://127.0.0.1:8810
+# or set deploy.yml sam3_url (default is already http://127.0.0.1:8810)
 ```
 
-In the shell that launches evaluation, run `export HARNESS_SAM3_URL=http://127.0.0.1:8810`. The expected checkpoint SHA-256 is `9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e`. The service has no `/health` route; wait for the `{"serving": "sam3", ...}` startup line and use `/segment` with a non-evaluation RGB image to check readiness. Do not expose the service on a public network.
+Resolution order in `model.py`: `HARNESS_SAM3_URL` → `deploy.yml` `sam3_url` → `http://127.0.0.1:8810`. Client routes are `POST /segment` and `POST /segment_point` (PNG RPC). The service has no `/health` route; wait for the `{"serving": "sam3", ...}` startup line. Do not expose the service on a public network. Run `bash scripts/check_sam3_paths.sh` for a local path/hash/route alignment check.
 
 ## Configuration
 

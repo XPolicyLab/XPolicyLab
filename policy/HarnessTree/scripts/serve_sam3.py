@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Serve SAM 3 instance segmentation over HTTP for perception skills.
 
-    python -u scripts/serve_sam3.py --checkpoint checkpoints/sam3/sam3.pt --host 127.0.0.1 --port 8810
+    python -u /path/to/XPolicyLab/policy/HarnessTree/scripts/serve_sam3.py \
+        --checkpoint /path/to/XPolicyLab/policy/HarnessTree/checkpoints/sam3/sam3.pt \
+        --host 127.0.0.1 --port 8810
 
 POST /segment {"image": <base64 data URL>, "prompt": "red bowl", "threshold": 0.5}
   -> {"instances": [{"score", "box": [x0, y0, x1, y1], "mask": <PNG data URL, 0/255>}]}

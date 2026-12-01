@@ -81,5 +81,8 @@ if [[ "${got}" != "${EXPECT_SHA256}" ]]; then
   exit 1
 fi
 echo "[download] ok ${OUT}"
-echo "[download] next: start the service, e.g."
-echo "  HARNESS_SAM3_URL=http://127.0.0.1:8810 python -u scripts/serve_sam3.py --checkpoint ${OUT} --host 127.0.0.1 --port 8810"
+SERVE="${HERE}/scripts/serve_sam3.py"
+echo "[download] next (SAM3 service env with torch + sam3 package):"
+echo "  /path/to/sam3-env/bin/python -u ${SERVE} --checkpoint ${OUT} --host 127.0.0.1 --port 8810"
+echo "[download] then in the policy/eval shell:"
+echo "  export HARNESS_SAM3_URL=http://127.0.0.1:8810"
