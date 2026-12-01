@@ -1639,7 +1639,7 @@ def recover():
             if OVER[0]:
                 return
             del EDGE_OV[:]
-            dets, gmaps, dists, grid = overview()
+            dets, dists, grid = overview()
             gq = [PADS[k] for k in good]
             # the face colour of the digits already on their pads (all digits share one texture)
             refs = []

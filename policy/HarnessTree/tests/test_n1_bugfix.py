@@ -94,6 +94,34 @@ class DigitPlanningTests(unittest.TestCase):
                         scope["say"].assert_any_call("ambiguous scene: 5 plausible digits for 4 supported pads")
 
 
+class DigitRecoveryUnpackTests(unittest.TestCase):
+    def test_recover_unpacks_overview_as_three_tuple(self):
+        """overview() returns (dets, dists, grid); recover must not expect a 4th gmaps value."""
+        for name in DIGIT_SKILLS:
+            with self.subTest(skill=name):
+                tree = skill_tree(name)
+                overview_fn = next(n for n in tree.body if getattr(n, "name", None) == "overview")
+                recover_fn = next(n for n in tree.body if getattr(n, "name", None) == "recover")
+                returns = [n for n in ast.walk(overview_fn) if isinstance(n, ast.Return) and n.value is not None]
+                self.assertTrue(returns)
+                last = returns[-1].value
+                self.assertIsInstance(last, ast.Tuple)
+                self.assertEqual(len(last.elts), 3, "overview() must return three values")
+                bad = []
+                for node in ast.walk(recover_fn):
+                    if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+                        continue
+                    func = node.value.func
+                    if not (isinstance(func, ast.Name) and func.id == "overview"):
+                        continue
+                    if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Tuple):
+                        continue
+                    n = len(node.targets[0].elts)
+                    if n != 3:
+                        bad.append(n)
+                self.assertEqual(bad, [], f"{name}.recover overview unpack arity {bad}")
+
+
 class EggFinalizationTests(unittest.TestCase):
     def test_unverified_loading_finishes_open_and_real_errors_propagate(self):
         tail = skill_tree("fill_egg_holder").body[-2:]
