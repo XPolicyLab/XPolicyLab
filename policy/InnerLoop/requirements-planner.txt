@@ -1,0 +1,13 @@
+# The planner process and the Python workspace (Python 3.10 or newer; every recorded run used 3.11).
+# These are the versions of the environment the recorded runs used. install.sh installs them into
+# runtime/planner-env. The policy server does not use this environment (see INSTALLATION.md).
+#
+# The codex SDK that drives the codex program. It brings a codex 0.155.1 program of its own, which is not
+# used: deploy.yml codex_bin names the 0.170.0 program that install.sh fetches.
+openai-codex==0.155.1
+numpy==2.4.6
+scipy==1.17.1
+pillow==12.3.0
+opencv-python-headless==5.0.0.93
+# Read by check_api.py only (deploy.yml).
+PyYAML==6.0.3

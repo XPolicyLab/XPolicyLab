@@ -1,0 +1,12 @@
+{
+  "X5A.urdf": {
+    "source": "RoboDojo/third_party/curobo/robot/x5_v2/X5A.urdf",
+    "source_sha256": "7aaa308a1a5b6a213d914db86ba09ddd6252f25cb498ac9a148bfa6c7166a423",
+    "change": "CRLF normalized to LF and trailing whitespace removed; kinematic values unchanged; exporter contact/build comment removed for distribution; joint4 and joint5 position limits set to the stops measured on the simulated arm (the source declares -10..10 rad for joints 1-5): joint4 -2.20..1.78 rad, joint5 -1.55..1.55 rad, each 0.02 rad inside the stops at which 77 of 117 blocked moves of 145 recorded episodes ended (joint4 at -2.219 and +1.784..1.796, joint5 at -1.573..-1.568 and +1.546..1.592)"
+  },
+  "collision_spheres.json": {
+    "source": "RoboDojo/third_party/curobo/robot/x5_v2/x5.yml",
+    "source_sha256": "10239eb14b0db3d806ec771d37ee4556400f24e2956dd952261cf4492aaba52f",
+    "extraction": "kinematics.collision_spheres"
+  }
+}
