@@ -5,12 +5,14 @@ RoboDojo simulation episode per task. This is the stock HarnessTree controller, 
 42-task no-meta result or the separate [native evaluation summary](../docs/local_seed0_summarize.md).
 
 **No-meta RSI:** seed 0, one RoboDojo simulation episode per task (`arx_x5`, joint control).
+Verified on the PR checkout after the `push_T` spurious-mat selection fix (`a41e215c` and
+follow-ups). Geometry remains scene-only (no oracle / Label-GT / asset-table priors).
 
 | Task | Success rate (n=1) | Notes |
 | --- | ---: | --- |
-| `push_T` | 1.0 | Passed with the scene-derived block and pad geometry. |
-| `swap_T` | 1.0 | Passed on rerun after adding the measured OBB fallback for an unreliable T footprint fit. |
-| `sort_nesting_dolls_by_size` | 0.0 | Grip width × aspect recovered metric `HEIGHTS` (~52–133 mm), but the final slot check still missed. |
+| `push_T` | **1.0** | Passes after keeping the best measured T block + flat pad when a low-score mat mask also appears. |
+| `swap_T` | **1.0** | Passes with measured OBB fallback when the T footprint fit is unreliable. |
+| `sort_nesting_dolls_by_size` | **0.0** | Grip width × aspect recovers metric `HEIGHTS` (~52–133 mm); final slot check still misses. Honest residual, not a crash. |
 
 These are local verdicts, not multi-seed results. [No-meta run instructions](NO_META.md) describe
 the no-oracle geometry boundary. The earlier offline Label-GT probes were diagnostic only.
