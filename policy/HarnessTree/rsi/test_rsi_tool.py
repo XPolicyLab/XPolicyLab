@@ -57,6 +57,21 @@ class GeometryTest(unittest.TestCase):
         self.assertEqual(priors["T_TOP"], 0.78)
         self.assertAlmostEqual(np.ptp(np.asarray(priors["PAD_POLY"])[:, 0]), 0.12)
 
+    def test_push_keeps_best_block_when_a_spurious_mat_mask_appears(self):
+        estimates = [
+            {"cand_idx": 0, "prompt": "red T block", "match": 0.97, "sam3_score": 0.91,
+             "geom": measured_geom(height=0.016, length=0.082, width=0.061)},
+            {"cand_idx": 1, "prompt": "T shaped mat", "match": None, "sam3_score": 0.16,
+             "geom": measured_geom(height=0.022, length=0.29, width=0.074)},
+            {"cand_idx": 2, "prompt": "flat_table_target", "is_flat_candidate": True,
+             "match": None, "sam3_score": 0.95,
+             "geom": measured_geom(height=0.0, length=0.078, width=0.066)},
+        ]
+        priors = convert_scene({"task_name": TASKS[0], "estimates": estimates}, table_z=0.76)
+        self.assertAlmostEqual(priors["T_TOP"], 0.776)
+        self.assertEqual(priors["PAD_TOP"], 0.76)
+        self.assertAlmostEqual(np.ptp(np.asarray(priors["T_POLY"])[:, 0]), 0.082)
+
     def test_doll_conversion_uses_scene_ladder_instead_of_weak_hull_dimensions(self):
         good = {"best_wrist_match": 0.9}
         estimates = [{"cand_idx": index, "views": 3, "match": 0.92, "active_looks": [good, good],

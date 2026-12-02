@@ -227,6 +227,15 @@ def _swap_candidates(estimates):
     raise ValueError("could not identify a distinct red and blue T block")
 
 
+def _push_candidates(estimates):
+    """Keep one measured T block and one flat pad; drop spurious mat / table masks."""
+    blocks = [entry for entry in estimates if not entry.get("is_flat_candidate")]
+    pads = [entry for entry in estimates if entry.get("is_flat_candidate")]
+    if not blocks or not pads:
+        raise ValueError("could not identify a T block and flat pad for push_T")
+    return [max(blocks, key=_evidence), max(pads, key=_evidence)]
+
+
 def convert_scene(scene, *, table_z, footprints=None):
     """Convert estimator output plus optional ground-plane footprint samples."""
     task = scene["task_name"]
@@ -248,6 +257,8 @@ def convert_scene(scene, *, table_z, footprints=None):
         raise ValueError(f"unsupported RSI task {task!r}")
     if task == "swap_T":
         estimates = _swap_candidates(estimates)
+    elif task == "push_T":
+        estimates = _push_candidates(estimates)
     blocks, pads = [], []
     for entry in estimates:
         is_pad = task == "push_T" and entry.get("is_flat_candidate", False)
