@@ -1,7 +1,7 @@
 # REAL-RSI on RoboDojo: eval seed 0
 
-RoboDojo's own summary (`bash scripts/robodojo.sh summarize`) of the `REAL_RSI` policy (REAL-RSI). Evaluated like the submitted agent: 52 task
-configurations at their native episode counts, eval seed 0 (2,025 episodes), one official `robodojo.sh eval` process per
+RoboDojo's own summary (`bash scripts/robodojo.sh summarize`) of the `REAL_RSI` policy (REAL-RSI). Evaluated like the submitted agent: 54 task
+configurations at their native episode counts, eval seed 0 (2,100 episodes), one official `robodojo.sh eval` process per
 task name, RoboDojo `main` `cb2a37d`, default RGB-only observation. 
 
 ## Overview (by capability dimension)
@@ -10,7 +10,7 @@ Progress † marks incomplete evaluation (126 = 42 tasks × 3 seeds). Cells show
 
 | Policy | Progress | Generalization SR (%) | Generalization Score | Precision SR (%) | Precision Score | Long-Horizon SR (%) | Long-Horizon Score | Memory SR (%) | Memory Score | Open SR (%) | Open Score | Avg SR (%) | Avg Score |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| REAL_RSI | 33.3% † (42/126) | 57.50 ±0.00 | 62.26 ±0.00 | 94.50 ±0.00 | 95.31 ±0.00 | 84.25 ±0.00 | 91.17 ±0.00 | 93.67 ±0.00 | 94.05 ±0.00 | 81.50 ±0.00 | 86.26 ±0.00 | 82.28 ±0.00 | 85.81 ±0.00 |
+| REAL_RSI | 33.3% † (42/126) | 57.50 ±0.00 | 62.26 ±0.00 | 94.50 ±0.00 | 95.31 ±0.00 | 82.00 ±0.00 | 90.55 ±0.00 | 93.67 ±0.00 | 94.05 ±0.00 | 81.50 ±0.00 | 86.26 ±0.00 | 81.83 ±0.00 | 85.69 ±0.00 |
 
 ## Generalization: Standard vs Random (25 episodes each)
 
@@ -55,7 +55,7 @@ Additional view only: each of the 12 Generalization tasks is listed as the 25-ep
 | **Avg Standard** | 59.7 | 65.00 |  |  |  |  | 60 ±0 | 65.00 ±0.00 |
 | **Avg Random** | 55.3 | 59.52 |  |  |  |  | 55 ±0 | 59.52 ±0.00 |
 
-## PyRUA_RSI
+## REAL_RSI
 
 | Task | Seed 0 SR (%) | Seed 0 Score | Seed 1 SR (%) | Seed 1 Score | Seed 2 SR (%) | Seed 2 Score | Avg SR (%) | Avg Score |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -78,7 +78,7 @@ Additional view only: each of the 12 Generalization tasks is listed as the 25-ep
 | <nobr>make_kong</nobr> | 96 | 96.00 |  |  |  |  |  |  |
 | <nobr>make_toast</nobr> | 24 | 36.00 |  |  |  |  |  |  |
 | <nobr>match_and_pick_from_conveyor</nobr> | 78 | 78.00 |  |  |  |  |  |  |
-| <nobr>organize_table</nobr> | 72 | 92.00 |  |  |  |  |  |  |
+| <nobr>organize_table</nobr> | 54 | 87.00 |  |  |  |  |  |  |
 | <nobr>pack_objects_into_box</nobr> | 46 | 65.00 |  |  |  |  |  |  |
 | <nobr>pick_from_conveyor_by_image</nobr> | 28 | 28.00 |  |  |  |  |  |  |
 | <nobr>play_Xylophone</nobr> | 100 | 100.00 |  |  |  |  |  |  |
@@ -101,4 +101,4 @@ Additional view only: each of the 12 Generalization tasks is listed as the 25-ep
 | <nobr>swap_T</nobr> | 100 | 100.00 |  |  |  |  |  |  |
 | <nobr>swap_blocks</nobr> | 100 | 100.00 |  |  |  |  |  |  |
 | <nobr>sweep_blocks</nobr> | 6 | 6.00 |  |  |  |  |  |  |
-| **Avg (per seed)** | 79.4 | 83.18 |  |  |  |  | 79 ±0 | 83.18 ±0.00 |
+| **Avg (per seed)** | 79.0 | 83.06 |  |  |  |  | 79 ±0 | 83.06 ±0.00 |

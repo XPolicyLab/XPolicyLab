@@ -1622,7 +1622,6 @@ def main():
         except Exception as e:
             say("alarm error", repr(e)[:160])
             park()
-        see_stand("after clock")
         PH.append("a%d" % NSTEP[0])
 
     def fig_phase(prior=None, trust=False):

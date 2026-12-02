@@ -425,7 +425,7 @@ class PyruaEngine:
                 threading.Thread(target=episode_server.serve_forever, daemon=True).start()
                 base_url = f'http://127.0.0.1:{episode_server.server_address[1]}/v1'
             boot_options = {'bridge': bridge}
-            if task in ('solve_equation', 'play_tic_tac_toe', 'insert_tubes', 'deposit_coin', 'pour_balls_into_vase', 'build_tower', 'pour_by_language', 'swap_T', 'push_T', 'push_T_random', 'play_stacking_toy', 'arrange_largest_number', 'arrange_largest_number_random'):
+            if task in ('solve_equation', 'play_tic_tac_toe', 'insert_tubes', 'deposit_coin', 'pour_balls_into_vase', 'build_tower', 'pour_by_language', 'swap_T', 'push_T', 'push_T_random', 'play_stacking_toy'):
                 # These programs use RGB contours and Astra for all object localization.
                 boot_options['env_only'] = True
             with collision_surface:
