@@ -95,6 +95,7 @@ def _read_reference(
         annotations_root=args.annotations_root,
         resolve_instruction=args.instruction is None,
         mano_model=args.mano_model,
+        mano_assets=args.mano_assets,
         flat_hand_mean=bool(args.mano_flat_hand_mean),
         left_convention=args.mano_left_convention,
     )
@@ -109,7 +110,15 @@ def command_retarget_camera_aligned(args: argparse.Namespace) -> None:
     if dataset_name == "human_touch" and not args.mano_assets:
         raise ValueError(
             "EgoPro/HumanTouch2 conversion requires --mano-assets pointing at official "
-            "mano_v1_2 (models/MANO_LEFT.pkl and MANO_RIGHT.pkl)"
+            "mano_v1_2 (models/MANO_LEFT.pkl and MANO_RIGHT.pkl; download from "
+            "https://mano.is.tue.mpg.de/)"
+        )
+    if dataset_name == "openaoe":
+        from .retargeting.mano.model import resolve_openaoe_mano_model
+
+        resolve_openaoe_mano_model(
+            mano_model=args.mano_model,
+            mano_assets=args.mano_assets,
         )
 
     from .retargeting.mano.ik import limit_cpu_threads

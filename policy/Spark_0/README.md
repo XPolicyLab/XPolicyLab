@@ -82,7 +82,7 @@ AgiBot World Beta keeps the flange translation as the EE position and right-mult
 
 For a bench whose hand already has a joint-level counterpart on Wuji, a direct joint mapping replaces the keypoint IK. This is implemented for the EgoVLA bench: `datasets/egovla_bench/hand_mapping.json` copies each of the 12 Inspire joints to its matching Wuji joint by index and sign. The 8 Wuji joints Inspire lacks (four MCP abductions, four DIPs) are set to 0, and no clipping is applied. The inverse, `HandCodec.wuji20_to_inspire12`, maps Wuji predictions back to Inspire. It is not yet wired into `model.py`, so evaluating on the EgoVLA bench still needs that action mapping on the deploy side.
 
-URDFs (Wuji Hand 2, Inspire, Fourier) and MANO models are not bundled; place them under `tools/data_alignment/assets/` or pass the paths listed in [tools/README.md](tools/README.md#required-assets).
+URDFs (Wuji Hand 2, Inspire, Fourier) and license-gated MANO models (`mano_v1_2`, download from <https://mano.is.tue.mpg.de/>) are not bundled; see [tools/README.md](tools/README.md#required-assets) for download steps, placement under `tools/data_alignment/assets/`, and `--mano-assets` / `--mano-model` flags.
 
 | Stream | Packed shape | Source column |
 | --- | --- | --- |

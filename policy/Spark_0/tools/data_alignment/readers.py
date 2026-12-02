@@ -1477,6 +1477,7 @@ def read_openaoe_reference(
     path: str | Path,
     *,
     mano_model: str | Path | None = None,
+    mano_assets: str | Path | None = None,
     flat_hand_mean: bool = True,
     left_convention: str = "mirror_model",
 ) -> ReferenceFrameGeometry:
@@ -1490,9 +1491,9 @@ def read_openaoe_reference(
     """
     from .retargeting.mano.model import (
         ManoModel,
-        default_mano_asset,
         forward_hand,
         joints21_to_chains,
+        resolve_openaoe_mano_model,
     )
 
     sample_dir = Path(path)
@@ -1544,7 +1545,10 @@ def read_openaoe_reference(
     if pred_trans_cam.shape != (2, length, 3):
         raise ValueError(f"Unexpected pred_trans_cam shape {pred_trans_cam.shape}")
 
-    asset = Path(mano_model) if mano_model is not None else default_mano_asset()
+    asset = resolve_openaoe_mano_model(
+        mano_model=mano_model,
+        mano_assets=mano_assets,
+    )
     model = ManoModel(asset)
     timestamps = np.arange(length, dtype=np.float64) / fps
     wrist_poses = np.full((length, 2, 7), np.nan, dtype=np.float64)

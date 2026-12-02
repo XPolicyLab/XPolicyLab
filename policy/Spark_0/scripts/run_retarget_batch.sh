@@ -3,7 +3,7 @@
 # scripts/retarget_configs/. Relative paths in a config resolve against the
 # Spark_0 directory (override with SPARK_WORKSPACE_ROOT).
 #
-#   bash scripts/run_retarget_batch.sh openaoe
+#   bash scripts/run_retarget_batch.sh openaoe --mano-assets /path/to/mano_v1_2
 #   bash scripts/run_retarget_batch.sh human_touch --shard X001 --mano-assets /path/to/mano_v1_2
 #   bash scripts/run_retarget_batch.sh openaoe --limit 2 --dry-run
 #

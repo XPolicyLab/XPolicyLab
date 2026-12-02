@@ -85,14 +85,14 @@ python -m tools.data_alignment.commands.retarget retarget-camera-aligned \
   --fps 30
 ~~~
 
-For OpenAOE, use the sample directory and provide the tracked mano_right.npz asset:
+For OpenAOE, use the sample directory and point to your locally downloaded official `mano_v1_2` directory (or pass `--mano-model /path/to/MANO_RIGHT.pkl` / a locally generated `mano_right.npz`):
 
 ~~~bash
 python -m tools.data_alignment.commands.retarget retarget-camera-aligned \
   --input ./data/openaoe_episode \
   --dataset-name openaoe \
   --camera-config tools/data_alignment/assets/spark_camera_alignment.json \
-  --mano-model tools/data_alignment/assets/mano_right.npz \
+  --mano-assets ./mano_v1_2 \
   --output ./outputs/openaoe_episode.hdf5 \
   --fps 30
 ~~~
@@ -190,9 +190,30 @@ For HumanTouch, only human_touch should be supplied to the command line; the rea
 
 ## Required assets
 
-The repository tracks only these two shared assets:
+The repository tracks only this shared asset:
 
-- `data_alignment/assets/mano_right.npz` — OpenAOE MANO FK.
 - `data_alignment/assets/spark_camera_alignment.json` — Spark camera mount pose and EE orientation anchors.
 
-Official MANO `MANO_LEFT.pkl` and `MANO_RIGHT.pkl`, and the Wuji, Inspire, and Fourier URDFs, are not bundled. Place them under `tools/data_alignment/assets/`; the source-robot readers load those default paths. Pass `--mano-assets` or `--mano-model` where the command accepts them.
+### MANO models (license-gated, not bundled)
+
+Official MANO models (`MANO_LEFT.pkl` and `MANO_RIGHT.pkl`) are distributed by the Max Planck Institute for Intelligent Systems under a non-commercial scientific research license that prohibits redistribution, so they are **not** included in this repository.
+
+To run `human_touch`, `openaoe`, or LeRobot tactile heatmap export (`transform_lerobot_v30_format_tianji_ee.py`):
+
+1. Register and accept the license at <https://mano.is.tue.mpg.de/>.
+2. Download **MANO Models & Code** (`mano_v1_2.zip`) and extract it so the tree contains:
+
+   ```text
+   mano_v1_2/
+   └── models/
+       ├── MANO_LEFT.pkl
+       └── MANO_RIGHT.pkl
+   ```
+
+3. Pass `--mano-assets /path/to/mano_v1_2` to `batch_retarget_camera_aligned.py`, `retarget-camera-aligned`, or `transform_lerobot_v30_format_tianji_ee.py`.
+   - For **OpenAOE**, you can also pass `--mano-model /path/to/MANO_RIGHT.pkl` (or a locally converted `mano_right.npz`), or place `mano_v1_2/` directly under `tools/data_alignment/assets/` (git-ignored).
+   - On first load of official `.pkl` files, `tools/data_alignment/retargeting/mano/model.py` unpickles them without requiring `chumpy` and writes a local NumPy cache (`MANO_{LEFT,RIGHT}.cache.npz`) next to `mano_v1_2/`.
+
+### Robot hand URDFs (not bundled)
+
+The Wuji, Inspire, and Fourier URDFs are not bundled. Place them under `tools/data_alignment/assets/`; the source-robot readers load those default paths.
