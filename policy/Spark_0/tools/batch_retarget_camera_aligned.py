@@ -461,7 +461,14 @@ def _command(
     elif canonical == "human_touch":
         raise ValueError(
             "HumanTouch EgoPro/HumanTouch2 episodes require --mano-assets "
-            "(official mano_v1_2 directory)"
+            "(official mano_v1_2 directory; download from https://mano.is.tue.mpg.de/)"
+        )
+    if canonical == "openaoe":
+        from .data_alignment.retargeting.mano.model import resolve_openaoe_mano_model
+
+        resolve_openaoe_mano_model(
+            mano_model=args.mano_model,
+            mano_assets=args.mano_assets,
         )
     if _is_openaoe_sample(source):
         command.extend(["--mano-left-convention", args.mano_left_convention])

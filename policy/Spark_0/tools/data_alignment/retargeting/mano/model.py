@@ -3,20 +3,25 @@
 Two call paths:
 
 * **OpenAoE / already-parameterized MANO** — ``ManoModel`` + ``forward_hand``
-  evaluate stored ``global_orient / hand_pose / betas / transl``. Default asset
-  is the packaged right-hand ``mano_right.npz``; left uses a convention flag.
+  evaluate stored ``global_orient / hand_pose / betas / transl`` using a
+  locally supplied right-hand MANO model (official ``MANO_RIGHT.pkl`` from
+  ``mano_v1_2`` via ``--mano-assets`` or ``--mano-model``, or a locally
+  generated ``mano_right.npz``); left uses a convention flag.
 * **EgoPro 21 keypoints** — official ``mano_v1_2`` (``MANO_LEFT.pkl`` /
   ``MANO_RIGHT.pkl``) via ``--mano-assets``. Those keypoints are retargeted
-  with ``mano_ik``; do not use the packaged npz or a mirrored right hand.
+  with ``mano_ik``; do not use a mirrored right hand.
 """
 
 from __future__ import annotations
 
 import os
+import pickle
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
+
+MANO_DOWNLOAD_URL = "https://mano.is.tue.mpg.de/"
 
 OFFICIAL_CACHE_FORMAT = "egopro-mano-official-cache-v1"
 _OFFICIAL_CACHE_ARRAYS = (
@@ -96,6 +101,16 @@ def _patch_legacy_numpy_aliases() -> None:
             setattr(np, name, value)
 
 
+def _local_mano_candidates() -> tuple[Path, ...]:
+    assets_dir = Path(__file__).resolve().parents[2] / "assets"
+    return (
+        assets_dir / "mano_v1_2" / "models" / "MANO_RIGHT.pkl",
+        assets_dir / "models" / "MANO_RIGHT.pkl",
+        assets_dir / "MANO_RIGHT.pkl",
+        assets_dir / "mano_right.npz",
+    )
+
+
 def resolve_mano_assets(explicit: Path | str | None) -> Path:
     """Return the directory that contains official ``MANO_{LEFT,RIGHT}.pkl``.
 
@@ -105,7 +120,8 @@ def resolve_mano_assets(explicit: Path | str | None) -> Path:
     if explicit is None or str(explicit).strip() == "":
         raise ValueError(
             "EgoPro MANO requires --mano-assets pointing at official mano_v1_2 "
-            "(models/MANO_LEFT.pkl and models/MANO_RIGHT.pkl)"
+            "(models/MANO_LEFT.pkl and models/MANO_RIGHT.pkl; download from "
+            f"{MANO_DOWNLOAD_URL})"
         )
     root = Path(explicit).expanduser()
     if not root.is_dir():
@@ -115,9 +131,74 @@ def resolve_mano_assets(explicit: Path | str | None) -> Path:
     right = models / "MANO_RIGHT.pkl"
     if not left.is_file() or not right.is_file():
         raise FileNotFoundError(
-            f"Expected MANO_LEFT.pkl and MANO_RIGHT.pkl under {models}"
+            f"Expected MANO_LEFT.pkl and MANO_RIGHT.pkl under {models} "
+            f"(download mano_v1_2 from {MANO_DOWNLOAD_URL})"
         )
     return models
+
+
+def resolve_openaoe_mano_model(
+    mano_model: Path | str | None = None,
+    mano_assets: Path | str | None = None,
+) -> Path:
+    """Resolve the right-hand MANO asset for OpenAoE FK.
+
+    Resolution order:
+    1. Explicit ``--mano-model`` (file ``MANO_RIGHT.pkl`` / ``mano_right.npz``,
+       or a ``mano_v1_2`` / ``models`` directory containing it).
+    2. Explicit ``--mano-assets`` (official ``mano_v1_2`` root or ``models/``).
+    3. Local untracked MANO files placed under ``tools/data_alignment/assets/``.
+    """
+    if mano_model is not None and str(mano_model).strip() != "":
+        path = Path(mano_model).expanduser()
+        if path.is_dir():
+            for candidate in (
+                path / "models" / "MANO_RIGHT.pkl",
+                path / "MANO_RIGHT.pkl",
+                path / "mano_right.npz",
+            ):
+                if candidate.is_file():
+                    return candidate
+            raise FileNotFoundError(
+                f"No MANO_RIGHT.pkl or mano_right.npz found under {path} "
+                f"(download mano_v1_2 from {MANO_DOWNLOAD_URL})"
+            )
+        if path.is_file():
+            return path
+        raise FileNotFoundError(
+            f"OpenAoE MANO model not found: {path}. Official MANO assets are "
+            "license-gated and not bundled in this repository; download "
+            f"mano_v1_2 from {MANO_DOWNLOAD_URL} and pass "
+            "--mano-assets /path/to/mano_v1_2 or "
+            "--mano-model /path/to/MANO_RIGHT.pkl."
+        )
+
+    if mano_assets is not None and str(mano_assets).strip() != "":
+        root = Path(mano_assets).expanduser()
+        if not root.is_dir():
+            raise FileNotFoundError(f"MANO assets directory not found: {root}")
+        models = root / "models" if (root / "models").is_dir() else root
+        right = models / "MANO_RIGHT.pkl"
+        if right.is_file():
+            return right
+        raise FileNotFoundError(
+            f"Expected MANO_RIGHT.pkl under {models} "
+            f"(download mano_v1_2 from {MANO_DOWNLOAD_URL})"
+        )
+
+    for candidate in _local_mano_candidates():
+        if candidate.is_file():
+            return candidate
+
+    assets_dir = Path(__file__).resolve().parents[2] / "assets"
+    raise FileNotFoundError(
+        "OpenAoE MANO FK requires a locally downloaded right-hand MANO model "
+        f"(official MANO_RIGHT.pkl from {MANO_DOWNLOAD_URL}, or a locally "
+        "generated mano_right.npz). MANO assets are license-gated and not "
+        "bundled in this repository. Pass --mano-assets /path/to/mano_v1_2 or "
+        "--mano-model /path/to/MANO_RIGHT.pkl, or place mano_v1_2/ under "
+        f"{assets_dir}."
+    )
 
 
 def official_mano_pkl(assets_root: Path | str, hand: str) -> Path:
@@ -180,20 +261,68 @@ def _write_official_cache(
         tmp.unlink(missing_ok=True)
 
 
-def _unpickle_official(path: Path) -> dict[str, np.ndarray]:
-    import pickle
+def _unwrap_pickle_array(value: object) -> np.ndarray:
+    if hasattr(value, "r"):
+        value = value.r
+    if hasattr(value, "toarray"):
+        value = value.toarray()
+    return np.asarray(value)
 
+
+class _ChumpyStub:
+    """Minimal stand-in for chumpy.Ch / chumpy.reordering.Select without chumpy."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        self.x = args[0] if args else None
+
+    def __setstate__(self, state: object) -> None:
+        if isinstance(state, dict):
+            self.__dict__.update(state)
+        else:
+            self.x = state
+
+    @property
+    def r(self) -> np.ndarray:
+        state = self.__dict__
+        for key in ("x", "_x"):
+            value = state.get(key)
+            if value is not None:
+                return _unwrap_pickle_array(value)
+        if state.get("a") is not None and state.get("idxs") is not None:
+            base = _unwrap_pickle_array(state["a"]).ravel()
+            idxs = state["idxs"]
+            if isinstance(idxs, _ChumpyStub) or hasattr(idxs, "r"):
+                idxs = _unwrap_pickle_array(idxs)
+            out = base[idxs]
+            shape = state.get("preferred_shape")
+            return out.reshape(shape) if shape is not None else out
+        raise RuntimeError(
+            "Cannot recover array from chumpy pickle object without chumpy "
+            f"installed (keys={sorted(state)}); install chumpy or convert "
+            "MANO_*.pkl locally."
+        )
+
+
+class _ManoUnpickler(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> object:
+        if module.split(".")[0] == "chumpy":
+            return _ChumpyStub
+        return super().find_class(module, name)
+
+
+def _unpickle_official(path: Path) -> dict[str, np.ndarray]:
     _patch_legacy_numpy_aliases()
-    with path.open("rb") as stream:
-        raw = pickle.load(stream, encoding="latin1")
+    try:
+        with path.open("rb") as stream:
+            raw = pickle.load(stream, encoding="latin1")
+    except ModuleNotFoundError as error:
+        if not (error.name and error.name.split(".")[0] == "chumpy"):
+            raise
+        with path.open("rb") as stream:
+            raw = _ManoUnpickler(stream, encoding="latin1").load()
 
     def to_np(key: str) -> np.ndarray:
-        value = raw[key]
-        if hasattr(value, "r"):
-            value = value.r
-        if hasattr(value, "toarray"):
-            value = value.toarray()
-        return np.asarray(value)
+        return _unwrap_pickle_array(raw[key])
 
     faces = to_np("f")
     return {
@@ -223,7 +352,7 @@ def _load_official_pkl(path: Path) -> dict[str, np.ndarray]:
 
 
 class ManoModel:
-    """One MANO hand: packaged ``.npz`` (OpenAoE) or official ``.pkl`` (EgoPro)."""
+    """One MANO hand: official ``.pkl`` or locally cached/converted ``.npz``."""
 
     def __init__(self, asset_path: str | Path, *, side: str | None = None) -> None:
         path = Path(asset_path)
@@ -242,15 +371,19 @@ class ManoModel:
             self.tip_ids = MANO_TIP_VERTEX[self.side].copy()
         else:
             data = np.load(path)
-            self.side = side or "right"
+            inferred = "left" if "LEFT" in path.name.upper() else "right"
+            self.side = side or inferred
             self.v_template = np.asarray(data["v_template"], dtype=np.float64)
             self.shapedirs = np.asarray(data["shapedirs"], dtype=np.float64)
             self.posedirs = np.asarray(data["posedirs"], dtype=np.float64)
             self.j_regressor = np.asarray(data["J_regressor"], dtype=np.float64)
             self.weights = np.asarray(data["weights"], dtype=np.float64)
             self.kintree_table = np.asarray(data["kintree_table"], dtype=np.int64)
-            self.hands_mean = np.asarray(data["hands_mean"], dtype=np.float64)
-            self.tip_ids = np.asarray(data["tip_ids"], dtype=np.int64)
+            self.hands_mean = np.asarray(data["hands_mean"], dtype=np.float64).reshape(-1)
+            if "tip_ids" in data.files:
+                self.tip_ids = np.asarray(data["tip_ids"], dtype=np.int64)
+            else:
+                self.tip_ids = MANO_TIP_VERTEX[self.side].copy()
             if "f" in data.files:
                 self.faces = np.asarray(data["f"], dtype=np.int64)
             elif "faces" in data.files:
@@ -479,4 +612,8 @@ def joints21_to_chains(
 
 
 def default_mano_asset() -> Path:
-    return Path(__file__).resolve().parents[2] / "assets" / "mano_right.npz"
+    candidates = _local_mano_candidates()
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]

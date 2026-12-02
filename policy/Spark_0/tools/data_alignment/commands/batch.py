@@ -190,14 +190,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--mano-model",
-        help="Path to mano_right.npz for OpenAoE FK only "
-        "(default: packaged tools/data_alignment/assets/mano_right.npz)",
+        help=(
+            "Path to official MANO_RIGHT.pkl, a mano_v1_2 directory, or a "
+            "locally generated mano_right.npz for OpenAoE FK (optional when "
+            "--mano-assets is set or MANO is placed under "
+            "tools/data_alignment/assets/)"
+        ),
     )
     parser.add_argument(
         "--mano-assets",
         help=(
             "Official mano_v1_2 directory with models/MANO_LEFT.pkl and "
-            "MANO_RIGHT.pkl. Required for EgoPro 21-keypoint MANO IK."
+            "MANO_RIGHT.pkl (download from https://mano.is.tue.mpg.de/). "
+            "Required for EgoPro 21-keypoint MANO IK and also supported for "
+            "OpenAoE FK."
         ),
     )
     parser.add_argument(
