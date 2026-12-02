@@ -14,9 +14,23 @@ Replace every offline object-asset / rollout-calibrated prior in `HarnessTree/pr
 2. External SAM3 HTTP segmentation (`sam3_http_client.py` → `scripts/serve_sam3.py`), and
 3. Robot kinematics & camera calibration (`colour_kinematics.py`, `sight.py` — robot model, not object metadata).
 
+**Primary quality bar: estimate as close to simulator GT as practical.**  
+Action selection at eval time must use only the online estimate (no meta/USD). During *development and acceptance*, we may temporarily log privileged object poses / extents from a private diagnostic harness to score estimation error against GT — that diagnostic path is **eval-off / CI-only**, never wired into `programs/*.py` or the policy observation allowlist. The migration succeeds when online estimates are tight enough that skill programs no longer need baked priors.
+
+| Quantity (online vs GT) | Target (two-view / active wrist) | Acceptable single-view |
+| --- | ---: | ---: |
+| Planar centre (XY) | **≤ 3 mm** | ≤ 8 mm + `height_uncertain` |
+| Height / top-Z | **≤ 4 mm** | flag uncertain; force second view |
+| Footprint size (L/W) | **≤ 5 mm** | ≤ 10 mm |
+| Yaw / long-axis | **≤ 3°** | ≤ 8° |
+| Slot / hole centre (tight tasks) | **≤ 2.5 mm** after close-up | not accepted without wrist view |
+| Appearance / identity Top-1 | **≥ 95%** on seed 0–2 probes | gate on confidence |
+
+HexaShell’s RoboDojo ablation (geometry calls critical: 67.8% vs 41.8% without) is the reference: **multi-view geometry + uncertainty-driven second look** is how we chase GT, not by reading asset files.
+
 ### Non-Goals
 - **Architecture ceiling for this migration:** HarnessTree remains an instruction-selected skill-program (or hybrid skill-program + shared online perception) adapter during P0–P3. Removing object priors improves generalization to unseen/randomized assets and clears asset-meta residuals, but **does not by itself** convert HarnessTree into a general test-time workflow-generating Agent Track system; an Agent Track `*` / separate listing remains expected unless dispatch is also replaced in a separate effort.
-- **No runtime sim-asset reads:** We will **never** read RoboDojo USD, YAML, object URDF, or mesh GT at runtime (see §6).
+- **No runtime sim-asset reads:** We will **never** read RoboDojo USD, YAML, object URDF, or mesh GT at runtime for actions or as a silent fallback (see §6). Offline GT logging is allowed only in a separate diagnostic probe that is not part of the submitted policy loop.
 - **No robot-model removal:** ARX-X5 URDF FK/IK (`colour_kinematics.py`), TCP offset (`colour_constants.py`), and camera intrinsics/mount extrinsics (`sight.py`, `colour_sight.py`) are **robot calibration** (Class D) and are explicitly retained, matching HexaShell's boundary.
 
 ---
@@ -239,41 +253,60 @@ def read_symbol(
 
 ---
 
-## 5. Validation Plan
+## 5. Validation Plan (GT-aligned accuracy first)
+
+Two tracks that must not be mixed:
+
+| Track | Uses GT? | Purpose |
+| --- | --- | --- |
+| **A. Diagnostic GT probe** (dev/CI only) | Yes — private, off policy path | Quantify online estimate vs Isaac object pose/extents; tune until §1 targets met |
+| **B. Policy eval** (`eval.sh` / leaderboard) | **No** | Same code path reviewers run; only RGB + proprio + SAM3 |
 
 ### 5.1 Unit Tests with Synthetic Masks (CPU-Only, Fast)
 Add `tests/test_online_measure.py` (no Isaac Sim, no GPU, < 5 s runtime):
 1. **Pinhole round-trip (`to_world` / `to_pixel`):** Verify < 0.1 px and < 0.1 mm round-trip error for `cam_head` and arbitrary reachable `cam_left_wrist` / `cam_right_wrist` poses.
 2. **Single-view uncertainty flagging:** Project synthetic 3D boxes (heights 15 mm, 60 mm, 140 mm) into `cam_head` only → assert `measure()` sets `height_uncertain=True` and returns a kinematically reachable `suggested_wrist_pose` (verified by `colour_kinematics.ik`) with parallax ≥ 25°.
-3. **Two-view visual hull accuracy:** Project the same synthetic boxes/cylinders/T-shapes into `cam_head` + `suggested_wrist_pose` → assert `measure()` recovers `center_xyz` within **±3 mm XY**, `height_m` within **±4 mm Z**, `grip_yaw_deg` within **±3°**, and `height_uncertain=False`.
+3. **Two-view visual hull accuracy (synthetic GT):** Project known boxes/cylinders/T-shapes into `cam_head` + wrist → assert recovery within **±3 mm XY**, **±4 mm Z**, **±3° yaw**, `height_uncertain=False` (synthetic world poses are the GT).
 4. **Multi-instance `find()` & NMS:** Mock `HttpSam3` multi-instance JSON payload with overlapping boxes → verify NMS deduplication and ordering.
 5. **No-asset-meta static guard:** Add a static AST/regex test (`tests/test_no_asset_priors.py`, enabled progressively per phase) that flags newly introduced hex-bitmap templates or banned prior dicts (`SLOT_GROUP`, `PHOTO_T`, `FOOT`, `MUGS`, `HOLDERS`, `MODELS`, `SLOT_OFF`, `VG_FALLBACK`, `TH_REF`).
 
-### 5.2 Sim `n=1` Probes (3–5 Representative Prior-Heavy Tasks)
-Run `EVAL_ENV_TYPE=sim EVAL_NUM=1` (seed 0, live SAM3 `:8810`) after each phase on 5 tasks spanning Classes A, B, and C:
+### 5.2 Offline GT Alignment Probe (Isaac, not in submitted loop)
+For each phase, run a **diagnostic** script (kept under `docs/` / `scripts/` as development-only; not called from `model.py` / `programs/`):
+1. Reset the same layouts used by policy probes.
+2. For each target object, record simulator world pose / AABB (or mesh extents) as GT.
+3. Run online `find` → `active_measure` (and appearance matchers when in P2/P3).
+4. Report per-object error histograms vs §1 table; **fail the phase gate** if median / p90 miss the targets on the probe set.
+5. Optionally dump overlay videos (mask + measured frame vs GT frame) for tuning SAM3 prompts and wrist look height.
+
+This is how we “对齐 GT 去预估”: **optimize the estimator until it matches GT**, then freeze the estimator into the policy without GT.
+
+### 5.3 Sim `n=1` Policy Probes (3–5 Representative Prior-Heavy Tasks)
+Run `EVAL_ENV_TYPE=sim EVAL_NUM=1` (seed 0, live SAM3 `:8810`) after each phase — **policy path only** — on 5 tasks spanning Classes A, B, and C:
 
 | Probe Task | Prior Class | Priors Removed | Success Criteria (`n=1` probe) |
 |---|---|---|---|
-| `push_T` | A | `T_POLY`, `PAD_POLY`, `T_TOP`, `T_CENTROID_X` | `success_rate = 1.0`, measured `top_z` within ±4 mm of 0.780 m, step overhead ≤ +15%. |
-| `sort_nesting_dolls_by_size` | A→B | `HEIGHTS`, `TABLES`, `AREA_RATIO`, `OBL_BH` | Correct 5-doll size ordering from online `active_measure`, `success_rate = 1.0`. |
-| `store_tools_in_toolbox` | B | `SLOT_OFF`, `LEN`, `HALF_W`, `Z_TABLE`, `Z_SLOT` | Online cavity detection matches all 4 tools to slots within ±3 mm, `success_rate = 1.0`. |
-| `hang_mugs` | B | `HOLDERS`, `MUGS`, `HANDLE`, `GRASP7`, `SETS` | Online peg tip & handle hole estimation succeeds on `hang_mugs` + `hang_mugs_random` (unseen mug geometry). |
-| `pick_from_conveyor_by_image` & `make_kong` | C | `PHOTO_T`, `KIND_TOP` (P2); `SLOT_GROUP` (P3) | Top-1 visual match correct on board↔belt and discard↔hand-triplet; `success_rate = 1.0`. |
+| `push_T` | A | `T_POLY`, `PAD_POLY`, `T_TOP`, `T_CENTROID_X` | `success_rate = 1.0`; diagnostic GT probe XY/Z within §1; step overhead ≤ +15%. |
+| `sort_nesting_dolls_by_size` | A→B | `HEIGHTS`, `TABLES`, `AREA_RATIO`, `OBL_BH` | Correct 5-doll size ordering from online `active_measure`, `success_rate = 1.0`; height rank matches GT order. |
+| `store_tools_in_toolbox` | B | `SLOT_OFF`, `LEN`, `HALF_W`, `Z_TABLE`, `Z_SLOT` | Online cavity centres within **±2.5–3 mm of GT**; `success_rate = 1.0`. |
+| `hang_mugs` | B | `HOLDERS`, `MUGS`, `HANDLE`, `GRASP7`, `SETS` | Peg tip & handle hole vs GT within §1 on `hang_mugs` + `hang_mugs_random`. |
+| `pick_from_conveyor_by_image` & `make_kong` | C | `PHOTO_T`, `KIND_TOP` (P2); `SLOT_GROUP` (P3) | Top-1 identity match ≥95% vs GT labels; `success_rate = 1.0`. |
 
-### 5.3 Full Regression Gate
+### 5.4 Full Regression Gate
 Before merging each phase into the main adapter branch:
-- Run paired seed-0 comparison against the local baseline (`compliant_desens_s0_native_12w_20261125_2324`: Avg SR **68.92%**, Avg Score **75.42**).
-- Require all 15+ unit tests PASS, `scripts/check_sam3_paths.sh` PASS, and zero step-budget timeouts introduced by extra wrist look moves.
+- GT-alignment probe (§5.2) meets §1 targets on the phase’s probe set.
+- Paired seed-0 comparison against the local baseline (`compliant_desens_s0_native_12w_20261125_2324`: Avg SR **68.92%**, Avg Score **75.42**).
+- All unit tests PASS, `scripts/check_sam3_paths.sh` PASS, and zero step-budget timeouts introduced by extra wrist look moves.
 
 ---
 
 ## 6. Explicit "What We Will NOT Do"
 
-1. **No reading RoboDojo asset YAML, USD, object URDF, or mesh bounding boxes at runtime** — not even as a "fallback" when perception is uncertain.
-2. **No pre-baking new offline per-asset tables** (no new `MUGS`, `MODELS`, `PHOTO_T`, `FOOT`, or `TABLES` dictionaries derived from simulator assets or rollout logs).
-3. **No privileged simulator state or depth shortcuts** — keep strictly within the RGB + proprioception (`joint_pos`, `eef_pose`, `gripper`) observation contract.
+1. **No reading RoboDojo asset YAML, USD, object URDF, or mesh bounding boxes at runtime** — not even as a "fallback" when perception is uncertain. Offline GT may be used only in the §5.2 diagnostic probe to *score* estimates.
+2. **No pre-baking new offline per-asset tables** (no new `MUGS`, `MODELS`, `PHOTO_T`, `FOOT`, or `TABLES` dictionaries derived from simulator assets or rollout logs). Tuning is allowed; shipping baked numbers is not.
+3. **No privileged simulator state or depth shortcuts in the policy loop** — keep strictly within the RGB + proprioception (`joint_pos`, `eef_pose`, `gripper`) observation contract.
 4. **No task-variant branching on hidden eval splits** (remove `SETS = {'std': ..., 'rnd': ...}` and `TOASTERS = ('t2', 't4')` style asset-ID branching; the same online estimator must handle both standard and `_random` variants).
 5. **No over-claiming Agent Track compliance** — removing object priors resolves asset-meta residuals, but README/ATTRIBUTION will continue to disclose instruction→program dispatch honestly until a general test-time agent replaces it.
+6. **No “estimate then silently replace with GT”** — if the diagnostic shows a miss, fix the estimator (second view, mask refine, prompt); do not patch actions with GT.
 
 ---
 
