@@ -45,6 +45,13 @@ EVAL_ENV_TYPE=sim EVAL_NUM=1 bash eval.sh RoboDojo push_T eval-only arx_x5 joint
 ```
 
 Debug mode sends hold actions to check transport and action shapes, not task success. For simulation, leave `EVAL_ENV_TYPE` unset or set it to `sim`, start the SAM 3 service, and point the policy server at it with `HARNESS_SAM3_URL`. Local packaging + one-GPU `push_T` n=1 evidence: [docs/local_verify.md](docs/local_verify.md). For split-machine setup, see [Deployment Flow](../../README.md#-deployment-flow).
+
+### No-meta RSI geometry (no oracle)
+
+The [opt-in RSI overlay](rsi/NO_META.md) derives geometry from live RGB, SAM3, and robot proprioception or acknowledged wrist looks. It uses no simulator GT, Label-GT or asset catalogs, scored probe JSONs, or hard-coded asset-table priors at runtime. The earlier offline Label-GT probes were diagnostic only.
+
+Seed 0, n=1: `push_T` **1.0**, `swap_T` **1.0** (after OBB fallback), `sort_nesting_dolls_by_size` **0.0** (metric height scale recovered; slot check still missed). The separate stock 42-task sweep passed **29/42 (~69%)**. See [RSI Results](rsi/RESULTS.md).
+
 ## Model Assets
 
 There is no adapter-owned VLA or policy checkpoint. SAM 3 weights are required for simulation, not for debug mode.
