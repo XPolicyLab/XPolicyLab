@@ -98,7 +98,7 @@ XPolicyLab is benchmark-agnostic: any benchmark, simulator, or real-robot setup 
 | [GPT-6-Astra-Direct-EEF](policy/GPT_6_Astra_Direct_EEF/README.md) | [VPP2](policy/VPP2/README.md) | [Liber-0 Lite](policy/Liber_0_lite/README.md) | [Liber-0 Preview](policy/Liber_0_preview/README.md) | [Discrete Forcing](policy/Discrete_Forcing/README.md) | [EgoVLA](policy/EgoVLA/README.md) |
 | [MM-ABC](policy/MM_ABC/README.md) | [HWM-CogWAM](policy/HWM_CogWAM/README.md) | [ME-Brain-1.0](policy/ME_Brain_1/README.md) | [MachEmbodied-U0](policy/MachEmbodied-U0/README.md) | [ME-Dex-1.0](policy/ME_Dex_1_0/README.md) | [Rex_M1_preview](policy/Rex_M1_preview/README.md) |
 | [Spark_0](policy/Spark_0/README.md) | [ViGAR](policy/ViGAR/README.md) | [CloudRobo-WM](policy/CloudRobo_WM/README.md) | [Wall-X](policy/WallX/README.md) | [EWAM](policy/EWAM/README.md) | [GO-3 Nano Preview](policy/GO_3_Nano_preview/README.md) |
-| [MWA-Phoenix](policy/MWA_Phoenix/README.md) | [PICA-WAM](policy/PICA_WAM/README.md) | [PrismWAM](policy/PrismWAM/README.md) | [Q0-Preview](policy/Q0_Preview/README.md) | [WorldLA](policy/WorldLA/README.md) | |
+| [MWA-Phoenix](policy/MWA_Phoenix/README.md) | [PICA-WAM](policy/PICA_WAM/README.md) | [PrismWAM](policy/PrismWAM/README.md) | [Q0-Preview](policy/Q0_Preview/README.md) | [WorldLA](policy/WorldLA/README.md) |[WorldScape Policy 2.5-Preview](policy/WorldScape_Policy_2_5_Preview/README.md) | |
 | [demo_policy](policy/demo_policy/README.md) | | | | | |
 
 Adding a policy of your own, or entering a leaderboard, both go through a PR — see [Add Your Own Policy](#-add-your-own-policy).

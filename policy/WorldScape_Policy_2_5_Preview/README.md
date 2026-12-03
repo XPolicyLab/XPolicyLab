@@ -1,6 +1,6 @@
 # WorldScape Policy 2.5 Preview
 
-**Contributor:** WorldScape team | **Paper:** pending | **arXiv:** pending | **Code:** [WorldScape-Policy, `wsp2.5-preview` branch](https://github.com/manifoldai-research/WorldScape-Policy/tree/wsp2.5-preview).
+**Contributor:** WorldScape team | **Paper:** pending | **arXiv:** pending | **Code:** [WorldScape-Policy, `worldscape_policy_2_5-preview` branch](https://github.com/manifoldai-research/WorldScape-Policy/tree/worldscape_policy_2_5-preview).
 
 Supports RoboDojo, `arx_x5`, absolute `joint` actions.
 
@@ -12,7 +12,7 @@ Prepare the RoboDojo workspace with `XPolicyLab/` and `env_cfg/` as siblings. Us
 
 ```bash
 # Run inside the activated policy environment.
-cd RoboDojo/XPolicyLab/policy/WorldScape_Policy_2.5-Preview
+cd RoboDojo/XPolicyLab/policy/WorldScape_Policy_2_5_Preview
 bash install.sh
 ```
 
@@ -22,13 +22,13 @@ The default `TShapeVLMFeatureEncoder` places the RGB head view above the left an
 
 ## Training
 
-The [three-view RoboDojo guide](https://github.com/manifoldai-research/WorldScape-Policy/blob/wsp2.5-preview/docs/robodojo_three_view.md) covers feature caching, 5B posttraining and export. Run the [training recipe](https://github.com/manifoldai-research/WorldScape-Policy/blob/wsp2.5-preview/recipes/posttrain/posttrain_robodojo_joint_t5_vlm.sh) from that checkout.
+The [three-view RoboDojo guide](https://github.com/manifoldai-research/WorldScape-Policy/blob/worldscape_policy_2_5-preview/docs/robodojo_three_view.md) covers feature caching, 5B posttraining and export. Run the [training recipe](https://github.com/manifoldai-research/WorldScape-Policy/blob/worldscape_policy_2_5-preview/recipes/posttrain/posttrain_robodojo_joint_t5_vlm.sh) from that checkout.
 
 ## Model Assets
 
 Run `bash download_checkpoint.sh` to download the [RoboDojo checkpoint](https://huggingface.co/manifoldai-research/WorldScape-Policy-2-5/tree/main/wsp_2_5_preview_posttrain_robodojo) into `checkpoints/wsp_2_5_preview_posttrain_robodojo/`. If that directory already contains an earlier download, use `--output /path/to/new-checkpoint` and set `WORLDSCAPE_CHECKPOINT` to that path on the server.
 
-The [checkpoint exporter](https://github.com/manifoldai-research/WorldScape-Policy/blob/wsp2.5-preview/tools/checkpoint/export_robodojo_joint_t5_vlm.py) bundles Wan, T5, Qwen, the trained projector and their processors. The server checks the encoder in `model_config.yaml` against `deploy.yml`.
+The [checkpoint exporter](https://github.com/manifoldai-research/WorldScape-Policy/blob/worldscape_policy_2_5-preview/tools/checkpoint/export_robodojo_joint_t5_vlm.py) bundles Wan, T5, Qwen, the trained projector and their processors. The server checks the encoder in `model_config.yaml` against `deploy.yml`.
 
 ## Evaluation
 
