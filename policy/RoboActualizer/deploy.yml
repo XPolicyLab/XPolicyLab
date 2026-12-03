@@ -1,0 +1,30 @@
+policy_name: RoboActualizer
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: null
+gpu_id: null
+eval_batch: false
+
+# Checkpoint: resolved from ckpt_name under policy/RoboActualizer/checkpoints/ (see README); an explicit
+# checkpoint_path (a step_*.pt file or its directory) takes precedence. dataset_stats.json must sit next to the
+# step_*.pt file unless dataset_stats_path is given.
+checkpoint_path: null
+dataset_stats_path: null
+
+# Upstream RoboActualizer settings (vendored code in RoboActualizer/).
+sim_cfg_name: eval_robotwin_dits_clean_ashift1.yaml   # RoboActualizer/configs/<name>
+sim_task: robotwin_dits_clean_ep15_ashift1            # training recipe the checkpoint was trained with
+device: cuda
+mixed_precision: "no"        # fp32 inference
+replan_steps: 24             # execute 24 of the 32 predicted steps, then replan
+num_inference_steps: 10      # flow-matching Euler steps
+text_cfg_scale: 1.0          # 1.0 = no classifier-free guidance
+policy_seed: 42              # policy noise seed (the simulator owns the env seed)
+default_instruction: follow the instruction
+allow_dummy_policy: false    # true = zero actions without loading a checkpoint (debug wiring only)
