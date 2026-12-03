@@ -1,0 +1,11 @@
+# @package _global_
+# robotwin_dits_clean (run A: clean-only, no weight decay on 1-D params) trained 15 epochs instead of 10
+# (262,935 steps at bs32; cosine + 5% warmup scale with it) and weight decay 0.1 (user request; 1-D params still excluded).
+defaults:
+  - robotwin_dits_clean
+  - _self_
+
+run_name: robotwin_wm_dits_clean50_rope_noattn_ind_mlp_latnorm_clip4int4_ratio8_f4_32_ep15_2e-4_fp32mw_wd0.1_no1d
+num_epochs: 15
+weight_decay: 0.1
+ema_decay: 0.9999            # also save EMA weights (checkpoints/weights_ema/), user request

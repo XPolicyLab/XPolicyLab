@@ -1,0 +1,23 @@
+# @package _global_
+# Official RoboTwin 2.0 protocol for the clean-only DiT-S (task=robotwin_dits_clean):
+# 50 tasks x {demo_clean, demo_randomized} x 25 episodes (first 25 of the official 100: the first 25 expert-valid
+# seeds from 100000; recorded in <task>/_episodes_*.json, next_seed continues the run), seed 0, unseen instructions.
+# Renders only the frames the z0 clip uses (skip_get_obs_within_replan; identical policy inputs, ~6x fewer renders).
+# Inference as the released eval_robotwin_dits: 10 steps, no CFG, fp32.
+defaults:
+  - sim_robotwin
+  - override /task: robotwin_dits_clean
+  - _self_
+
+ckpt: null            # runs/<run>/checkpoints/weights/step_XXXXXX.pt (final step)
+mixed_precision: "no"
+seed: 0               # RoboTwin env seed: st_seed = 100000 * (1 + seed)
+
+EVALUATION:
+  eval_num_episodes: 25
+  skip_get_obs_within_replan: true
+  text_cfg_scale: 1.0
+  policy_seed: 42     # policy noise seed (set_global_seed rejects 0)
+
+MULTIRUN:
+  phase_order: clean_first      # all 50 clean phases before any randomized phase (user request 2026-11-15)

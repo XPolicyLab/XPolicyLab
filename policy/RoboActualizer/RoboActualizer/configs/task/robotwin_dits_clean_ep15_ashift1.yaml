@@ -1,0 +1,13 @@
+# @package _global_
+# Same as robotwin_dits_clean_ep15 (clean-only, 15 epochs, wd 0.1 without decay on 1-D params, EMA 0.9999) with a
+# separate flow-matching sigma shift per branch: image/video 5.0 (model.shift), action 1.0 (model.action_shift),
+# for both training and inference (user request 2026-11-15; replaces the 10-epoch ep10_ashift1 run).
+defaults:
+  - robotwin_dits_clean_ep15
+  - _self_
+
+run_name: robotwin_wm_dits_clean50_rope_noattn_ind_mlp_latnorm_clip4int4_ratio8_f4_32_ep15_2e-4_fp32mw_wd0.1_no1d_ashift1
+
+model:
+  shift: 5.0
+  action_shift: 1.0

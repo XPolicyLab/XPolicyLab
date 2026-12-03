@@ -1,0 +1,7 @@
+# @package _global_
+# Official-protocol eval (as eval_robotwin_dits_clean: 25 eps, CFG 1.0, clean phases first) for the run trained with
+# action_shift 1.0 (task=robotwin_dits_clean_ep15_ashift1); the task config carries model.action_shift for inference.
+defaults:
+  - eval_robotwin_dits_clean
+  - override /task: robotwin_dits_clean_ep15_ashift1
+  - _self_
