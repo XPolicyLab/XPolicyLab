@@ -1,6 +1,6 @@
 # WorldScape Policy 2.5 Preview
 
-**Contributor:** WorldScape team | **Paper:** pending | **arXiv:** pending | **Original code:** Inference runtime included in `worldscape-policy/`.
+**Contributor:** WorldScape team | **Paper:** pending | **arXiv:** pending | **Code:** [WorldScape-Policy, `wsp2.5-preview` branch](https://github.com/manifoldai-research/WorldScape-Policy/tree/wsp2.5-preview).
 
 Supports RoboDojo, `arx_x5`, absolute `joint` actions.
 
@@ -14,16 +14,21 @@ Prepare the RoboDojo workspace with `XPolicyLab/` and `env_cfg/` as siblings. Us
 # Run inside the activated policy environment.
 cd RoboDojo/XPolicyLab/policy/WorldScape_Policy_2.5-Preview
 bash install.sh
-bash download_checkpoint.sh
 ```
 
 ## Data Processing
 
-Image preprocessing and text/visual feature extraction run online during evaluation.
+The default `TShapeVLMFeatureEncoder` places the RGB head view above the left and right wrist views on a 448 × 512 canvas (width × height). Qwen receives the current mosaic and up to 20 past mosaics sampled at 1 Hz. T5 encodes the raw task instruction. The policy combines both sources through `joint_t5_vlm`. The Wan video input uses its own `mosaic_T` layout.
 
 ## Training
 
-This preview includes inference only. Training code and its release timeline have not been announced.
+The [three-view RoboDojo guide](https://github.com/manifoldai-research/WorldScape-Policy/blob/wsp2.5-preview/docs/robodojo_three_view.md) covers feature caching, 5B posttraining and export. Run the [training recipe](https://github.com/manifoldai-research/WorldScape-Policy/blob/wsp2.5-preview/recipes/posttrain/posttrain_robodojo_joint_t5_vlm.sh) from that checkout.
+
+## Model Assets
+
+Run `bash download_checkpoint.sh` to download the [RoboDojo checkpoint](https://huggingface.co/manifoldai-research/WorldScape-Policy-2-5/tree/main/wsp_2_5_preview_posttrain_robodojo) into `checkpoints/wsp_2_5_preview_posttrain_robodojo/`. If that directory already contains an earlier download, use `--output /path/to/new-checkpoint` and set `WORLDSCAPE_CHECKPOINT` to that path on the server.
+
+The [checkpoint exporter](https://github.com/manifoldai-research/WorldScape-Policy/blob/wsp2.5-preview/tools/checkpoint/export_robodojo_joint_t5_vlm.py) bundles Wan, T5, Qwen, the trained projector and their processors. The server checks the encoder in `model_config.yaml` against `deploy.yml`.
 
 ## Evaluation
 
@@ -36,19 +41,3 @@ bash eval.sh RoboDojo stack_bowls \
 ```
 
 The final four arguments select the policy GPU, simulator GPU, policy environment and simulator environment. Replace `/path/to/policy-env` and `RoboDojo` with your environment paths or names. By default, the benchmark root is the parent of `XPolicyLab/`, matching the standard RoboDojo layout. Set `BENCH_ROOT=/path/to/RoboDojo` only for a separate benchmark workspace; the shared robot metadata must remain beside this XPolicyLab checkout. Simulation uses the standard XPolicyLab client launcher and the simulator's default runtime/cache settings.
-
-`deploy.yml` is the deployment configuration. Keep the supplied settings and custom client, which records observations at every control step for visual memory. For a protocol smoke test without simulation, set `EVAL_ENV_TYPE=debug` and use the policy environment for both environment arguments; add `DEBUG_OBS_ENCODED=1` to check encoded images.
-
-## Model Assets
-
-Model repository: [manifoldai-research/WorldScape-Policy-2-5](https://huggingface.co/manifoldai-research/WorldScape-Policy-2-5).
-
-`bash download_checkpoint.sh` downloads the `wsp_2_5_preview_posttrain_robodojo` subfolder into `checkpoints/wsp_2_5_preview_posttrain_robodojo/`. It does not overwrite an existing directory.
-
-Keep all checkpoint shards, configuration, normalization, tokenizer and processor files together. T5 and VLM weights are included; text and visual features are computed online. To use a checkpoint elsewhere:
-
-```bash
-export WORLDSCAPE_CHECKPOINT=/path/to/wsp_2_5_preview_posttrain_robodojo
-```
-
-Observations contain three RGB camera views, a language instruction and robot state. Preserve the supplied `mosaic_T` layout and `vlm_input_color_order: bgr` setting: only the frozen VLM's private input is converted to match training; framework observations and VAE inputs remain RGB.

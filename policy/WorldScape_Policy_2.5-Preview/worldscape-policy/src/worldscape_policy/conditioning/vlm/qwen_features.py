@@ -35,8 +35,10 @@ def prepare_images(images, input_range, color_order, size=448):
     elif color_order != 'rgb':
         raise ValueError('input_color_order must be rgb or bgr')
     pixels = pixels.permute(0, 1, 3, 4, 2).numpy()
-    return [[Image.fromarray(np.ascontiguousarray(frame)).resize((size, size), Image.Resampling.BILINEAR)
-             for frame in row] for row in pixels]
+    rows = [[Image.fromarray(np.ascontiguousarray(frame)) for frame in row] for row in pixels]
+    if size is None:
+        return rows
+    return [[image.resize((size, size), Image.Resampling.BILINEAR) for image in row] for row in rows]
 
 
 class QwenBackbone(nn.Module):
@@ -56,15 +58,21 @@ class QwenBackbone(nn.Module):
 
 class QwenFeatureEncoder(nn.Module):
     output_dim = 7680
+    processor_class = QwenObservationProcessor
+    _prepare_images = staticmethod(prepare_images)
+
+    @staticmethod
+    def _processor_dir(checkpoint_dir):
+        return processor_directory(Path(checkpoint_dir), 'vlm')
 
     def __init__(self, *, checkpoint_dir, input_color_order='rgb',
                  instruction_layers=(9, 18, 27), summary_layers=(18, 27, 36)):
         super().__init__()
         from transformers import AutoProcessor
-        directory = processor_directory(Path(checkpoint_dir), 'vlm')
+        directory = self._processor_dir(checkpoint_dir)
         processor = AutoProcessor.from_pretrained(directory, local_files_only=True)
         processor.tokenizer.padding_side = 'left'
-        self.inputs = QwenObservationProcessor(processor)
+        self.inputs = self.processor_class(processor)
         self.encoder = QwenBackbone(directory)
         self.input_color_order = input_color_order
         self.instruction_layers = tuple(instruction_layers)
@@ -151,7 +159,7 @@ class QwenFeatureEncoder(nn.Module):
             raise ValueError('Expected one current image and instruction per environment')
         if not all(isinstance(text, str) and text.strip() for text in planning_text):
             raise ValueError('Instructions must be nonempty strings')
-        current = prepare_images(images, visual_input_range, self.input_color_order)
+        current = self._prepare_images(images, visual_input_range, self.input_color_order)
         if history_images is None:
             if history_mask is not None:
                 raise ValueError('History mask requires history images')
@@ -161,7 +169,7 @@ class QwenFeatureEncoder(nn.Module):
                     or history_mask.dtype != torch.bool or history_mask.shape != history_images.shape[:2]
                     or (history_mask.sum(-1) > 20).any()):
                 raise ValueError('Expected a boolean history mask and at most 20 past images')
-            histories = [prepare_images(row[keep.to(row.device)][None], visual_input_range, self.input_color_order)[0]
+            histories = [self._prepare_images(row[keep.to(row.device)][None], visual_input_range, self.input_color_order)[0]
                          for row, keep in zip(history_images, history_mask, strict=True)]
         batch = self.inputs.batch(planning_text, [row[0] for row in current], histories)
         device = next(self.parameters()).device
