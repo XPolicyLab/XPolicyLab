@@ -519,7 +519,10 @@ class NativeModel:
         auto = result.condition_router.auto
         if auto is not None and auto.feature_mode in {"direct_prefix", "joint_t5_vlm"}:
             if (result.mode != "auto" or result.wam.plugin != "wan22"
-                    or auto.vlm.target not in {"worldscape_policy.conditioning.vlm.qwen_features.QwenFeatureEncoder"}
+                    or auto.vlm.target not in {
+                        "worldscape_policy.conditioning.vlm.qwen_features.QwenFeatureEncoder",
+                        "worldscape_policy.conditioning.vlm.qwen_tshape.TShapeVLMFeatureEncoder",
+                    }
                     or auto.projector.kind != "linear" or auto.projector.input_dim != 7680
                     or auto.projector.output_dim != 4096 or auto.output_norm or auto.semantic_gate_only
                     or result.event_memory.enabled):

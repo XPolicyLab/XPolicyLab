@@ -54,6 +54,7 @@ class Model(ModelTemplate):
             "history_memory": self.model_cfg.get("history_memory", False),
             "vlm_memory": self.model_cfg.get("vlm_memory", False),
             "vlm_conditioning": self.model_cfg.get("vlm_conditioning"),
+            "vlm_encoder": type(router.auto.vlm).__name__,
             "text_encoder": text_encoder_name,
             "text_encoding": {"T5InstructionEncoder": "online",
                               "PrecomputedT5InstructionEncoder": "cached"}.get(text_encoder_name),

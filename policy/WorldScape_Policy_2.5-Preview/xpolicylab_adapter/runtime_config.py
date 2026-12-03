@@ -28,8 +28,12 @@ def validate_config(config):
         raise ValueError("Preview requires history_capture_mode=dense")
     if cfg.get("t5_prompt_template") is not None:
         raise ValueError("T5 + VLM requires raw task instructions, without a T5 template")
-    if cfg.get("vlm_input_color_order", "rgb") != "bgr":
-        raise ValueError("This VLM checkpoint requires the explicit vlm_input_color_order=bgr opt-in")
+    color = cfg.setdefault("vlm_input_color_order", "rgb")
+    # Older deployment files explicitly selected BGR for the head-view checkpoint.
+    encoder = cfg.setdefault("vlm_encoder", "QwenFeatureEncoder" if color == "bgr" else "TShapeVLMFeatureEncoder")
+    encoder_colors = {"TShapeVLMFeatureEncoder": "rgb", "QwenFeatureEncoder": "bgr"}
+    if encoder not in encoder_colors or color != encoder_colors[encoder]:
+        raise ValueError(f"Incompatible vlm_encoder={encoder!r} and vlm_input_color_order={color!r}")
     generation = cfg.get("generation_overrides")
     if generation is not None:
         if not isinstance(generation, Mapping) or set(generation) - {

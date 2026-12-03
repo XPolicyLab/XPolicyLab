@@ -20,9 +20,20 @@ class RoboDojoMemoryPolicy(RoboDojoLeRobotMemoryModel):
                 or config.condition_router.auto.feature_mode != expected
                 or self.model_cfg.get('history_capture_mode') != 'dense'):
             raise ValueError('VLM adapter requires a 5B joint_t5_vlm checkpoint and dense observations')
-        trained_color = config.condition_router.auto.vlm.parameters.get('input_color_order')
-        if self.model_cfg.get('vlm_input_color_order', 'rgb') != trained_color:
-            raise ValueError('vlm_input_color_order must explicitly match the checkpoint color contract')
+        vlm = config.condition_router.auto.vlm
+        selected = self.model_cfg['vlm_encoder']
+        if vlm.target.rsplit('.', 1)[-1] != selected:
+            raise ValueError(f'Deployment selects {selected}, but the checkpoint declares {vlm.target}')
+        trained_color = vlm.parameters.get('input_color_order')
+        if self.model_cfg['vlm_input_color_order'] != trained_color:
+            raise ValueError('vlm_input_color_order must match the checkpoint color contract')
+        self._compose_vlm_views = None
+        if vlm.target == 'worldscape_policy.conditioning.vlm.qwen_tshape.TShapeVLMFeatureEncoder':
+            from worldscape_policy.conditioning.vlm.qwen_tshape import compose_tshape
+
+            if config.history_memory.include_current:
+                raise ValueError('Three-view checkpoints require past-only visual history')
+            self._compose_vlm_views = compose_tshape
         super()._validate_checkpoint_contract(config)
 
     def reset(self, *args, **kwargs):
@@ -33,15 +44,21 @@ class RoboDojoMemoryPolicy(RoboDojoLeRobotMemoryModel):
         staged = []
         for fallback, obs in enumerate(obs_list):
             env = int(obs.get('env_idx', fallback))
-            frame = _rgb_camera(obs, 'cam_head')
+            step = obs['wsp_control_step']
+            if type(step) is int and step in self._vlm_frames.get(env, ()):
+                continue
+            if self._compose_vlm_views is None:
+                frame = _rgb_camera(obs, 'cam_head')
+            else:
+                views = (_rgb_camera(obs, camera) for camera in self._camera_order)
+                frame = np.asarray(self._compose_vlm_views(*views))
             if frame.dtype != np.uint8:
                 raise ValueError('VLM requires native uint8 RGB input')
-            staged.append((env, obs['wsp_control_step'], frame.copy()))
+            staged.append((env, step, frame.copy()))
         super().update_obs_batch(obs_list)
         for env, step, frame in staged:
             frames = self._vlm_frames.setdefault(env, OrderedDict())
-            if step not in frames:
-                frames[step] = frame
+            frames[step] = frame
             while frames and next(iter(frames)) < step - 500:
                 frames.popitem(last=False)
 

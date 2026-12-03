@@ -1,9 +1,7 @@
-# Self-contained RoboDojo T5 + VLM inference. See README for the color contract.
-# Runtime architecture, normalization and sampling are restored from the checkpoint.
-# Native observations stay RGB; only this trained VLM consumes a private BGR copy.
-# All condition tokens use raw instructions and the total context length is 512.
+# Three-view RoboDojo deployment. The checkpoint must match the selected encoder.
 vlm_memory: true
 vlm_conditioning: joint_t5_vlm
+vlm_encoder: TShapeVLMFeatureEncoder
 policy_name: WorldScape_Policy_2.5-Preview
 protocol: ws
 host: localhost
@@ -57,6 +55,6 @@ diffusion_concat_width: 320
 memory_reset_chunks: 0
 history_memory: true
 history_capture_mode: dense
-vlm_input_color_order: bgr
+vlm_input_color_order: rgb
 allow_dummy_policy: false
 log_inference: true
