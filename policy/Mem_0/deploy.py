@@ -6,6 +6,8 @@ state; ``step`` returns one action at a time with MemoryBank updates between
 steps (action smoothing and Mn subtask switching happen on the model server).
 """
 
+from XPolicyLab.utils.action_chunks import validate_action_chunk
+
 
 def eval_one_episode(TASK_ENV, model_client):
     model_client.call(func_name="reset")
@@ -18,6 +20,7 @@ def eval_one_episode(TASK_ENV, model_client):
         action = model_client.call(func_name="step", obs=obs)
         if action is None:
             continue
+        validate_action_chunk([action], TASK_ENV)
         TASK_ENV.take_action(action)
 
     model_client.call(func_name="reset")

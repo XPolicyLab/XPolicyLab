@@ -46,6 +46,7 @@ class OpenAOEAdapter(DatasetAdapter):
         geometry = read_openaoe_reference(
             path,
             mano_model=kwargs.get("mano_model"),
+            mano_assets=kwargs.get("mano_assets"),
             flat_hand_mean=bool(kwargs.get("flat_hand_mean", True)),
             left_convention=str(kwargs.get("left_convention", "mirror_model")),
         )

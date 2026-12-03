@@ -8,3 +8,10 @@ __pycache__/
 /starVLA.egg-info/
 /.generated/
 .pip_tmp/*
+
+# License-gated MANO assets (download locally from https://mano.is.tue.mpg.de/)
+/tools/data_alignment/assets/mano_v1_2/
+/tools/data_alignment/assets/models/
+/tools/data_alignment/assets/MANO_*.pkl
+/tools/data_alignment/assets/mano_*.npz
+/tools/data_alignment/assets/*.cache.npz
