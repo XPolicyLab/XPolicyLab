@@ -4,10 +4,7 @@ Nothing here comes from the simulator. An obstacle is a box, or an upright cylin
 extents and a yaw about the vertical, as the planner measured it in the images. A held thing is a box fixed in
 the hand's frame (tool axis, jaw axis, their cross product), declared by the planner when it has grasped it.
 The motion layer keeps the arm's collision spheres and the held thing away from every obstacle a move does not
-name in ``touch``; the planner keeps the list true. Naming a thing in ``touch`` lets the fingers and the held
-thing touch or enter it. The rest of the arm (hand body, wrist camera, forearm) may then be above the thing or
-inside its outline, as it is when the fingers reach into a box, but still may not come at it from the side: in
-the first episodes a whole box named in ``touch`` let the wrist sweep its flap and push the box away, twice.
+name in ``touch``; the planner keeps the list true.
 """
 from __future__ import annotations
 
@@ -115,19 +112,6 @@ def distances(points, radii, item) -> np.ndarray:
     q = abs(local) - half
     outside = np.linalg.norm(np.maximum(q, 0.), axis=1)
     return outside + np.minimum(q.max(axis=1), 0.) - radii
-
-
-def inside_outline(points, item) -> np.ndarray:
-    """Per point, whether it lies within the thing's outline seen from above (at any height)."""
-    points = np.asarray(points, float).reshape(-1, 3)
-    yaw = math.radians(item['yaw_deg'])
-    c, s = math.cos(yaw), math.sin(yaw)
-    local = points[:, :2] - np.asarray(item['center'], float)[:2]
-    x, y = c * local[:, 0] + s * local[:, 1], -s * local[:, 0] + c * local[:, 1]
-    half = np.asarray(item['size'], float) / 2
-    if item['shape'] == 'cylinder':
-        return np.hypot(x, y) <= half[0]
-    return (abs(x) <= half[0]) & (abs(y) <= half[1])
 
 
 def held_points(pose, item) -> np.ndarray:

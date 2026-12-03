@@ -3,7 +3,7 @@
 # Derived from Q0-Preview XPolicyLab/policy/Q0_Preview/runtime/remote_observation.py.
 # Changes: missing camera matrices are computed on the policy side (innerloop.base.calibration) instead of
 # refusing the observation; matrices the evaluator supplies win and are checked against the policy-side ones;
-# the evaluator's step count and limit (added by robodojo/policy/deploy.py) are kept; the policy-side matrices
+# the policy-side matrices
 # come from the platform's camera model (innerloop.base.body), whose camera names are the ones read; the arms read are
 # the platform's (a one-arm platform sends one arm's state); the evaluator's official task description
 # (extra_info.detailed_instruction) is kept as a string, nothing else of extra_info is.
@@ -21,8 +21,6 @@ from . import calibration as calib
 from .protocol import ARMS
 
 CAMERAS = calib.CAMERAS
-#: Key of deploy.py's status block in ``additional_info``.
-STATUS_KEY = "innerloop"
 
 
 def array(value):
@@ -103,14 +101,7 @@ def clean_observation(obs, dims, cameras=None, arms=None):
         raise ValueError("Invalid instruction")
     extra = obs.get("extra_info")
     detailed = extra.get("detailed_instruction") if isinstance(extra, dict) else None
-    status = obs.get("additional_info", {}).get(STATUS_KEY) or {}
     info = {"frequency": frequency}
-    for key in ("step", "step_limit"):
-        try:
-            if status.get(key) is not None:
-                info[key] = int(status[key])
-        except (TypeError, ValueError):
-            pass
     return {"state": state, "vision": vision, "instruction": copy.deepcopy(instruction),
             "detailed_instruction": detailed if isinstance(detailed, str) else "", "additional_info": info,
             "calibration_source": {c: ("observation" if c in full else "policy") for c in names},

@@ -49,7 +49,7 @@ def compact_feedback(feedback: dict | None) -> dict | None:
     if not feedback:
         return None
     keep = ("status", "reason", "failure_phase", "phase", "executed_steps", "arrival", "gripper_events", "checkpoint",
-            "collision", "contact", "lost", "grasp_missed")
+            "collision")
     out = {k: copy.deepcopy(feedback[k]) for k in keep if k in feedback and feedback[k] not in (None, [], {})}
     for arm, value in (out.get("arrival") or {}).items():
         out["arrival"][arm] = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in value.items()

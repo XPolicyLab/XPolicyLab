@@ -8,8 +8,7 @@ Two texts about the task reach the planner, both from the official interface:
 
 No text about any task is kept in this repository: no rules written from a checker, no hints, no examples, no
 step limit per task. Nothing is chosen by a task's name or by matching an instruction (RoboDojo Agent Track Rules,
-sections 1, 2 and 4). An environment that supplies no description leaves the planner with the instruction alone;
-the step limit is the evaluator's (the bridge reports it with every observation).
+sections 1, 2 and 4). An environment that supplies no description leaves the planner with the instruction alone.
 """
 
 from __future__ import annotations

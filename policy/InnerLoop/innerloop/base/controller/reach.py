@@ -1,11 +1,6 @@
 """When a target cannot be reached in the orientation it asks for: the orientations that do reach the same grasp
 point, so that the planner gets an answer instead of searching for one by dry runs.
 
-In v1.1's twelve trial episodes "not reachable with the requested orientation" was the commonest refusal (137
-dry runs and cancellations), and 72 % of those targets lay within 0.55 m of the arm base, where executed targets
-reached out to 0.72 m: the point was reachable, the orientation was not. The planner then tried orientations one
-dry run, and one model request of about 80k tokens, at a time.
-
 Only the robot's own kinematics is used (the backend's IK with its joint limits). Candidates are single turns of
 the requested hand frame, smallest first: about the tool axis (the jaw turns), about the jaw axis and about the
 third axis (the tool axis tilts). A found candidate is given as the turn and as ready target points, the same

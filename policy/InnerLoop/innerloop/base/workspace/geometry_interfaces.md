@@ -63,14 +63,14 @@ helpers for each new planning observation.
 | `geom.locate(view_a, view_b)` | Dict: `point` (NumPy world point), `miss_mm` (distance between the two rays at their closest approach), `height_above_table_mm`. Each view is `[camera, [u, v]]` or a `look.region` result; two different cameras of one observation. Raises when the point would lie behind a camera. |
 | `geom.offset_on_plane(camera, uv_from, uv_to, surface_point, surface_normal=None)` | NumPy world vector from what is seen at `uv_from` to what is seen at `uv_to`, both on the plane through `surface_point` (with `surface_normal`, or facing the camera). |
 
-Centring a hand over a thing before closing (the arm hovers above it, tool axis down):
+Example call sequence combining `look.region` and `geom.hand_shift_to` on a wrist image:
 ```python
 arm = 'right'
-thing = look.region(f'cam_{arm}_wrist', [330, 150])          # a pixel well inside the thing
-move = geom.hand_shift_to(arm, thing, z=0.80)                 # 0.80: the height of its middle, as well as known
+thing = look.region(f'cam_{arm}_wrist', [330, 150])
+move = geom.hand_shift_to(arm, thing, z=0.80)
 print(thing, {k: v for k, v in move.items() if k.endswith(('_mm', '_deg'))})
 target = geom.translate_points(geom.target_from_state(obs.state()['state'][arm]), move['shift'])
-if move['long_axis_to_jaw_deg'] < 45:                          # the jaw runs along it: turn to close across its width
+if move['long_axis_to_jaw_deg'] < 45:
     target = geom.rotate_points(target, move['point'], move['turn'])
 ```
 

@@ -102,7 +102,7 @@ With the default `checkpoint_reviewer: judge`, the reviewer is a local vision mo
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `model`, `reasoning_effort` | `gpt-6.2-astra`, `high` | The planning model and its reasoning effort |
-| `model_access` | `api` | `api`: endpoint and key. `account`: a codex login in `codex_home` (how earlier versions were run) |
+| `model_access` | `api` | `api`: endpoint and key. `account`: a codex login in `codex_home` (used in local account runs) |
 | `api_base_url`, `api_model`, `api_key_env`, `api_key_file` | see "Model API access" | The endpoint, its name for the model, and where the key is read from |
 | `codex_bin`, `agent_python` | `runtime/codex-0.170.0/bin/codex`, `runtime/planner-env/bin/python` | What `install.sh` prepares; relative paths are relative to this directory |
 | `max_plans` | 60 | Planning rounds per episode |
@@ -120,7 +120,7 @@ The control-step limit of an episode is the evaluator's; the policy never extend
 
 **Task text.** About the task, the model reads two texts and nothing else: the instruction and the official task description, both taken word for word from the evaluator's observation (`obs["instruction"]`, `obs["extra_info"]["detailed_instruction"]`; `innerloop/base/task_text.py`). No text about any task is stored in this adapter and nothing is selected by task name, seed, layout or object. [docs/agent_submission.md](docs/agent_submission.md) goes through the Agent Track Rules one by one, lists the tools and the workspace functions, describes how a round's context is assembled, and states what has to be disclosed about the development history.
 
-**`deploy.py` differs from `demo_policy` in three ways.** While the planner is still thinking, `get_action` answers `{"innerloop": "wait"}` and `deploy.py` asks again without stepping the simulator, so the client's request timeout holds; actions consume steps as usual. Every observation carries the episode's control-step limit under `additional_info["innerloop"]`, read from the environment object; nothing else is read from that object. `trial_end` is sent without any result; the policy never reads a score or a success flag.
+**`deploy.py` differs from `demo_policy` in two ways.** While the planner is still thinking, `get_action` answers `{"innerloop": "wait"}` and `deploy.py` asks again without stepping the simulator, so the client's request timeout holds; actions consume steps as usual. `trial_end` is sent without any result; the policy never reads a score, a success flag or any attribute of the environment object beyond `get_obs()` and `is_episode_end()`.
 
 **Processes of one episode.** The policy server (`setup_policy_server.py` with `model.py`) validates observations and runs the episode loop and the cuRobo motion layer. The planner (`python -m innerloop.planner.agent`, in `runtime/planner-env`) runs the model's rounds and serves its tools. The Python workspace is a subprocess of the planner without network (a user and network namespace when the kernel allows it), with resource limits and an audit hook that keeps file access inside its work directory.
 

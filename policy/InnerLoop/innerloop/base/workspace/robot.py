@@ -3,20 +3,19 @@
 ``execute(group)`` sends ONE action group (the fields of a group of ``submit_trajectory``: ``active_arms``, the
 arm targets, ``grippers``, ``duration_s``, ``touch``) to the robot and returns when it has ended::
 
-    {'ok': bool,                 # the group ran to its end (a guarded arm stopping at contact counts)
+    {'ok': bool,                 # the group ran to its end
      'outcome': 'COMPLETE' | 'REPLAN' | 'REJECTED',
      'reason': str | None,       # why it was refused or interrupted
-     'feedback': {...},          # arrival, gripper_events, contact, lost, grasp_missed, plan_step_cost,
+     'feedback': {...},          # arrival, gripper_events, plan_step_cost,
                                  # reachable_instead (when a target was out of reach in its orientation)
      'observation_id': 'obs_NNNNN',  # taken when the motion ended
-     'control_steps_remaining': int, ...}
+     'control_steps_used': int, ...}
 
 ``execute([g1, g2, ...])`` executes a chain: the groups one after another, each from where the one before ended,
-and stops by itself after the first group that did not end as planned: refused, interrupted, a close that
-missed (``grasp_missed``) or a held thing lost on the way (``lost``). It returns the result of the last group it
-ran, with ``chain`` (per group: ok, outcome, reason, observation_id), ``executed`` (groups that moved) and
-``stopped_at`` (index of the group the chain stopped after, or None when all ran as planned); ``ok`` is true only
-when every group ran as planned.
+and stops by itself after the first group that did not end as planned (refused or interrupted). It returns the
+result of the last group it ran, with ``chain`` (per group: ok, outcome, reason, observation_id), ``executed``
+(groups that moved) and ``stopped_at`` (index of the group the chain stopped after, or None when all ran as
+planned); ``ok`` is true only when every group ran as planned.
 
 After it returns, ``obs`` and ``geom`` default to the new observation, so the same code can measure the outcome
 and decide the next motion. A refused or interrupted group is reported in the result, not raised.
@@ -93,13 +92,13 @@ def _execute_one(group, wait_s):
     result.setdefault("outcome", "REJECTED")
     result.setdefault("reason", None)
     result.setdefault("feedback", {})
-    if "observation_id" not in result or "control_steps_remaining" not in result:
+    if "observation_id" not in result or "control_steps_used" not in result:
         try:
             state = _obs.state()
         except Exception:  # no observation configured: leave the fields empty
             state = {}
         result.setdefault("observation_id", state.get("observation_id"))
-        result.setdefault("control_steps_remaining", state.get("control_steps_remaining"))
+        result.setdefault("control_steps_used", state.get("control_steps_used"))
     return result
 
 
@@ -107,11 +106,6 @@ def _not_as_planned(result):
     """Why a chain must stop after this result, or None when the group ran as planned."""
     if not result.get("ok"):
         return result.get("reason") or result.get("outcome") or "not ok"
-    feedback = result.get("feedback") or {}
-    if feedback.get("grasp_missed"):
-        return "a close missed: " + " and ".join(map(str, feedback["grasp_missed"]))
-    if feedback.get("lost"):
-        return "a held thing was lost during the move"
     return None
 
 

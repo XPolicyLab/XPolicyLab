@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .controller.executor import Ended, Executor, Replan, StepBudgetExhausted, StopExecution
+from .controller.executor import Ended, Executor, Replan, StopExecution
 from .io_utils import atomic, json_default, read_json
 from .protocol import MAX_GROUPS, ContractError, validate_decision, validate_plan
 from .records import EpisodeRecord
@@ -36,7 +36,6 @@ END_MODES = {
     "abandoned": "end_attempt",
     "planning_round_limit": "budget",
     "episode_wall_limit": "budget",
-    "task_control_step_limit": "budget",
     "client_closed": "finish",
     "planner_token_budget": "budget",
 }
@@ -133,7 +132,7 @@ class Episode:
         self.record = EpisodeRecord(self.root, config=self.config, instruction=instruction, brief=self.brief,
                                     budgets={"max_plans": self.max_plans, "wall_seconds": self.wall_limit,
                                              "turn_seconds": self.turn_limit, "checkpoint_seconds": self.check_limit,
-                                             "control_step_limit": self.b.max_control_steps, "max_groups": MAX_GROUPS})
+                                             "max_groups": MAX_GROUPS})
         self.record.start()
         self.b.on_step_acknowledged = self.record_progress
         self.record_progress()
@@ -153,8 +152,6 @@ class Episode:
     def check_deadline(self):
         if self.b.ended():
             raise Ended()
-        if self.b.remaining_steps() == 0:
-            raise StepBudgetExhausted("task_control_step_limit")
         if self.remaining() <= 0:
             raise Deadline("episode_wall_limit")
         if (self.root / "STOP").exists():
@@ -260,7 +257,7 @@ class Episode:
                 _, snapshot = self.publish("snapshot", within=req)
                 result["observation_id"] = snapshot["observation_id"]
             except StopExecution:
-                # The episode is ending (steps or time ran out): answer first, then let it end.
+                # The episode is ending (wall time ran out or external stop): answer first, then let it end.
                 result["reason"] = (result["reason"] or "") + " (the episode is ending: no further observation)"
                 atomic(answer, result)
                 raise
@@ -348,8 +345,6 @@ class Episode:
                     no_progress_windows += 1
                     self.trace({"event": "planning_no_progress", "plan_number": plan_no, "control_steps": self.b.steps,
                                 "consecutive_windows": no_progress_windows})
-        except StepBudgetExhausted:
-            reason = "task_control_step_limit"
         except Ended:
             reason = "client_closed"
         except Deadline as exc:
@@ -375,11 +370,6 @@ class Episode:
                                         "wall_seconds": time.monotonic() - self.started,
                                         "official_result": "not available to policy"})
         mode = END_MODES.get(reason, "error")
-        # The client ends the episode right after taking its last allowed action, before that action is
-        # acknowledged here: count the actions delivered, not only the acknowledged steps.
-        if reason == "client_closed" and (self.b.remaining_steps() == 0
-                                          or self.b.actions_sent >= self.b.max_control_steps):
-            mode = "budget"
         self.record.finish(end=mode, reason=reason, final=final, control_steps=self.b.steps,
                            planning_rounds=self.rounds_answered, wall_seconds=time.monotonic() - self.started,
                            actions_sent=self.b.actions_sent)
@@ -387,7 +377,7 @@ class Episode:
     def hold_until_closed(self):
         try:
             self.b.step_phase = "post_planning_hold"
-            while not self.b.ended() and self.b.remaining_steps() > 0:
+            while not self.b.ended():
                 joints = self.b.joints()
                 try:
                     self.b.step(joints, self.b.gripper_commands())
@@ -401,5 +391,5 @@ class Episode:
                     legal = {a: np.clip(np.asarray(joints[a], float), limits[a].bounds[:, 0], limits[a].bounds[:, 1])
                              for a in joints}
                     self.b.step(legal, self.b.gripper_commands())
-        except (Ended, StepBudgetExhausted):
+        except Ended:
             pass

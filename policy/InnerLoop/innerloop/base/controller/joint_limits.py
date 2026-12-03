@@ -1,8 +1,7 @@
 # Copyright 2026 Qoo Tech (Q0-Preview) and RPent-RSI contributors.
 # Licensed under the Apache License, Version 2.0; see third_party/LICENSE.Q0-Preview.Apache-2.0.
 # Derived from Q0-Preview XPolicyLab/policy/Q0_Preview/controller/joint_limits.py.
-# Changes: validate() takes a slack for measured positions; inside() gives the start of a plan; the description may be
-# another arm's URDF (from_urdf(..., urdf=...)).
+# Changes: the description may be another arm's URDF (from_urdf(..., urdf=...)).
 """Legal joint representations; never clamp a target and silently change its pose."""
 from pathlib import Path
 import math
@@ -11,12 +10,6 @@ import numpy as np
 from .executor import Replan
 
 POSITION_EPS = 1e-6
-#: A measured joint may sit this far past a configured bound (rad). The bounds of joint4 and joint5 lie a little
-#: inside the stops measured on the simulated arm, and tracking error or a push carries a joint to the stop itself
-#: (recorded: joint4 at rest a hair past its bound, joint5 up to 0.042 past). Holding such a position, or planning
-#: away from it, is legal; a goal past a bound is not. Without this an arm resting there could not be commanded at
-#: all (seen in one episode on 2026-11-10: every plan refused, then the hold after the last round raised).
-STOP_SLACK_RAD = 0.06
 
 
 class JointLimits:
@@ -50,20 +43,14 @@ class JointLimits:
             raise Replan('invalid joint target shape or non-finite value')
         return q
 
-    def validate(self, q, slack=0.):
-        """q, when every joint is within its bounds; slack widens them for a measured or held position."""
+    def validate(self, q):
         q = self._vector(q)
-        bad = np.flatnonzero((q < self.bounds[:, 0]-POSITION_EPS-slack)
-                             | (q > self.bounds[:, 1]+POSITION_EPS+slack))
+        bad = np.flatnonzero((q < self.bounds[:, 0]-POSITION_EPS)
+                             | (q > self.bounds[:, 1]+POSITION_EPS))
         if len(bad):
             i = int(bad[0])
             raise Replan(f'{self.names[i]} target outside configured joint limit; change the explicit pose')
         return q
-
-    def inside(self, q):
-        """A measured position as the start of a plan: joints that sit past a bound by no more than
-        STOP_SLACK_RAD are taken at the bound."""
-        return np.clip(self.validate(q, STOP_SLACK_RAD), self.bounds[:, 0], self.bounds[:, 1])
 
     def nearest(self, q, seed):
         q, seed = self._vector(q).copy(), self._vector(seed)

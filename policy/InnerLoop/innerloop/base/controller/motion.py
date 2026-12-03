@@ -1,11 +1,10 @@
 # Copyright 2026 Qoo Tech (Q0-Preview) and RPent-RSI contributors.
 # Licensed under the Apache License, Version 2.0; see third_party/LICENSE.Q0-Preview.Apache-2.0.
 # Derived from Q0-Preview XPolicyLab/policy/Q0_Preview/controller/motion.py.
-# Changes: package paths; a guarded arm (until_contact) travels at a capped grasp-point speed over a bounded
-# distance, so that the stop at contact is gentle; a pose target is first reached along the straight line (and the
-# shortest turn) from where the grasp frame is, each knot's joints solved from the one before, and the planner's
-# joint path is the fallback when the arm cannot follow that line; the joint speed cap is 4 rad/s (Q0-Preview:
-# 2 rad/s) and can be set by INNERLOOP_JOINT_SPEED_RAD_S; every sampled configuration of a path is also checked
+# Changes: package paths; a pose target is first reached along the straight line (and the shortest turn) from where
+# the grasp frame is, each knot's joints solved from the one before, and the planner's joint path is the fallback
+# when the arm cannot follow that line; the joint speed cap is set to 80 % of the arm actuator's 5.0 rad/s velocity
+# limit in RoboDojo/env/robot_manager/robot_config/x5.py; every sampled configuration of a path is also checked
 # against the scene the planner registered; the arms are the robot body's (a one-arm platform has one).
 """Pose-plan / joint-plan playback with one speed cap and short endpoint ramps.
 
@@ -28,33 +27,10 @@ from ..protocol import ARMS, MAX_GROUP_SECONDS, frame
 from .robot_geometry import matrix_to_quat_wxyz
 from .executor import Replan, angle
 
-# The fastest any joint is driven in a free move (rad/s). The reference harness uses 2.0 (FREE_STEP_RAD=.08 at
-# 25 Hz). The official demonstrations move faster: the 99th percentile of joint speed in them is 3 to 4.8 rad/s
-# and the fastest step 5.0 rad/s (three demonstrations each of eight tasks, 2026-11-10), also with the gripper
-# closed. Scripted check in the simulator (pick a block, lift, carry 30 cm and back, turn 90 degrees and back, put
-# back, empty moves; smoke/speed1): free moves took 182 steps at 2.0, 139 at 3.0 and 113 at 4.0; arrival within
-# 1.1, 1.6 and 2.2 mm; the held block's gap unchanged at every speed.
-# Whole episodes with the planner (v1.0, eight development cells, one run at each speed, 2026-11-11): at 3, 4 and
-# 5 rad/s the mean joint tracking error was 11.2, 12.9 and 21.2 mrad; moves interrupted 1.5 %, 0 % (of 342) and
-# 0.8 %; things lost from a hand 1, 0 and 1; the five cells solved at both 3 and 4 took 15 % fewer control steps
-# at 4 (the longest of them 1877 -> 1485, and its second cell went from the step limit to success in 1081). 5 rad/s
-# was not faster on the whole and nearly doubles the tracking error. 4.0 is the default; a planner that wants a
-# gentler move gives duration_s. INNERLOOP_JOINT_SPEED_RAD_S sets another value, between 1 and 5.
-DEFAULT_JOINT_SPEED_RAD_S = 4.
-
-
-def _joint_speed():
-    import os
-    value = float(os.environ.get('INNERLOOP_JOINT_SPEED_RAD_S') or DEFAULT_JOINT_SPEED_RAD_S)
-    if not 1. <= value <= 5.:
-        raise ValueError(f'INNERLOOP_JOINT_SPEED_RAD_S must lie between 1 and 5 rad/s, got {value}')
-    return value
-
-
-JOINT_SPEED_RAD_S = _joint_speed()
-# v1.1 had speed gears per group (fast 5 / normal 4 / careful 1.5 rad/s). In its twelve trial episodes the planner
-# chose careful for 49 to 85 % of the motion steps and normal for at most 18 %; the user removed the gears on
-# 2026-11-13. Every move runs at the one limit above.
+#: Arm actuator velocity limit from RoboDojo/env/robot_manager/robot_config/x5.py (velocity_limit_sim = 5.0 rad/s),
+#: operated with a 20 % saturation headroom margin (0.8 * 5.0 = 4.0 rad/s).
+ACTUATOR_VELOCITY_LIMIT_RAD_S = 5.
+JOINT_SPEED_RAD_S = .8 * ACTUATOR_VELOCITY_LIMIT_RAD_S
 START_STOP_RAMP_S = .12
 SWEEP_LIMIT_M = .12
 PATH_SAMPLE_RAD = .05
@@ -74,10 +50,6 @@ LINEAR_STEP_M = .02
 LINEAR_STEP_RAD = math.radians(8.)
 LINEAR_MAX_KNOTS = 60
 LINEAR_MAX_JOINT_STEP_RAD = .5
-#: A guarded move (until_contact): the grasp point's speed cap and the longest travel. At 25 Hz the cap is 1.2 mm
-#: of travel per control step, so an arm held back for two steps has been commanded only a few millimetres further.
-GUARD_SPEED_M_S = .03
-GUARD_MAX_TRAVEL_M = .08
 MAX_GROUP_PATH_COMBINATIONS = (1 + MAX_IK_PATH_CANDIDATES) ** len(ARMS)
 
 
@@ -85,7 +57,7 @@ def ramped_progress(fraction, duration_s, ramp_s):
     """Normalized path progress with linear speed ramps at the two endpoints.
 
     This smooths startup and stopping, not changes of direction at interior
-    planner knots. The caller reserves ramp time before enforcing step budgets.
+    planner knots. The caller reserves ramp time so adding a ramp never increases peak speed.
     """
     if not ramp_s:
         return fraction
@@ -163,20 +135,6 @@ def path_diagnostics(b, arm, start, path, goal_p, goal_r):
             'path_rotation_deg': math.degrees(rotation_total),
             'rotation_budget_deg': math.degrees(direct+allowance),
             'grasp_sweep_m': sweep, 'samples': count}
-
-
-def grasp_path_length(b, arm, path):
-    """Length in metres of the grasp point's path along joint knots ``path`` (the first knot is the start)."""
-    total, previous = 0., np.asarray(path[0], float)
-    last_p = b.fk(arm, previous)[0]
-    for q in path[1:]:
-        n = max(1, math.ceil(float(np.max(abs(q-previous))) / PATH_SAMPLE_RAD))
-        for u in np.linspace(0, 1, n+1)[1:]:
-            p = b.fk(arm, (1-u)*previous+u*q)[0]
-            total += float(np.linalg.norm(p-last_p))
-            last_p = p
-        previous = np.asarray(q, float)
-    return total
 
 
 def path_rejection(metrics):
@@ -469,20 +427,9 @@ def compile_path_combination(e, group, active, goals, constrained, q0, raw_paths
         paths[a], clocks[a] = path[keep], times[keep]
     base_seconds = max([0.] + [c[-1] for c in clocks.values()])
     ramp_s = START_STOP_RAMP_S if base_seconds > 1e-12 else 0.
-    # A guarded arm travels at the guard speed: its stop at contact must be gentle.
-    guarded = [a for a in active if group[a].get('until_contact')]
-    guard_seconds, guard_travel = 0., {}
-    for a in guarded:
-        if a not in paths:
-            continue
-        guard_travel[a] = grasp_path_length(b, a, paths[a])
-        if guard_travel[a] > GUARD_MAX_TRAVEL_M + 1e-9:
-            raise Replan(f'{a} until_contact move travels {guard_travel[a]*100:.1f} cm; a guarded move covers at most '
-                         f'{GUARD_MAX_TRAVEL_M*100:g} cm: come closer with a normal move first')
-        guard_seconds = max(guard_seconds, guard_travel[a]/GUARD_SPEED_M_S)
     # A ramped profile covers duration-ramp seconds at its peak speed. Reserve
     # that lost area, so adding a ramp never increases the existing speed cap.
-    seconds = max(group['duration_s'], base_seconds+ramp_s, 2*ramp_s, guard_seconds+ramp_s if guard_seconds else 0.)
+    seconds = max(group['duration_s'], base_seconds+ramp_s, 2*ramp_s)
     n = max(0, math.ceil(seconds/b.control_dt-1e-10))
     grip = e._gripper_step_budget(group)
     if n*b.control_dt > MAX_GROUP_SECONDS+1e-8:
@@ -490,8 +437,6 @@ def compile_path_combination(e, group, active, goals, constrained, q0, raw_paths
         advice = 'use a nearer intermediate pose' if active else 'shorten the wait'
         raise Replan(f'{phase} phase needs {n*b.control_dt:.3f} simulation seconds, '
                      f'exceeding the {MAX_GROUP_SECONDS:g} s limit; {advice}')
-    if n+grip > b.remaining_steps():
-        raise Replan(f'group including gripper events exceeds remaining environment steps: {n} motion + {grip} gripper; {b.remaining_steps()} remain')
     qs = []
     previous_progress = 0.
     for t in np.linspace(0, 1, n+1)[1:]:
@@ -532,8 +477,6 @@ def compile_path_combination(e, group, active, goals, constrained, q0, raw_paths
         'control_dt_s': b.control_dt, 'joint_speed_rad_s': JOINT_SPEED_RAD_S,
         'timing_mode': 'ramped', 'endpoint_ramp_s': ramp_s,
         'unramped_minimum_motion_s': base_seconds, 'contact_checked_arms': constrained,
-        'guarded_arms': guarded, 'guard_seconds': guard_seconds,
-        'guard_travel_m': guard_travel, 'guard_speed_m_s': GUARD_SPEED_M_S,
         'path_diagnostics': diagnostics}
     if constrained:
         peak = {a: 0. for a in constrained}

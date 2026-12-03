@@ -2,8 +2,7 @@
 # Licensed under the Apache License, Version 2.0; see third_party/LICENSE.Q0-Preview.Apache-2.0.
 # Derived from Q0-Preview XPolicyLab/policy/Q0_Preview/controller/collision.py.
 # Changes: the description (URDF, spheres), the arm's joint names and the finger slides may be another arm's
-# (innerloop.base.body.ArmModel); the ARX X5's stay the default. The inter-arm clearance of 2 mm became a named
-# constant (PAIR_CLEARANCE_M), and required_clearance lets arms that already stand inside it part.
+# (innerloop.base.body.ArmModel); the ARX X5's stay the default.
 """Robot-only URDF kinematics and inter-arm sphere checks; no scene object access."""
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -65,23 +64,6 @@ class RobotGeometry:
                 centers.append(origin[:3]+base@local)
                 radii.append(sphere['radius']); names.append(link)
         return np.asarray(centers), np.asarray(radii), names
-
-
-#: The clearance kept between the two arms (m), and how much closer than its start a plan may come when the arms
-#: already stand inside that margin.
-PAIR_CLEARANCE_M = .002
-PAIR_ESCAPE_SLACK_M = .0002
-
-
-def required_clearance(start_clearance):
-    """The inter-arm clearance a plan must keep, given the clearance of the state it starts from.
-
-    Normally PAIR_CLEARANCE_M. When the arms already stand closer than that (a hand-over, or a move that was
-    interrupted there), demanding the full margin would refuse every motion, also the ones that part the arms:
-    then a plan must only not come closer than it started (within PAIR_ESCAPE_SLACK_M).
-    """
-    start = float(start_clearance)
-    return PAIR_CLEARANCE_M if start >= PAIR_CLEARANCE_M else start - PAIR_ESCAPE_SLACK_M
 
 
 def pair_clearance(left, right, details=False):

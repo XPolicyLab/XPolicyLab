@@ -283,7 +283,7 @@ class Agent:
             lines += ["## Earlier rounds", model_json(summaries) if summaries else "(none)", ""]
         lines += ["## Current observation", model_json(visible), "",
                   f"{seconds} wall seconds remain in this planning window; {obs.get('planning_rounds_remaining')} "
-                  f"planning rounds and {obs.get('control_steps_remaining')} control steps remain in the episode.",
+                  "planning rounds remain in the episode.",
                   self._images_line()]
         return "\n".join(lines)
 

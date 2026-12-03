@@ -1,9 +1,9 @@
 # Copyright 2026 Qoo Tech (Q0-Preview) and RPent-RSI contributors.
 # Licensed under the Apache License, Version 2.0; see third_party/LICENSE.Q0-Preview.Apache-2.0.
 # Derived from Q0-Preview XPolicyLab/policy/Q0_Preview/runtime/protocol.py.
-# Changes: package paths; an arm target may ask to stop at contact (until_contact); a group may name the
-# registered things it is meant to touch (touch); a plan may carry the scene the planner registered (obstacles and
-# held things), which the planner process attaches. The plan and decision schemas are otherwise Q0-Preview's.
+# Changes: package paths; a group may name the registered things it is meant to touch (touch); a plan may carry the
+# scene the planner registered (obstacles and held things), which the planner process attaches. The plan and
+# decision schemas are otherwise Q0-Preview's.
 """Three-point action wire contract. Pure Python/NumPy; never reads simulator task state."""
 from __future__ import annotations
 
@@ -38,10 +38,8 @@ CONTACT = obj({'surface_point': {**VEC, 'description': 'A point on the plane in 
                'surface_normal': {**VEC, 'description': 'Unit plane normal in world coordinates.'},
                'working_point_local': {**VEC, 'description': 'Offset in metres from the grasp reference (target_points midpoint), in local axes (tool, jaw, tool cross jaw). Not a world position or a flange-relative offset. World point = grasp_reference + frame_rotation @ offset.'},
                'tolerance_mm': {'type': 'number', 'minimum': 0.5, 'maximum': 5}})
-UNTIL_CONTACT = {'type': 'boolean', 'description': 'Guarded move: travel slowly toward the target and stop where the arm is first held back by contact (fingers or hand on a surface or object). Stopping there is the expected end, not a failure: after-motion gripper commands still run, and the feedback reports where the arm stopped. Set the target slightly beyond the surface to be touched. Only for a group that moves this one arm, over at most 8 cm.'}
 TARGET = obj({'target_points': POINTS, 'orientation_point': VEC,
-              'contact_constraint': {'anyOf': [CONTACT, {'type': 'null'}]},
-              'until_contact': UNTIL_CONTACT},
+              'contact_constraint': {'anyOf': [CONTACT, {'type': 'null'}]}},
              required=['target_points', 'orientation_point'])
 GROUP = obj({'active_arms': {'enum': ['left', 'right', 'both', 'none']},
              'left': {'anyOf': [TARGET, {'type': 'null'}]},
@@ -117,7 +115,6 @@ def normalize_plan(raw):
                 t = g.get(arm)
                 if isinstance(t, dict):
                     add(t, 'contact_constraint', None, path+'.'+arm)
-                    add(t, 'until_contact', False, path+'.'+arm)
         grippers = g.get('grippers')
         if isinstance(grippers, dict):
             for arm, command in grippers.items():
@@ -144,14 +141,7 @@ def frame(target):
 
     Ordered finger points retain finger identity. Never swap jaws or change target pose.
     """
-    keys = set(TARGET['properties']) - {'until_contact'}
-    if isinstance(target, dict) and 'until_contact' in target:
-        keys.add('until_contact')
-    exact(target, keys, 'target')
-    if type(target.get('until_contact', False)) is not bool:
-        raise ContractError('until_contact: boolean required')
-    if target.get('until_contact') and target['contact_constraint'] is not None:
-        raise ContractError('until_contact and contact_constraint cannot be combined on one arm target')
+    exact(target, TARGET['properties'], 'target')
     ps = target['target_points']
     if not isinstance(ps, list) or len(ps) != 2:
         raise ContractError('two target points required')
@@ -235,9 +225,6 @@ def validate_plan(plan):
                     frame(g[a])
                 except (KeyError, TypeError, ValueError) as e:
                     raise ContractError(f'$.groups[{i}].{a}: {e}') from e
-                if g[a].get('until_contact') and g['active_arms'] != a:
-                    raise ContractError(f'$.groups[{i}].{a}: until_contact needs a group that moves this arm alone '
-                                        f'(active_arms: {a})')
             elif g[a] is not None:
                 raise ContractError('inactive arm target must be null')
         number(g['duration_s'], 0, MAX_GROUP_SECONDS, 'duration_s')

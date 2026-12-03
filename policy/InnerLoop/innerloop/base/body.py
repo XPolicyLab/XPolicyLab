@@ -14,8 +14,8 @@ robot: one Franka arm with a Robotiq 2F-85 gripper. What differs is the platform
   when an observation lacks a matrix and to check the matrices it carries;
 * the gripper command scale: the finger joint position at command 0 and 1, the finger joint's upper limit, and
   whether the platform's gripper only opens and closes (a binary gripper refuses a commanded width);
-* how far the arm's joint position control trails a commanded motion (the contact reflex and the tracking check
-  allow for it), and how far from its target an arm may end before its group counts as not arrived;
+* how far the arm's joint position control trails a commanded motion (the tracking check allows for it), and how
+  far from its target an arm may end before its group counts as not arrived;
 * where the finger gap and possession are measured: from the wrist images (RoboDojo's silhouette table), from the
   gripper's own measured finger reading in the observation (:class:`GripperReading`), or not at all;
 * the finger-gap table: where the fingers appear in a wrist image, per gap; it holds only for the wrist camera it
@@ -90,13 +90,11 @@ class GripperReading:
 
     The gap is the median over the last ``window`` readings (the reading may be noisy). With the hand commanded
     closed, a gap of at least ``holding_mm`` is holding (the fingers stopped on something), at most ``empty_mm`` is
-    empty (closed on nothing, or on a thing too thin to tell), unknown between; a held thing whose gap has narrowed by
-    ``slip_mm`` since the grasp is reported as slipping."""
+    empty (closed on nothing, or on a thing too thin to tell), unknown between."""
 
     to_gap_mm: Callable[[float], float]
     empty_mm: float
     holding_mm: float
-    slip_mm: float
     window: int = 5
     source: str = "the gripper's measured finger reading"
 

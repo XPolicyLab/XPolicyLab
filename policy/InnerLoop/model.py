@@ -3,8 +3,8 @@
 # Derived from Q0-Preview XPolicyLab/policy/Q0_Preview/model.py.
 # Changes: the planner process is started by the policy itself (innerloop.planner.agent, codex over MCP) instead
 # of a separate supervisor; get_action answers "wait" while no action is ready so that the official client's
-# 120 s request timeout holds; the control-step limit comes from the evaluator (deploy.py); camera matrices
-# missing from the observation are computed on the policy side; episodes are recorded in the InnerLoop format.
+# 120 s request timeout holds; camera matrices missing from the observation are computed on the policy side;
+# episodes are recorded in the InnerLoop format.
 """Standard remote joint policy (arx_x5 / joint / 25 Hz); no simulator imports or environment handles."""
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ except ImportError:  # pragma: no cover - offline tests
 WAIT = {"innerloop": "wait"}
 #: How long one get_action waits for the planner before answering WAIT.
 ACTION_WAIT_S = 5.0
-DEFAULT_STEP_LIMIT = 1050
 #: What of the policy server's environment the planner process keeps.
 PLANNER_ENV = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
                "http_proxy", "https_proxy", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE")
@@ -205,10 +204,7 @@ class Model(ModelTemplate):
         else:
             self.obs = clean_observation(obs, self.dims)
             if self.backend is None:
-                limit = self.obs["additional_info"].get("step_limit")
-                if limit is None:
-                    limit = DEFAULT_STEP_LIMIT  # an environment that reports no limit: one value for every task
-                self.backend = Backend(self.obs, int(limit))
+                self.backend = Backend(self.obs)
             else:
                 self.backend.update(self.obs)
         self.fresh = True

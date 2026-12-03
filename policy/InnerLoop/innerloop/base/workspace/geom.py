@@ -1,10 +1,9 @@
 # Copyright 2026 Qoo Tech (Q0-Preview) and RPent-RSI contributors.
 # Licensed under the Apache License, Version 2.0; see third_party/LICENSE.Q0-Preview.Apache-2.0.
 # Derived from Q0-Preview XPolicyLab/policy/Q0_Preview/harness/helpers/vlm_geom.py.
-# Changes: module renamed geom; observation paths relative to the work directory; targets may carry
-# until_contact; draw() saves a camera image with world points and planned gripper poses projected onto it;
-# offset_on_plane() and hand_shift_to() turn measured pixels into the move that brings two things together;
-# locate() is the world point seen in two cameras.
+# Changes: module renamed geom; observation paths relative to the work directory; draw() saves a camera image
+# with world points and planned gripper poses projected onto it; offset_on_plane() and hand_shift_to() turn
+# measured pixels into the move that brings two things together; locate() is the world point seen in two cameras.
 """Agent calculation helpers (world frame, metres); not a robot controller.
 
 The harness configures current observation calibration automatically. Use camera_ray,
@@ -337,9 +336,9 @@ def _target(target):
     if not isinstance(target, dict):
         raise ValueError('target must be a single-arm action dict with target_points and orientation_point')
     required = {'target_points', 'orientation_point'}
-    if not required <= target.keys() or target.keys() - required - {'contact_constraint', 'until_contact'}:
-        raise ValueError('target needs target_points and orientation_point, with optional contact_constraint and '
-                         'until_contact; convert an observed arm with geom.target_from_state(arm_state)')
+    if not required <= target.keys() or target.keys() - required - {'contact_constraint'}:
+        raise ValueError('target needs target_points and orientation_point, with optional contact_constraint; '
+                         'convert an observed arm with geom.target_from_state(arm_state)')
     result = deepcopy(target)
     result['target_points'] = _numeric_array(target['target_points'], (2, 3), 'target_points').tolist()
     result['orientation_point'] = _vec3(target['orientation_point'], 'orientation_point').tolist()

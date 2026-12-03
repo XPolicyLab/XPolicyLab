@@ -1,7 +1,7 @@
 # Copyright 2026 Qoo Tech (Q0-Preview) and RPent-RSI contributors.
 # Licensed under the Apache License, Version 2.0; see third_party/LICENSE.Q0-Preview.Apache-2.0.
 # Derived from Q0-Preview XPolicyLab/policy/Q0_Preview/controller/backend.py.
-# Changes: package paths; control-step limit from the evaluator; timed next_action and hold action;
+# Changes: package paths; timed next_action and hold action;
 # calibration fields and each arm's base position in the observation; IK rejections name target and base;
 # the finger gap and possession measured from each wrist image (innerloop.base.gripper_gap); the table, the gap
 # table and the platform block of the observation come from the robot body (innerloop.base.body); so do the arm model
@@ -9,8 +9,7 @@
 # one-arm body has no inter-arm clearance, shows its other arm as absent and refuses targets and gripper commands for
 # it, and a binary gripper refuses a commanded width (refuse_unsupported); the scene the planner registered is kept
 # (set_scene), and validate_scene refuses a configuration in which a moving arm or the thing it holds comes too
-# close to a registered thing; arms that already stand inside the inter-arm margin may part
-# (collision.required_clearance); a measured joint may sit up to STOP_SLACK_RAD past a bound.
+# close to a registered thing.
 """Remote policy backend: standard observations and static robot geometry only."""
 from __future__ import annotations
 import copy
@@ -18,17 +17,17 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 from functools import lru_cache
-from .collision import PAIR_CLEARANCE_M, RobotGeometry, pair_clearance, required_clearance
+from .collision import RobotGeometry, pair_clearance
 from . import scene_model
 import numpy as np
 from scipy.spatial.transform import Rotation
 from ..protocol import ARMS
 from .robot_geometry import (grasp_frame, flange_pose, matrix_to_quat_wxyz, jaw_gap_mm, POSE_FINGER_LINKS,
     TABLE_SURFACE_Z, TOOL_TABLE_GUARD_Z)
-from .executor import Replan, Ended, StepBudgetExhausted, angle, execution_limits
+from .executor import Replan, Ended, angle, execution_limits
 from .. import gripper_gap
 from .. import body as robot_body
-from .joint_limits import STOP_SLACK_RAD, JointLimits
+from .joint_limits import JointLimits
 
 
 def array(value):
@@ -38,9 +37,7 @@ def array(value):
 
 
 class Backend:
-    def __init__(self, observation, max_control_steps, body=None):
-        if type(max_control_steps) is not int or max_control_steps <= 0:
-            raise ValueError('An explicit positive task control-step limit is required')
+    def __init__(self, observation, body=None):
         #: The platform's constants (table, cameras, gripper scale, gap table): innerloop.base.body.
         self.body = body or robot_body.active()
         #: The arms present on this platform (both on RoboDojo and RoboTwin) and the arm model they share.
@@ -59,14 +56,12 @@ class Backend:
         model = self.arm_model
         self.geometry = RobotGeometry(model.urdf, model.collision_spheres, model.joint_names, model.finger_joints)
         self.control_dt = 1./float(observation['additional_info']['frequency'])
-        self.max_control_steps, self.steps = max_control_steps, 0
+        self.steps = 0
         self.actions_sent = 0
         self.step_phase = 'initial'
         self.on_step_acknowledged = lambda: None
         self.cmd_g = self.grippers()
         self.held_width_mm = {a: None for a in self.arms}
-        #: Per arm, the finger gap measured when the hand closed on what it holds (None: nothing held since).
-        self.grasp_gap_mm = {a: None for a in self.arms}
         self._gap_cache = None
         self._collision_ranges = None
         #: What the planner registered from its own measurements: obstacles on the table and the things in the hands.
@@ -84,7 +79,7 @@ class Backend:
         self.robots = {}
         # Infer base transforms from permitted joint/EEF observations and static FK.
         for a,q in self.joints().items():
-            self.joint_limits[a].validate(q, STOP_SLACK_RAD)
+            self.joint_limits[a].validate(q)
             local = self.geometry.frames(q)[model.flange_link]
             measured = array(self.raw['state'][f'{a}_ee_pose'])
             world_r = Rotation.from_quat(measured[3:], scalar_first=True).as_matrix()
@@ -132,17 +127,10 @@ class Backend:
     def sim_time(self):
         return self.steps*self.control_dt
 
-    def remaining_steps(self):
-        return max(0,self.max_control_steps-self.steps)
-
     def budget_state(self):
         return {'control_steps_used': self.steps,
                 'control_steps_sent': self.actions_sent,
                 'unacknowledged_actions': self.actions_sent-self.steps,
-                'control_step_limit': self.max_control_steps,
-                'control_steps_remaining': self.remaining_steps(),
-                'control_time_remaining_s': self.remaining_steps()*self.control_dt,
-                'control_step_limit_source': 'evaluator step limit (deploy.py)',
                 'sim_time_s': self.sim_time(), 'control_dt_s': self.control_dt}
 
     def ended(self):
@@ -151,14 +139,11 @@ class Backend:
     def step(self, q, g):
         with self._condition:
             if self._cancelled: raise Ended()
-            if self.remaining_steps() == 0:
-                raise StepBudgetExhausted('task_control_step_limit')
             if any(not np.isfinite(g[a]) or not 0 <= g[a] <= 1 for a in self.arms):
                 raise ValueError('Invalid normalized gripper command')
             action = {}
             for a in self.arms:
-                # A command may hold, or leave, a position the arm was carried to past a bound.
-                self.joint_limits[a].validate(q[a], STOP_SLACK_RAD)
+                self.joint_limits[a].validate(q[a])
                 action[f'{a}_arm_joint_state'] = np.asarray(q[a],dtype=np.float32).copy()
                 action[f'{a}_ee_joint_state'] = np.array([g[a]],dtype=np.float32)
             self.cmd_g = dict(g)
@@ -226,11 +211,11 @@ class Backend:
 
     def plan_free(self, a, start, p, r):
         from .motion import plan_path
-        return plan_path(self, a, self.joint_limits[a].inside(start), p, r)
+        return plan_path(self, a, start, p, r)
 
     def alternative_paths(self, a, start, p, r, check_deadline):
         from .motion import path_alternatives
-        return path_alternatives(self, a, self.joint_limits[a].inside(start), p, r, check_deadline)
+        return path_alternatives(self, a, start, p, r, check_deadline)
 
     def reference_fk(self, a, q):
         planner = self.planners[a]
@@ -299,38 +284,21 @@ class Backend:
             spheres[a] = ((lo[0]+hi[0])/2, np.maximum(lo[1],hi[1])+np.linalg.norm(hi[0]-lo[0],axis=1)/2,lo[2])
         return pair_clearance(spheres['left'],spheres['right'], details=True)
 
-    def _start_clearance(self):
-        """Clearance of the arms as they stand now (measured joints, current finger commands), per observation."""
-        if len(self.arms) < 2:
-            return float('inf')  # one arm: no other arm to keep clear of
-        key = (self.observation_index, tuple(round(float(self.cmd_g[a]), 6) for a in self.arms),
-               tuple(self.held_width_mm[a] for a in self.arms))
-        cache = getattr(self, '_start_clearance_cache', None)
-        if cache is None or cache[0] != key:
-            cache = (key, self._pair_distance(self.joints(), None)[0])
-            self._start_clearance_cache = cache
-        return cache[1]
-
     def validate_pair(self, q):
         for a in self.arms:
-            self.joint_limits[a].validate(q[a], STOP_SLACK_RAD)
+            self.joint_limits[a].validate(q[a])
             p,r = self.fk(a,q[a])
             if min(p[2],(p+self.arm_model.fingertip_reach_m*r[:,0])[2]) < self.table_guard_z:
                 raise Replan(f'{a} tool would penetrate the table')
         if len(self.arms) < 2:
             return  # one arm: no inter-arm clearance
         distance,links,points = self._pair_distance(q, self._collision_ranges)
-        # Arms that already stand inside the margin may still part: see required_clearance.
-        required = required_clearance(self._start_clearance())
-        if distance < required:
-            self.last_collision = {'clearance_mm': distance*1000, 'required_mm': required*1000,
+        if distance < .002:
+            self.last_collision = {'clearance_mm': distance*1000, 'required_mm': 2.,
                 'links': list(links), **points, **self.collision_context,
                 'gap_ranges_mm': copy.deepcopy(self._collision_ranges),
                 'geometry_source': 'command and held-width estimate; not measured opening'}
-            note = ('' if required >= PAIR_CLEARANCE_M else
-                    f' (the arms already stand closer than {PAIR_CLEARANCE_M*1000:.1f} mm: a move must not bring them closer)')
-            error = Replan(f'inter-arm clearance {distance*1000:.1f} mm at {links}; required {required*1000:.1f} mm{note}; '
-                           'see collision feedback')
+            error = Replan(f'inter-arm clearance {distance*1000:.1f} mm at {links}; required 2.0 mm; see collision feedback')
             error.collision = copy.deepcopy(self.last_collision)
             raise error
 
@@ -368,52 +336,35 @@ class Backend:
 
     def validate_scene(self, q, moving, touch=()):
         """Refuse a configuration in which a moving arm, or the thing it holds, comes within the margin of a
-        registered obstacle. A thing the move names in ``touch`` may be touched and entered by the fingers and the
-        held thing; the rest of the arm may be above it or inside its outline, not against its side."""
+        registered obstacle not listed in ``touch``."""
         if not self.scene['obstacles']:
             return
         for a in moving:
             own = (self.scene['held'].get(a) or {}).get('name')
             bodies = None
             for item in self.scene['obstacles']:
-                if item['name'] == own:
+                if item['name'] == own or item['name'] in touch:
                     continue
                 if bodies is None:
                     bodies = self._scene_bodies(a, q[a])
                 centers, radii, names = bodies
-                touched = item['name'] in touch
-                if touched:
-                    fingers = getattr(getattr(self, 'arm_model', None), 'finger_links', POSE_FINGER_LINKS)
-                    keep = np.array([name not in fingers and not name.startswith('held ') for name in names])
-                    keep &= ~scene_model.inside_outline(centers, item)
-                    if not keep.any():
-                        continue
-                    centers, radii, names = centers[keep], radii[keep], [n for n, k in zip(names, keep) if k]
                 distance, part, point = scene_model.nearest(centers, radii, names, item)
-                # No margin against a thing the hand is working at: only running into its side counts.
-                required = 0. if touched else scene_model.required_clearance(self._scene_start(a).get(item['name'], 1.))
+                required = scene_model.required_clearance(self._scene_start(a).get(item['name'], 1.))
                 if distance < required:
                     self.last_collision = {'obstacle': item['name'], 'arm': a, 'part': part,
                                            'clearance_mm': distance*1000, 'required_mm': required*1000,
                                            'point_m': np.asarray(point, float).tolist(), **self.collision_context,
                                            'geometry_source': 'the obstacle as registered by the planner'}
-                    if touched:
-                        error = Replan(f'{a} {part} would run into the side of {item["name"]!r}: naming it in touch lets the '
-                                       'fingers and the held thing touch or enter it, and the rest of the arm be above it '
-                                       'or inside its outline, not come at it from the side; change the approach, or '
-                                       'correct its registered size; see collision feedback')
-                    else:
-                        error = Replan(f'{a} {part} would come within {distance*1000:.0f} mm of {item["name"]!r} (a registered '
-                                       f'thing; required {required*1000:.0f} mm): go around or above it with an intermediate '
-                                       'pose, name it in touch if this move is meant to touch it, or correct the scene if it '
-                                       'is not there; see collision feedback')
+                    error = Replan(f'{a} {part} would come within {distance*1000:.0f} mm of {item["name"]!r} (a registered '
+                                   f'thing; required {required*1000:.0f} mm): go around or above it with an intermediate '
+                                   'pose, name it in touch if this move is meant to touch it, or correct the scene if it '
+                                   'is not there; see collision feedback')
                     error.collision = copy.deepcopy(self.last_collision)
                     raise error
 
     def measured_grippers(self):
         """Per arm, the finger gap and possession measured from that arm's wrist image in the current frame."""
-        key = (self.observation_index, tuple(round(float(self.cmd_g[a]), 6) for a in self.arms),
-               tuple(self.grasp_gap_mm[a] for a in self.arms))
+        key = (self.observation_index, tuple(round(float(self.cmd_g[a]), 6) for a in self.arms))
         if self._gap_cache is not None and self._gap_cache[0] == key:
             return self._gap_cache[1]
         vision = self.raw.get('vision') or {}
@@ -421,9 +372,9 @@ class Backend:
         source = getattr(self, 'reading_source', None)
         for a in self.arms:
             if source is not None:
-                out[a] = gripper_gap.reading_state(self.reading_gap_mm(a), jaw_gap_mm(self.cmd_g[a]), self.grasp_gap_mm[a],
+                out[a] = gripper_gap.reading_state(self.reading_gap_mm(a), jaw_gap_mm(self.cmd_g[a]),
                                                    empty_mm=source.empty_mm, holding_mm=source.holding_mm,
-                                                   slip_mm=source.slip_mm, source=source.source)
+                                                   source=source.source)
                 continue
             if not self.body.measures_gap:
                 out[a] = gripper_gap.not_measured(f'the finger gap is not measured on this platform (no finger silhouette '
@@ -432,13 +383,11 @@ class Backend:
                 continue
             camera = vision.get(f'cam_{a}_wrist') or {}
             image = array(camera['color']) if 'color' in camera else None
-            out[a] = gripper_gap.arm_state(image, jaw_gap_mm(self.cmd_g[a]), self.grasp_gap_mm[a])
+            out[a] = gripper_gap.arm_state(image, jaw_gap_mm(self.cmd_g[a]))
         self._gap_cache = (key, out)
         return out
 
     def observation(self):
-        # The step limit is the evaluator's own (reported by the bridge with every observation); nothing here is
-        # stored per task.
         calibration = {name: {'K':cam['intrinsic_matrix'].tolist(),
             'camera_to_world':cam['extrinsic_matrix'].tolist(),
             'convention':'USD/OpenGL: +X right, +Y up, -Z forward'}
@@ -510,14 +459,11 @@ class Backend:
         """The pending action, or None when none is ready within ``timeout`` seconds (the caller answers "wait")."""
         with self._condition:
             ready = self._condition.wait_for(lambda:(self._pending is not None and not self._delivered) or self._cancelled
-                                             or self._error is not None or self.remaining_steps() == 0, timeout=timeout)
+                                             or self._error is not None, timeout=timeout)
             if self._error is not None: raise RuntimeError('Policy worker failed') from self._error
             if self._cancelled: raise RuntimeError('Episode ended; reset before inference')
             if not ready:
                 return None
-            if self.remaining_steps() == 0 and self._pending is None:
-                # The evaluator ends the episode at its own limit; answer a hold rather than fail.
-                return self.hold_action()
             if self._delivered: raise RuntimeError('A fresh update_obs is required after each action')
             self._delivered = True
             self.actions_sent += 1

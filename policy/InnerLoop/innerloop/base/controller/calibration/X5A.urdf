@@ -136,7 +136,7 @@
     <parent link="link3" />
     <child link="link4" />
     <axis xyz="0 1 0" />
-    <limit lower="-2.20" upper="1.78" effort="100" velocity="1000" />
+    <limit lower="-1.93" upper="1.73" effort="100" velocity="1000" />
   </joint>
   <link name="link5">
     <inertial>
@@ -165,7 +165,7 @@
     <parent link="link4" />
     <child link="link5" />
     <axis xyz="0 0 1" />
-    <limit lower="-1.55" upper="1.55" effort="100" velocity="1000" />
+    <limit lower="-1.52" upper="1.55" effort="100" velocity="1000" />
   </joint>
   <link name="link6">
     <inertial>
