@@ -1,0 +1,21 @@
+# Basic experiment configuration
+policy_name: pbvr_policy
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: true
+
+checkpoint_num: 59999
+result_dir: "./results/pbvr_policy/"
+obs_transform_pipeline: "xspark-v1.0"
+policy_uv_env_path: openpi
+# Must match the config used by train.sh (default OPENPI_TRAIN_CONFIG_NAME).
+train_config_name: pi05_base_aloha_full_sim_arx-x5_seed_0
+repo_id: arx_x5_sim
