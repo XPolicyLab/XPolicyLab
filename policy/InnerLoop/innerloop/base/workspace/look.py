@@ -10,10 +10,16 @@ lying on a support of its colour, two things of one colour that touch). The resu
     {'ok': True, 'centroid_uv': [u, v], 'bbox_xyxy': [x0, y0, x1, y1], 'area_px': n,
      'axis_deg': a,            # direction of its long axis in the image, degrees from +u toward +v, 0..180
      'length_px': l, 'width_px': w,   # extents along and across that axis
+     'extremes_uv': {'top': [u, v], 'bottom': ..., 'left': ..., 'right': ...,
+                     'major_ends': [[u0, v0], [u1, v1]], 'minor_ends': [[u2, v2], [u3, v3]]},
      'touches_border': bool,   # cut by the image border (or by box): centroid and size are then of the visible part
      'mean_rgb': [r, g, b], 'camera': ..., 'source_observation_id': ..., 'mask': HxW bool array}
 
 or ``{'ok': False, 'reason': ...}``. Printing it leaves the mask out. Pixels are original image pixels.
+
+``segment(camera, box, seed_uv=None)`` segments a multi-coloured, patterned or shaded foreground object inside
+``box = [x0, y0, x1, y1]`` against a textured or plain background using colour-distribution graph cut (GrabCut),
+returning the same ``Region`` dict as ``region`` (including ``extremes_uv`` and ``mask``).
 
 ``find(camera, reference)`` returns where a patch of an earlier image appears in the current one:
 ``{'ok', 'center_uv', 'shift_px', 'score', 'scale'}``. ``reference`` is what ``obs.save_crop`` or ``region``
@@ -74,6 +80,48 @@ def _box(box, width, height):
     if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
         raise ValueError(f'box must be nonempty and inside the {width}x{height} image')
     return x0, y0, x1, y1
+
+
+def _region_from_mask(pixels, mask, bounds_xyxy, **extra):
+    ys, xs = np.nonzero(mask)
+    cu, cv_ = float(xs.mean()), float(ys.mean())
+    points = np.c_[xs - cu, ys - cv_].astype(np.float64)
+    if len(points) >= 2:
+        _, vectors = np.linalg.eigh(points.T @ points / len(points))
+        major, minor = vectors[:, 1], vectors[:, 0]
+        if major[0] < 0 or (major[0] == 0 and major[1] < 0):
+            major = -major
+        if major[0] * minor[1] - major[1] * minor[0] < 0:
+            minor = -minor
+    else:
+        major, minor = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    along, across = points @ major, points @ minor
+    x0, y0, x1, y1 = bounds_xyxy
+
+    def _end_uv(proj, high):
+        k = max(1, min(15, int(np.ceil(0.02 * len(proj)))))
+        idx = np.argpartition(proj, len(proj) - k)[-k:] if high else np.argpartition(proj, k - 1)[:k]
+        return [round(float(np.median(xs[idx])), 1), round(float(np.median(ys[idx])), 1)]
+
+    top_i, bot_i = int(np.argmin(ys)), int(np.argmax(ys))
+    left_i, right_i = int(np.argmin(xs)), int(np.argmax(xs))
+    extremes = {
+        'top': [int(xs[top_i]), int(ys[top_i])],
+        'bottom': [int(xs[bot_i]), int(ys[bot_i])],
+        'left': [int(xs[left_i]), int(ys[left_i])],
+        'right': [int(xs[right_i]), int(ys[right_i])],
+        'major_ends': [_end_uv(along, False), _end_uv(along, True)],
+        'minor_ends': [_end_uv(across, False), _end_uv(across, True)],
+    }
+    return Region(ok=True, centroid_uv=[round(cu, 1), round(cv_, 1)],
+                  bbox_xyxy=[int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1],
+                  area_px=int(mask.sum()),
+                  axis_deg=round(float(np.degrees(np.arctan2(major[1], major[0])) % 180.0), 1),
+                  length_px=round(float(np.ptp(along)) + 1.0, 1), width_px=round(float(np.ptp(across)) + 1.0, 1),
+                  extremes_uv=extremes,
+                  touches_border=bool(xs.min() <= x0 or ys.min() <= y0 or xs.max() >= x1 - 1 or ys.max() >= y1 - 1),
+                  mean_rgb=[int(round(c)) for c in pixels[mask].mean(axis=0)],
+                  mask=mask, **extra)
 
 
 def region_of(image, seed_uv, tol=20.0, box=None):
@@ -138,23 +186,98 @@ def region_of(image, seed_uv, tol=20.0, box=None):
         break
     if result is None:
         return Region(ok=False, reason='no evenly coloured area at the seed: it sits on an edge or on texture; give a '
-                                       'pixel well inside the thing, or raise tol')
-    mask, thickness, neck = result
-    ys, xs = np.nonzero(mask)
-    cu, cv_ = float(xs.mean()), float(ys.mean())
-    points = np.c_[xs - cu, ys - cv_].astype(np.float64)
-    _, vectors = np.linalg.eigh(points.T @ points / len(points))
-    major, minor = vectors[:, 1], vectors[:, 0]
-    along, across = points @ major, points @ minor
-    x0, y0, x1, y1 = (0, 0, width, height) if box is None else _box(box, width, height)
-    return Region(ok=True, centroid_uv=[round(cu, 1), round(cv_, 1)],
-                  bbox_xyxy=[int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1],
-                  area_px=int(mask.sum()),
-                  axis_deg=round(float(np.degrees(np.arctan2(major[1], major[0])) % 180.0), 1),
-                  length_px=round(float(np.ptp(along)) + 1.0, 1), width_px=round(float(np.ptp(across)) + 1.0, 1),
-                  touches_border=bool(xs.min() <= x0 or ys.min() <= y0 or xs.max() >= x1 - 1 or ys.max() >= y1 - 1),
-                  mean_rgb=[int(round(c)) for c in pixels[mask].mean(axis=0)],
-                  thickness_at_seed_px=round(2 * thickness, 1), mask=mask)
+                                       'pixel well inside the thing, raise tol, or use look.segment(camera, box)')
+    mask, thickness, _neck = result
+    bounds = (0, 0, width, height) if box is None else _box(box, width, height)
+    return _region_from_mask(pixels, mask, bounds, thickness_at_seed_px=round(2 * thickness, 1))
+
+
+def segment_of(image, box, seed_uv=None, iters=5):
+    """Foreground object inside ``box = [x0, y0, x1, y1]`` via GMM colour-distribution graph cut (GrabCut).
+
+    Handles multi-coloured, patterned or shaded objects and textured backgrounds where single-colour ``region_of``
+    splits or spills. Uses pixels outside ``box`` (plus a thin inner rim when ``box`` touches the image border) as
+    background context, and optional ``seed_uv`` inside ``box`` as a definite foreground anchor.
+    """
+    _need_cv2()
+    pixels = np.ascontiguousarray(np.asarray(image)[..., :3], dtype=np.uint8)
+    if pixels.ndim != 3:
+        raise ValueError('image must be an RGB array of shape (H, W, 3)')
+    height, width = pixels.shape[:2]
+    x0, y0, x1, y1 = _box(box, width, height)
+    bw, bh = x1 - x0, y1 - y0
+    if bw < 6 or bh < 6:
+        raise ValueError('box must be at least 6x6 pixels for segment')
+    iters = int(iters)
+    if not 1 <= iters <= 15:
+        raise ValueError('iters must be between 1 and 15')
+    su = sv = None
+    if seed_uv is not None:
+        su, sv = _pixel(seed_uv, 'seed_uv', width, height)
+        if not (x0 <= su < x1 and y0 <= sv < y1):
+            raise ValueError('seed_uv must lie inside box')
+
+    margin = max(12, int(round(0.22 * max(bw, bh))))
+    wx0, wy0 = max(0, x0 - margin), max(0, y0 - margin)
+    wx1, wy1 = min(width, x1 + margin), min(height, y1 + margin)
+    crop = cv2.bilateralFilter(pixels[wy0:wy1, wx0:wx1], 5, 25, 5)
+    gc_mask = np.full(crop.shape[:2], cv2.GC_BGD, dtype=np.uint8)
+    bx0, by0, bx1, by1 = x0 - wx0, y0 - wy0, x1 - wx0, y1 - wy0
+    gc_mask[by0:by1, bx0:bx1] = cv2.GC_PR_FGD
+    # If box hits an image border with no outer background there, mark a 2-px rim as probable background.
+    if wx0 == x0:
+        gc_mask[by0:by1, bx0:min(bx1, bx0 + 2)] = cv2.GC_PR_BGD
+    if wy0 == y0:
+        gc_mask[by0:min(by1, by0 + 2), bx0:bx1] = cv2.GC_PR_BGD
+    if wx1 == x1:
+        gc_mask[by0:by1, max(bx0, bx1 - 2):bx1] = cv2.GC_PR_BGD
+    if wy1 == y1:
+        gc_mask[max(by0, by1 - 2):by1, bx0:bx1] = cv2.GC_PR_BGD
+    if not np.any((gc_mask == cv2.GC_BGD) | (gc_mask == cv2.GC_PR_BGD)):
+        return Region(ok=False, reason='box covers the entire image leaving no background reference; tighten box')
+
+    if su is not None:
+        r = max(1, min(3, min(bw, bh) // 8))
+        lsx, lsy = su - wx0, sv - wy0
+        gc_mask[max(by0, lsy - r):min(by1, lsy + r + 1), max(bx0, lsx - r):min(bx1, lsx + r + 1)] = cv2.GC_FGD
+
+    bgd_model = np.zeros((1, 65), np.float64)
+    fgd_model = np.zeros((1, 65), np.float64)
+    cv2.setRNGSeed(0)
+    try:
+        cv2.grabCut(crop, gc_mask, None, bgd_model, fgd_model, iters, cv2.GC_INIT_WITH_MASK)
+    except cv2.error as exc:
+        return Region(ok=False, reason=f'graph-cut segmentation failed ({exc}); adjust box to surround the object')
+
+    fg_local = (gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)
+    fg_local[:by0, :] = fg_local[by1:, :] = False
+    fg_local[:, :bx0] = fg_local[:, bx1:] = False
+    if not fg_local.any():
+        return Region(ok=False, reason='nothing inside box separated from the surrounding background')
+
+    num_labels, labels = cv2.connectedComponents(fg_local.astype(np.uint8), connectivity=8)
+    if su is not None and labels[sv - wy0, su - wx0] > 0:
+        chosen = labels == labels[sv - wy0, su - wx0]
+    else:
+        cx, cy = 0.5 * (bx0 + bx1 - 1), 0.5 * (by0 + by1 - 1)
+        best_label, best_score = 1, -1.0
+        for lb in range(1, num_labels):
+            comp = labels == lb
+            area = int(comp.sum())
+            ys_l, xs_l = np.nonzero(comp)
+            dist = np.hypot(xs_l.mean() - cx, ys_l.mean() - cy)
+            score = area / (1.0 + dist / max(8.0, 0.25 * max(bw, bh)))
+            if score > best_score:
+                best_label, best_score = lb, score
+        chosen = labels == best_label
+
+    padded = cv2.copyMakeBorder(chosen.astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    cv2.floodFill(padded, None, (0, 0), 2)
+    chosen |= (padded[1:-1, 1:-1] == 0)
+
+    full_mask = np.zeros((height, width), dtype=bool)
+    full_mask[wy0:wy1, wx0:wx1] = chosen
+    return _region_from_mask(pixels, full_mask, (x0, y0, x1, y1))
 
 
 def find_in(image, template, near_uv, radius=120, scales=(1.0,), min_score=0.6):
@@ -220,6 +343,19 @@ def region(camera, seed_uv, tol=20.0, *, box=None, observation_id=None, save=Non
     import observation_io as obs
     pixels = obs.image(camera, observation_id)
     result = region_of(pixels, seed_uv, tol, box)
+    _, manifest = obs.manifest(observation_id)
+    result.update(camera=camera, source_observation_id=manifest['observation_id'])
+    if save is not None and result['ok']:
+        result['path'] = _save_overlay(pixels, result, save)
+    return result
+
+
+def segment(camera, box, *, seed_uv=None, iters=5, observation_id=None, save=None):
+    """Foreground object inside ``box = [x0, y0, x1, y1]`` of a camera image via GMM graph cut (for patterned,
+    multi-coloured or shaded objects and textured surfaces). Returns a ``Region`` dict like ``region``."""
+    import observation_io as obs
+    pixels = obs.image(camera, observation_id)
+    result = segment_of(pixels, box, seed_uv=seed_uv, iters=iters)
     _, manifest = obs.manifest(observation_id)
     result.update(camera=camera, source_observation_id=manifest['observation_id'])
     if save is not None and result['ok']:

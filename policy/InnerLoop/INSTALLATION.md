@@ -97,9 +97,9 @@ After (d), `runs/<uuid>/` holds the episode's record: `planner/codex_policy.json
 ## Running an evaluation
 
 - **One server, one evaluation.** A policy server serves one evaluation and one episode at a time (`eval_batch: false`). Parallel evaluations are separate `eval.sh` runs, each with its own port.
-- **Throughput to plan for.** In the 54-episode local verification of version 1.4 (21 at a time) an episode took 13 minutes on average, 555 control steps and 1.2 million planner input tokens, of which about 96 % were cache reads (in the 420-episode run of version 1.2: 13 minutes, 541 control steps and 1.7 million input tokens, 97 % cached). At the default concurrency of 3 x 8 x 1 that is about 2 to 3 million input tokens a minute for the endpoint, and about 20 hours for the 2,100 episodes of one seed.
+- **Throughput to plan for.** In the 54-episode local verification of version 1.5 (24 at a time) an episode took 10.2 minutes on average, 473 control steps and 1.7 million planner input tokens, of which about 97 % were cache reads (in the 420-episode run of version 1.2: 13 minutes, 541 control steps and 1.7 million input tokens, 97 % cached). At the default concurrency of 3 x 8 x 1 that is about 3 to 4 million input tokens a minute for the endpoint, and about 16 to 20 hours for the 2,100 episodes of one seed.
 - **Disk.** An episode's record is about 31 MB in about 900 files. Point `INNERLOOP_RUN_ROOT` (or `run_root`) at a disk with room and inodes for the whole evaluation.
-- **Budgets.** An episode ends for the planner at 60 planning rounds, 5,400 seconds or 8 million input tokens, whichever comes first; the control-step limit is the evaluator's. When a budget is spent the policy holds position until the evaluator closes the episode.
+- **Budgets.** An episode ends for the planner at 60 planning rounds, 5,400 seconds or 25 million input tokens, whichever comes first; the control-step limit is the evaluator's. When a budget is spent the policy holds position until the evaluator closes the episode.
 - **A busy endpoint.** A request refused with HTTP 429 or 5xx is asked again after 15, 30, 60 and 120 seconds, for up to 600 seconds within a round; the number of such waits is in each round's `round.json`.
 
 ## The Python workspace

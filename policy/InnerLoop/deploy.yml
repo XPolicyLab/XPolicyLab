@@ -28,7 +28,7 @@ wall_seconds: 5400
 turn_seconds: 900
 checkpoint_seconds: 60
 # Planner input tokens per episode (codex's count, cached included); 0 = no cap.
-max_input_tokens: 8000000
+max_input_tokens: 25000000
 # Planner: one planning round is one codex turn; tools are served over MCP by the planner process.
 model: gpt-6.2-astra
 reasoning_effort: high

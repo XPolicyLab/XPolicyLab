@@ -2,10 +2,11 @@
 # Licensed under the Apache License, Version 2.0; see third_party/LICENSE.Q0-Preview.Apache-2.0.
 # Derived from Q0-Preview XPolicyLab/policy/Q0_Preview/controller/executor.py.
 # Changes: package paths; each plan reports its control-step cost by kind (plan_step_cost in the feedback);
-# widening gripper commands step twice as fast as narrowing ones, and post-motion convergence stops once the arm
-# comes to rest; each gripper event reports the finger gap and possession measured from the wrist image after
-# settling; dry_run plans a group without moving (feasibility and step cost for robot.check in the planner's code);
-# the arms present, the tracking lag and the arrival tolerance are the robot body's (unchanged on the ARX X5).
+# widening gripper commands step twice as fast as narrowing ones, clamping closes take full close settle while
+# non-clamping widths take open settle, and post-motion convergence stops once the arm comes to rest; each gripper
+# event reports the finger gap and possession measured from the wrist image after settling; dry_run plans a group
+# without moving (feasibility and step cost for robot.check in the planner's code); the arms present, the tracking
+# lag and the arrival tolerance are the robot body's (unchanged on the ARX X5).
 """Synchronous dual-arm executor, independent of API and simulator implementation."""
 from __future__ import annotations
 import math
@@ -105,9 +106,9 @@ class Executor:
 
     @staticmethod
     def _settle_steps(starts, goals):
-        # A new narrowing command gets a short stationary hold before any next move.
-        # This is time to settle, not evidence that an object was grasped.
-        return (GRIPPER_CLOSE_SETTLE_STEPS if any(goals[a] < starts[a]-GRIPPER_EPS for a in goals)
+        # A clamping close (goal near 0) gets the full stationary close settle; intermediate pre-shape widths use open settle.
+        return (GRIPPER_CLOSE_SETTLE_STEPS
+                if any(goals[a] < starts[a]-GRIPPER_EPS and goals[a] <= 0.05 for a in goals)
                 else GRIPPER_SETTLE_STEPS)
 
     @staticmethod

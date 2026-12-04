@@ -108,7 +108,7 @@ With the default `checkpoint_reviewer: judge`, the reviewer is a local vision mo
 | `max_plans` | 60 | Planning rounds per episode |
 | `wall_seconds` | 5400 | Wall-clock budget of an episode |
 | `turn_seconds` | 900 | Time for one planning round |
-| `max_input_tokens` | 8,000,000 | Planner input tokens per episode, cached tokens included |
+| `max_input_tokens` | 25,000,000 | Planner input tokens per episode, cached tokens included |
 | `conversation_rounds`, `conversation_context_share` | 12, 0.6 | When the planner's conversation is restarted from its own memory and round summaries |
 | `code_motion` | `true` | The model's code may execute an action group and read the result within a round |
 | `checkpoint_reviewer`, `judge_url`, `checkpoint_effort`, `checkpoint_seconds` | `judge`, `http://127.0.0.1:8116`, `low`, 60 | See "Checkpoint reviewer" |

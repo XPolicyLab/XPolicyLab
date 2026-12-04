@@ -164,19 +164,17 @@ Targets specify poses, not straight-line paths. Supply explicit intermediate pos
 when clearance requires them. Use nearby targets and fresh observations for fine contact.
 
 By default, use `duration_s: 0` (including when carrying a confirmed, firmly held rigid object); the
-controller's automatic timing already applies a moderate joint-speed cap with start/stop ramps. A positive
-`duration_s` sets a minimum motion duration and only lengthens motion when it exceeds the automatic duration;
-use a positive value when slower motion is needed (liquids, loose contents, tilting, or delicate placement).
-Gripper actions and arrival settling are timed separately. When both arms have independent moves that do not
-come close to each other, combine them in one group with `active_arms: both` rather than two sequential groups.
+controller's automatic timing (`4.0 rad/s` joint-speed cap with `0.12 s` start/stop ramps) already smooths
+motion, while a positive `duration_s` sets a minimum motion duration and adds control steps at the control
+frequency whenever it exceeds the automatic duration. Reserve a positive `duration_s` for motions where slower
+playback is needed (such as liquids, loose contents or tilting). Gripper actions and arrival settling are timed
+separately. When both arms have independent moves that do not come close to each other, combine them in one
+group with `active_arms: both` rather than two sequential groups.
 
 When possession is `unknown` and lifting is allowed, confirm from a short lift and the wrist image that the
 object moves with the gripper before a larger transfer. Account for wrist-camera motion using calibrated
 projection or stationary background features when judging whether the object moves with the gripper. If the
 object shifts in the grasp, update its pose before continuing.
-
-For liquid pouring, increase tilt in small increments. Use `duration_s` around
-1 second for each tilting move, or longer when needed.
 
 Each group's motion or wait phase is limited to 3 simulation seconds; split longer
 motions into shorter segments. For a stationary wait, use `active_arms: none` with
@@ -261,10 +259,11 @@ Python variable. It displays up to four saved PNG/JPEG files of the workspace.
 Use `view_image` to inspect up to four existing files.
 For manual NumPy crops use `image[y0:y1, x0:x1]`, not `image.crop(...)`.
 
-`geom.draw(camera, path, points=[...], targets=[...], lines=[...], box=None)` saves the camera image
-with world points and planned gripper poses projected onto it (a target is drawn as its two finger
-reference points, the jaw line between them and the approach line). Use it to verify a computed target
-against the image before moving, and display the saved file with `return_images`.
+`geom.draw(camera, path, points=[...], targets=[...], lines=[...], box=None, rays=[...], grid=False, scale=1)`
+saves the camera image with world points, planned gripper poses, optional epipolar height rulers
+(`rays=[('r0','cam_head',[u,v])]`) and optional original-pixel coordinate rulers (`grid=True`, with `scale=2..8`
+zoom on a `box` crop) projected onto it. Use it to verify a computed target or read pixel coordinates before
+moving, and display the saved file with `return_images`.
 
 `scene` holds geometric obstacles you measured in the images so the motion layer keeps moving arms and held
 boxes at least 3 mm clear of any obstacle not listed in `touch`. Register measured obstacles before moving
@@ -278,17 +277,32 @@ hand's pose, and `scene.drop(arm)` clears it.
 `look` and `geom` measure directly in calibrated images in well under a second without spending a planning
 round (full contracts in `geometry_interfaces.md`):
 - `look.region(camera, [u, v])`: connected like-coloured region containing `[u, v]` (`centroid_uv`,
-`bbox_xyxy`, `axis_deg`, `length_px`, `width_px`, `touches_border`, `mask`; pass `save='marks/a.png'` to
-inspect the segmented mask).
-- `look.find(camera, reference)`: template search for a patch from `obs.save_crop` or `look.region`
-(`center_uv`, `shift_px`, `score`).
+`bbox_xyxy`, `axis_deg`, `length_px`, `width_px`, `extremes_uv`, `touches_border`, `mask`; pass
+`save='marks/a.png'` to inspect the segmented mask).
+- `look.segment(camera, [x0, y0, x1, y1], seed_uv=None)`: GMM graph-cut object mask inside `box` (same fields
+as `look.region`, including boundary `extremes_uv`); use on patterned/multi-coloured objects or textured
+surfaces where single-colour `look.region` splits or spills.
+- `look.find(camera, reference)`: template search for a patch from `obs.save_crop`, `look.region` or
+`look.segment` (`center_uv`, `shift_px`, `score`).
+- `geom.ray_at_z(camera, [u, v], z=None)`: world point where pixel `[u, v]` meets height `z` (default table).
+- `geom.at_xy(camera, [u, v], [x, y])`: world point `[x, y, z]`, `height_above_table_mm` and `miss_mm` of an
+elevated feature vertically above a known `[x, y]` from a single view.
+- `geom.pose_target(point, tool_axis, jaw_axis)`: builds `{target_points, orientation_point}` preserving the exact
+signed `jaw_axis` (required for `home_jaw_axis`, asymmetric tools, held objects and oriented placements; pass
+`match_arm_jaw=True, arm='left'|'right'` only when grasping a 180°-symmetric object).
 - `geom.hand_shift_to(arm, thing, z=..., distance_m=...)`: world translation (`shift`) placing that arm's
-tool axis through a pixel or `look.region` of its own wrist image. By camera geometry, `along_jaw_mm` is
-independent of the supplied height `z` while `across_jaw_mm` varies with `z`; for a region it also returns
-`length_mm`, `width_mm`, `long_axis_to_jaw_deg` (0 along the jaw, 90 across the width) and `turn` (rotation
-vector about the tool axis that aligns the jaw across the width).
-- `geom.locate([camera_a, uv_a], [camera_b, uv_b])`: triangulated world point, ray miss distance (`miss_mm`)
-and height above the table from two calibrated views (pixels or `look.region` results).
+tool axis through a pixel or `Region` of its own wrist image (`along_jaw_mm` is independent of `z`; with a
+region also returns `length_mm`, `width_mm`, `long_axis_to_jaw_deg` and `turn`).
+- `geom.locate(view_a, view_b)`: triangulated world point, `miss_mm`, `height_above_table_mm` and
+`ray_angle_deg` from two calibrated views (two cameras of one observation, or motion stereo across two
+observations from a moved wrist camera).
+- `geom.hull_3d([seg_a, seg_b, ...])`: 3D visual hull carved from 2+ `Region` masks (`center`, `size`,
+`yaw_deg`, `top_z`, `height_mm`, `top_point`, `principal_ends`), invariant to surface texture or shine.
+- `geom.move_feature(arm_or_target, feature_point, to_point, feature_axis=..., to_axis=..., tilt_axis=..., tilt_deg=...)`:
+rigidly moves a gripper pose so a world-measured point on the held object or fingers lands at `to_point`,
+optionally aligning `feature_axis -> to_axis` and/or rotating about `to_point` with zero drift.
+- `geom.visual_correction(matches, world_ref, plane_normal=None)`: closed-loop world shift from observed pixel
+error in one view `(cam, uv_cur, uv_goal)` (on `plane_normal`) or 2+ views (full 3D Jacobian least squares).
 - `geom.offset_on_plane(camera, uv_from, uv_to, surface_point, surface_normal=None)`: world displacement
 between two pixels of one stationary view at the plane through `surface_point`.
 

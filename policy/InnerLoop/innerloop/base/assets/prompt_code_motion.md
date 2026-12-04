@@ -29,9 +29,10 @@ code patterns:
 and executing the transfer only when it is `holding`;
 - trying alternatives in a loop, for example `robot.check` on candidate approach orientations (or reading
 `reachable_instead`) and executing the first that is feasible;
-- a visual correction loop: execute a move to a hover or pre-alignment pose, measure the remaining offset in
-the new images (`look.region`, `look.find`, `geom.hand_shift_to`, `geom.offset_on_plane`), and apply the
-computed shift until the residual is small or a few tries are used up.
+- a visual correction or rigid-pivot loop: execute a move to a hover or pre-alignment pose, measure the
+remaining offset or held-feature pose in the new images (`look.region`, `look.segment`, `look.find`,
+`geom.locate`, `geom.hand_shift_to`, `geom.offset_on_plane`, `geom.visual_correction`, `geom.move_feature`),
+and apply the computed transform until the residual is small or a few tries are used up.
 
 In a sequence that grasps or releases, keep the scene register current inside the same code: `scene.hold(arm, ...)`
 once a close reads `holding`, `scene.release(arm)` after an open, so that subsequent groups in the sequence are
@@ -42,10 +43,11 @@ Stop a sequence as soon as a result differs from what the code expected (`ok` fa
 a measurement out of range) and print what happened so you can decide from the facts. Print or display what you
 need to see: only printed text and the images listed in `return_images` reach you.
 
-Executed groups spend control steps exactly as submitted ones do (`control_steps_used`). A round may execute at
-most 24 groups from code. A `run_python` call may take as long as its motions need, plus 45 seconds of
-calculation, up to 10 minutes in all; keep one call to one coherent sequence. Calls never overlap: wait for a
-call's result before the next.
+Executed groups spend control steps exactly as submitted ones do (`control_steps_used`), with each group
+incurring its own endpoint ramps, convergence check and any gripper settle steps (`plan_step_cost`). A round
+may execute at most 24 groups from code. A `run_python` call may take as long as its motions need, plus 45
+seconds of calculation, up to 10 minutes in all; keep one call to one coherent sequence. Calls never overlap:
+wait for a call's result before the next.
 
 End the round with `submit_trajectory` as before, updating `memory`: its group can be the last motion of the
 sequence, or, when everything was already executed from code, a stationary wait of 0.04 s (`active_arms: none`).
