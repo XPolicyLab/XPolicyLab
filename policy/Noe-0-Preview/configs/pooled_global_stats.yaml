@@ -1,0 +1,7 @@
+training_config: spaceaug_global.yaml
+template_stats: ../noe_robotwin/dataset_stats.json
+template_sha256: 6703d62be8aa68ea7e9858a134a715c58c26e7a0a28bc59c3ab88c92b982710f
+raw_frame_count: 528998
+reference_stats: ../artifacts/normalization/training_q01_q99.json
+reference_sha256: 0c4ec4083a698e4d8abfe73558c0451fc1904b29626ec8796e0f4cef870bab36
+output: ../validation/pooled_global_stats_from_raw.json
