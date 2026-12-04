@@ -1,0 +1,166 @@
+{
+  "knowledge": {
+    "ckpt_name": "eval",
+    "general": {
+      "archive": "knowledge/eval/general.tar.gz",
+      "snapshot_id": "6793268af91428ad",
+      "tasks": [
+        "align_blocks",
+        "classify_objects_by_language",
+        "general_pickup",
+        "pick_from_conveyor_by_image",
+        "pour_by_language",
+        "solve_equation",
+        "stack_blocks_by_language",
+        "store_tools_in_toolbox"
+      ]
+    },
+    "tasks": {
+      "arrange_largest_number": {
+        "archive": "knowledge/eval/arrange_largest_number.tar.gz",
+        "snapshot_id": "2578df8ea50b53f8"
+      },
+      "build_tower": {
+        "archive": "knowledge/eval/build_tower.tar.gz",
+        "snapshot_id": "72edf56c8428ff12"
+      },
+      "classify_objects": {
+        "archive": "knowledge/eval/classify_objects.tar.gz",
+        "snapshot_id": "a9eb3db246c475fb"
+      },
+      "cover_blocks": {
+        "archive": "knowledge/eval/cover_blocks.tar.gz",
+        "snapshot_id": "a6f842fd77ece2d2"
+      },
+      "deposit_coin": {
+        "archive": "knowledge/eval/deposit_coin.tar.gz",
+        "snapshot_id": "5892227e6601196d"
+      },
+      "fasten_screws": {
+        "archive": "knowledge/eval/fasten_screws.tar.gz",
+        "snapshot_id": "16ac459f4b7e1c40"
+      },
+      "fill_egg_holder": {
+        "archive": "knowledge/eval/fill_egg_holder.tar.gz",
+        "snapshot_id": "ff3522a2aed201e4"
+      },
+      "fill_pen_holder": {
+        "archive": "knowledge/eval/fill_pen_holder.tar.gz",
+        "snapshot_id": "2392ef8a5d7575bb"
+      },
+      "fold_clothes": {
+        "archive": "knowledge/eval/fold_clothes.tar.gz",
+        "snapshot_id": "57106cbcb5577813"
+      },
+      "hang_mugs": {
+        "archive": "knowledge/eval/hang_mugs.tar.gz",
+        "snapshot_id": "b55a317fa0e4f05a"
+      },
+      "imitate_sorting_sequence": {
+        "archive": "knowledge/eval/imitate_sorting_sequence.tar.gz",
+        "snapshot_id": "eae80a5b00a9e3a4"
+      },
+      "insert_key": {
+        "archive": "knowledge/eval/insert_key.tar.gz",
+        "snapshot_id": "85229c420c643acc"
+      },
+      "insert_tubes": {
+        "archive": "knowledge/eval/insert_tubes.tar.gz",
+        "snapshot_id": "e18015ef5f37cef0"
+      },
+      "make_kong": {
+        "archive": "knowledge/eval/make_kong.tar.gz",
+        "snapshot_id": "c74633d7181097aa"
+      },
+      "make_toast": {
+        "archive": "knowledge/eval/make_toast.tar.gz",
+        "snapshot_id": "e7bc63dbf0bf90e6"
+      },
+      "match_and_pick_from_conveyor": {
+        "archive": "knowledge/eval/match_and_pick_from_conveyor.tar.gz",
+        "snapshot_id": "14db8c8d0cb14efb"
+      },
+      "organize_table": {
+        "archive": "knowledge/eval/organize_table.tar.gz",
+        "snapshot_id": "0828fa931e2d6066"
+      },
+      "pack_objects_into_box": {
+        "archive": "knowledge/eval/pack_objects_into_box.tar.gz",
+        "snapshot_id": "cb83c69968b1db30"
+      },
+      "play_Xylophone": {
+        "archive": "knowledge/eval/play_Xylophone.tar.gz",
+        "snapshot_id": "1643c5cac19a79b6"
+      },
+      "play_stacking_toy": {
+        "archive": "knowledge/eval/play_stacking_toy.tar.gz",
+        "snapshot_id": "5ea6f985c465fb99"
+      },
+      "play_tic_tac_toe": {
+        "archive": "knowledge/eval/play_tic_tac_toe.tar.gz",
+        "snapshot_id": "3f985690a55a5ed6"
+      },
+      "plug_in_charger": {
+        "archive": "knowledge/eval/plug_in_charger.tar.gz",
+        "snapshot_id": "83c60a50890991a1"
+      },
+      "pour_balls_into_vase": {
+        "archive": "knowledge/eval/pour_balls_into_vase.tar.gz",
+        "snapshot_id": "e0314c941334eb32"
+      },
+      "pour_liquid_into_cup": {
+        "archive": "knowledge/eval/pour_liquid_into_cup.tar.gz",
+        "snapshot_id": "73667835bb9ee251"
+      },
+      "press_by_number": {
+        "archive": "knowledge/eval/press_by_number.tar.gz",
+        "snapshot_id": "f1456103013a7e31"
+      },
+      "push_T": {
+        "archive": "knowledge/eval/push_T.tar.gz",
+        "snapshot_id": "a24037d7e9430f65"
+      },
+      "put_bottles_into_dustbin": {
+        "archive": "knowledge/eval/put_bottles_into_dustbin.tar.gz",
+        "snapshot_id": "0abd8790daa270d3"
+      },
+      "sort_nesting_dolls_by_size": {
+        "archive": "knowledge/eval/sort_nesting_dolls_by_size.tar.gz",
+        "snapshot_id": "80e5f4f72a946e29"
+      },
+      "stack_blocks": {
+        "archive": "knowledge/eval/stack_blocks.tar.gz",
+        "snapshot_id": "8ca8da875ba9fc38"
+      },
+      "stack_bowls": {
+        "archive": "knowledge/eval/stack_bowls.tar.gz",
+        "snapshot_id": "a5722bb140ea41d6"
+      },
+      "store_laptop_and_headphones": {
+        "archive": "knowledge/eval/store_laptop_and_headphones.tar.gz",
+        "snapshot_id": "27d9c76e65a61af1"
+      },
+      "swap_T": {
+        "archive": "knowledge/eval/swap_T.tar.gz",
+        "snapshot_id": "63d142271cb48112"
+      },
+      "swap_blocks": {
+        "archive": "knowledge/eval/swap_blocks.tar.gz",
+        "snapshot_id": "82ef33d5078e693d"
+      },
+      "sweep_blocks": {
+        "archive": "knowledge/eval/sweep_blocks.tar.gz",
+        "snapshot_id": "c812976432ebbfcf"
+      }
+    }
+  },
+  "release": {
+    "repo": "ffanyt/Mibot-RUA-Preview",
+    "tag": "knowledge-eval"
+  },
+  "runtime": {
+    "commit": "5167d2dead6acb3fb20651b8789ac31103f8ac43",
+    "files": 36
+  },
+  "schema": "mibot_rua_release/2"
+}
