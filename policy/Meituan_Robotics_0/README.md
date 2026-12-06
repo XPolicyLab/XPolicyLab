@@ -1,8 +1,8 @@
 # Meituan Robotics 0
 
-**Contributor:** Meituan Robotics | **Paper / arXiv:** Not released | **Original code:** inference source included here.
+**Contributor:** Meituan Robotics | **Technical report:** [arXiv:2611.08577](https://arxiv.org/abs/2611.08577) | **Upstream:** [Meituan-Robotics-0](https://github.com/Meituan-Robotics/Meituan-Robotics-0).
 
-Evaluation-only RoboDojo policy using Qwen3.5-4B and MMDiT-Psi0, with episode-first RGB and three completed one-second CD-LAM memory buckets. It predicts 50 actions and executes 16 with continuous gripper widths.
+RoboDojo policy for supervised fine-tuning and evaluation using Qwen3.5-4B and MMDiT-Psi0, with episode-first RGB and three completed one-second CD-LAM memory buckets. It predicts 50 actions and executes 16 with continuous gripper widths.
 
 The policy network is in `source_starvla/`; the frozen CD-LAM network is in `source_cdlam/`.
 
@@ -21,11 +21,46 @@ Adjust `CUDA_HOME` to your toolkit location. The script pins the tested CUDA 12.
 
 ## Data Processing
 
-Not included in this eval-only adapter.
+Download the RoboDojo 25 Hz HDF5 demonstrations and the MR0 RoboDojo assets listed below.
+Run from the policy directory in the policy environment. The example selects one task and indexes
+up to ten episodes. Omit the limit to use every episode of that task, or omit `--task` to pool tasks.
+
+```bash
+cd policy/Meituan_Robotics_0
+export MR0_DATA_ROOT=/path/to/data/RoboDojo
+export ROBODOJO_ASSET_ROOT=/path/to/Meituan-Robotics-0-RoboDojo
+CUDA_VISIBLE_DEVICES=0 bash process_data.sh RoboDojo bowls_sft arx_x5 joint 10 --task stack_bowls
+```
+
+The input layout is `<task>/arx_x5/data/*.hdf5`. The loader reads the native 640×480 images
+and uses the shared RGB decoder for stored image buffers. It pairs each state with the recorded
+`action/` target at the same row. The frozen CD-LAM encoder processes all stride-four head-camera
+pairs. The index stores completed one-second means, joint vectors and absolute paths to the
+original HDF5 files. Keep those files available during training. An index is published only
+after all selected episodes have been processed. Use a new label for a different selection.
 
 ## Training
 
-Not included in this eval-only adapter. Training release date: not announced.
+This XPolicyLab recipe continues from the released **MR0 RoboDojo** checkpoint. The default
+updates the MMDiT action head with Qwen and the memory projection frozen. Pass `--train-vlm`
+to update those parameters as well. CD-LAM remains frozen in both modes. Frames at episode
+boundaries use a masked 50-step target. Inputs include the first camera frame, current views
+and up to three completed seconds of causal memory. The sample-prediction flow objective
+follows the [upstream MR0 action head](https://github.com/Meituan-Robotics/Meituan-Robotics-0/blob/f68dc992/mr0/model/modules/action_model/MMDiT_ActionHeader.py).
+
+```bash
+# From policy/Meituan_Robotics_0 with the same asset root as above
+bash train.sh RoboDojo bowls_sft arx_x5 joint 0 0 --steps 1000 --batch-size 1 --lr 1e-5
+# Evaluate the fine-tuned weights using the training label and seed
+bash eval.sh RoboDojo stack_bowls bowls_sft arx_x5 joint 0 0 1 meituan_robotics_0 robodojo
+```
+
+Use a comma-separated GPU list for single-node distributed training. Each GPU holds one
+model replica. The final state dict is saved to
+`checkpoints/RoboDojo-bowls_sft-arx_x5-joint-0/checkpoints/model.pt`.
+Evaluation reads the new weights with the released base processor, CD-LAM encoder, config and
+normalization statistics from `ROBODOJO_ASSET_ROOT`. The scores below describe the published
+checkpoint. This downstream recipe has no measured benchmark score.
 
 ## Model Assets
 

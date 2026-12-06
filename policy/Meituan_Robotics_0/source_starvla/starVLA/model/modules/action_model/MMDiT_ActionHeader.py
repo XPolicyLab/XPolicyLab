@@ -499,6 +499,40 @@ class MMDiTFlowmatchingActionHead(nn.Module):
         )
 
 
+    def _predict_sample(self, actions, time, obs_tokens, mask):
+        # Time embedding (scale to [0, 1000])
+        temb = self.time_embed(time * self.num_timestep_buckets)  # (B, D)
+
+        # Action tokens
+        action_hidden_states = self.action_proj_in(actions)
+
+        # Run through transformer blocks
+        obs_hidden_states = obs_tokens
+        for block in self.transformer_blocks:
+            action_hidden_states, obs_hidden_states = block(
+                action_hidden_states=action_hidden_states,
+                obs_hidden_states=obs_hidden_states,
+                temb=temb,
+                obs_attention_mask=mask,
+            )
+
+        return self.action_proj_out(action_hidden_states, temb).float()
+
+    def forward(self, vl_embs, actions, state, encoder_attention_mask, valid_steps):
+        """Upstream MR0 sample-prediction flow loss, masked at episode boundaries."""
+        batch = actions.size(0)
+        noise = torch.randn_like(actions)
+        beta = torch.distributions.Beta(actions.new_tensor(1.5), actions.new_tensor(1.0))
+        time = (0.999 - beta.sample((batch,)).clamp(max=0.999)) / 0.999
+        weight = time[:, None, None]
+        noisy = (1 - weight) * noise + weight * actions
+        obs_tokens = self.obs_proj(vl_embs, state, attention_mask=encoder_attention_mask)
+        mask = self._build_obs_attention_mask(encoder_attention_mask, obs_tokens, state)
+        predicted = self._predict_sample(noisy, time, obs_tokens, mask)
+        # Both sample-to-velocity transforms use the same clamped denominator.
+        error = (predicted - actions) / (1 - weight).clamp_min(0.05)
+        return (error.square() * valid_steps[..., None]).sum() / (valid_steps.sum() * self.action_dim)
+
     @torch.no_grad()
     def predict_action(
         self,
@@ -540,24 +574,7 @@ class MMDiTFlowmatchingActionHead(nn.Module):
             t_val = step / float(num_steps)
             t_tensor = torch.full((B,), t_val, device=device, dtype=integration_dtype)
 
-            # Time embedding (scale to [0, 1000])
-            temb = self.time_embed(t_tensor * self.num_timestep_buckets)  # (B, D)
-
-            # Action tokens
-            action_hidden_states = self.action_proj_in(actions)
-
-            # Run through transformer blocks
-            obs_hidden_states = obs_hidden_states_base.clone()
-            for block in self.transformer_blocks:
-                action_hidden_states, obs_hidden_states = block(
-                    action_hidden_states=action_hidden_states,
-                    obs_hidden_states=obs_hidden_states,
-                    temb=temb,
-                    obs_attention_mask=obs_attention_mask,
-                )
-
-            # The checkpoint predicts the sample; convert it to Euler velocity.
-            model_out = self.action_proj_out(action_hidden_states, temb).to(torch.float32)
+            model_out = self._predict_sample(actions, t_tensor, obs_hidden_states_base, obs_attention_mask)
             pred_velocity = (model_out - actions) / (1.0 - t_val)
             actions = actions + dt * pred_velocity
 

@@ -80,13 +80,7 @@ class Qwen_MMDiT(baseframework):
         self.chunk_len = self.past_action_window_size + 1 + self.future_action_window_size
 
 
-    @torch.inference_mode()
-    def predict_action(
-        self,
-        examples: List[dict],
-        noise: Optional[torch.Tensor] = None,
-        **kwargs,
-    ) -> dict:
+    def _condition(self, examples):
         if type(examples) is not list:
             examples = [examples]
         batch_images = [to_pil_preserve(example["image"]) for example in examples]
@@ -119,6 +113,23 @@ class Qwen_MMDiT(baseframework):
             else None
         )
 
+        return last_hidden, state, encoder_attention_mask
+
+    def forward(self, examples):
+        hidden, state, mask = self._condition(examples)
+        actions = torch.as_tensor(np.stack([x['action'] for x in examples]), device=hidden.device)
+        valid = torch.as_tensor(np.stack([x['valid_steps'] for x in examples]), device=hidden.device)
+        with torch.autocast(device_type=hidden.device.type, enabled=False):
+            return self.action_model(hidden.float(), actions.float(), state.float(), mask, valid)
+
+    @torch.inference_mode()
+    def predict_action(
+        self,
+        examples: List[dict],
+        noise: Optional[torch.Tensor] = None,
+        **kwargs,
+    ) -> dict:
+        last_hidden, state, encoder_attention_mask = self._condition(examples)
         # Action prediction via MM-DiT
         with self.action_model.compute_autocast(last_hidden.device):
             pred_actions = self.action_model.predict_action(

@@ -78,6 +78,36 @@ def _normalize_state(values, statistics):
     return np.clip(normalized, -1, 1).astype(np.float16)
 
 
+def policy_weights(model_cfg, policy_dir, released):
+    try:
+        path = resolve_checkpoint_root(model_cfg, policy_dir / 'checkpoints', policy_dir=policy_dir)
+    except FileNotFoundError:
+        if model_cfg.get('ckpt_name') not in (None, 'mr0', 'mr0_width_130k') or any(
+            model_cfg.get(k) for k in ('model_path', 'checkpoint_path', 'ckpt_path', 'model_dir', 'pretrained_path')
+        ):
+            raise
+        path = released
+    if path.is_dir():
+        path = path / 'checkpoints/model.pt'
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    return path
+
+
+def load_network(config, paths, weights_path):
+    loaded = sys.modules.get('starVLA')
+    if loaded is not None and not Path(loaded.__file__).resolve().is_relative_to(paths['source']):
+        raise RuntimeError('A different starVLA runtime is already imported; use a separate process')
+    from starVLA.model.framework.base_framework import build_framework
+    from starVLA.model.framework.share_tools import dict_to_namespace
+    config['framework']['qwenvl']['base_vlm'] = str(paths['base_vlm'])
+    config['framework']['qwenvl']['checkpoint_path'] = str(weights_path)
+    network = build_framework(dict_to_namespace(config))
+    weights = torch.load(weights_path, map_location='cpu', mmap=True, weights_only=True)
+    network.load_state_dict(weights, strict=True)
+    return network
+
+
 class Model(ModelTemplate):
     """Continuous 14D joint actions, with 50 predicted and 16 executed steps."""
 
@@ -92,12 +122,7 @@ class Model(ModelTemplate):
             or policy_dir / 'checkpoints/mr0_width_130k'
         )
         paths = install_paths(asset_root, os.environ.get('ROBODOJO_RUN_ROOT') or model_cfg.get('run_root'))
-        selection = dict(model_cfg)
-        if not any(selection.get(key) for key in ('checkpoint_path', 'model_path', 'ckpt_path')):
-            selection['checkpoint_path'] = str(paths['checkpoint'])
-        self.checkpoint_path = resolve_checkpoint_root(selection, policy_dir / 'checkpoints', policy_dir=policy_dir)
-        if self.checkpoint_path.resolve() != paths['checkpoint']:
-            raise ValueError('The checkpoint must be checkpoints/model.pt under the asset root')
+        self.checkpoint_path = policy_weights(model_cfg, policy_dir, paths['checkpoint'])
 
         config = yaml.safe_load((paths['assets'] / 'config.yaml').read_text())
         statistics = json.loads((paths['assets'] / 'dataset_statistics.json').read_text())
@@ -117,27 +142,14 @@ class Model(ModelTemplate):
         self.execute_horizon = HORIZON
         self.state_stats = statistics['new_embodiment']['state']
         self.action_stats = statistics['new_embodiment']['action']
-        loaded = sys.modules.get('starVLA')
-        if loaded is not None and not Path(loaded.__file__).resolve().is_relative_to(paths['source']):
-            raise RuntimeError('A different starVLA runtime is already imported; use a separate process')
-        from starVLA.model.framework.base_framework import build_framework
-        from starVLA.model.framework.share_tools import dict_to_namespace
         from starVLA.visual_history import VisualHistoryConfig, image_metadata
         from starVLA.cdlam_teacher import OnlineTeacher
 
         if not torch.cuda.is_available():
             raise RuntimeError('Meituan_Robotics_0 evaluation requires CUDA')
         self.device = torch.device('cuda')
-        config['framework']['qwenvl']['base_vlm'] = str(paths['base_vlm'])
-        config['framework']['qwenvl']['checkpoint_path'] = str(self.checkpoint_path)
-        # Keep initialization order: action model first, then the frozen teacher.
-        # This also preserves the generator state used by diffusion inference.
         torch.manual_seed(int(model_cfg.get('seed', 0)))
-        self.model = build_framework(dict_to_namespace(config))
-        weights = torch.load(self.checkpoint_path, map_location='cpu', weights_only=True)
-        self.model.load_state_dict(weights, strict=True)
-        del weights
-        self.model = self.model.eval().to(self.device)
+        self.model = load_network(config, paths, self.checkpoint_path).eval().to(self.device)
         self.teacher = OnlineTeacher(paths['teacher_code'], paths['teacher'], device=str(self.device), batch_size=16)
         self.lam_spec = VisualHistoryConfig.from_data_config(self.data_config, for_inference=True)
         self._image_metadata = image_metadata
