@@ -1,0 +1,94 @@
+{
+  "request": {
+    "run_id": "29ca767c1f4c4e9d8e825a88879f5a9d",
+    "task": "stack_blocks",
+    "observation_id": "obs_00003",
+    "request_id": "6f19e86f87fb4f88a836861cb74f2a90",
+    "kind": "checkpoint",
+    "deadline": 1796528274.4150813,
+    "plan_group_index": 0,
+    "completed_group": {
+      "active_arms": "right",
+      "left": null,
+      "right": {
+        "target_points": [
+          [
+            0.264084,
+            -0.226574,
+            0.844
+          ],
+          [
+            0.224084,
+            -0.226574,
+            0.844
+          ]
+        ],
+        "orientation_point": [
+          0.244084,
+          -0.226574,
+          0.914
+        ],
+        "contact_constraint": null
+      },
+      "grippers": {
+        "left": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        },
+        "right": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        }
+      },
+      "duration_s": 0.36,
+      "checkpoint": true,
+      "expectation": "Purple cube has risen with the right hand and is still centered and upright between both pads in the wrist view; the bottom is now clearly above the table and the other two blocks stayed put."
+    },
+    "expectation": "Purple cube has risen with the right hand and is still centered and upright between both pads in the wrist view; the bottom is now clearly above the table and the other two blocks stayed put.",
+    "remaining_groups": [
+      {
+        "active_arms": "right",
+        "left": null,
+        "right": {
+          "target_points": [
+            [
+              0.03,
+              -0.1995,
+              0.844
+            ],
+            [
+              -0.01,
+              -0.1995,
+              0.844
+            ]
+          ],
+          "orientation_point": [
+            0.01,
+            -0.1995,
+            0.914
+          ],
+          "contact_constraint": null
+        },
+        "grippers": {
+          "left": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          },
+          "right": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          }
+        },
+        "duration_s": 0.6
+      }
+    ]
+  },
+  "verdict": {
+    "decision": "CONTINUE",
+    "reason": "The purple cube is upright and centered between the right jaws after the lift, with no visible obstruction to the pending lateral move."
+  }
+}

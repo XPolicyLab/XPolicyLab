@@ -1,0 +1,94 @@
+{
+  "request": {
+    "run_id": "29ca767c1f4c4e9d8e825a88879f5a9d",
+    "task": "stack_blocks",
+    "observation_id": "obs_00009",
+    "request_id": "69e164ad6eb541d38119e026794f75f2",
+    "kind": "checkpoint",
+    "deadline": 1796528417.1653674,
+    "plan_group_index": 0,
+    "completed_group": {
+      "active_arms": "right",
+      "left": null,
+      "right": {
+        "target_points": [
+          [
+            0.397683,
+            -0.16745,
+            0.876
+          ],
+          [
+            0.357683,
+            -0.16745,
+            0.876
+          ]
+        ],
+        "orientation_point": [
+          0.377683,
+          -0.16745,
+          0.946
+        ],
+        "contact_constraint": null
+      },
+      "grippers": {
+        "left": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        },
+        "right": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        }
+      },
+      "duration_s": 0.44,
+      "checkpoint": true,
+      "expectation": "White has risen clear of the table with the right hand and remains upright and centered between both pads. The purple base and blond cube have remained stationary and the transfer corridor is clear."
+    },
+    "expectation": "White has risen clear of the table with the right hand and remains upright and centered between both pads. The purple base and blond cube have remained stationary and the transfer corridor is clear.",
+    "remaining_groups": [
+      {
+        "active_arms": "right",
+        "left": null,
+        "right": {
+          "target_points": [
+            [
+              0.030299,
+              -0.19834,
+              0.876
+            ],
+            [
+              -0.009701,
+              -0.19834,
+              0.876
+            ]
+          ],
+          "orientation_point": [
+            0.010299,
+            -0.19834,
+            0.946
+          ],
+          "contact_constraint": null
+        },
+        "grippers": {
+          "left": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          },
+          "right": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          }
+        },
+        "duration_s": 0.64
+      }
+    ]
+  },
+  "verdict": {
+    "decision": "CONTINUE",
+    "reason": "The white block is visibly lifted and centered between the right gripper pads, with no visible obstruction at transfer height."
+  }
+}

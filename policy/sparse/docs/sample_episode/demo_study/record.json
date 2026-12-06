@@ -1,0 +1,63 @@
+{
+  "request_id": "dac7390b40724a2aaaf6b7af0c7f17e8",
+  "observation_id": "obs_00000",
+  "task": "stack_blocks",
+  "config": {
+    "enabled": true,
+    "code_calls": 20,
+    "detail": 8
+  },
+  "started_unix_s": 1796527400.8119311,
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "ok"
+    }
+  ],
+  "code_calls_used": 19,
+  "status": "ok",
+  "picks": [
+    [
+      2949,
+      "similar layout",
+      4.891560077667236
+    ],
+    [
+      2922,
+      "similar layout",
+      4.9615373611450195
+    ],
+    [
+      2959,
+      "similar layout",
+      5.0577802658081055
+    ],
+    [
+      2946,
+      "similar layout",
+      5.07847261428833
+    ],
+    [
+      2931,
+      "similar layout",
+      5.089440822601318
+    ],
+    [
+      2909,
+      "different layout",
+      5.72867488861084
+    ],
+    [
+      2907,
+      "different layout",
+      5.88169002532959
+    ],
+    [
+      2980,
+      "different layout",
+      5.9927449226379395
+    ]
+  ],
+  "build_seconds": 22.3,
+  "seconds": 686.5
+}

@@ -1,0 +1,15 @@
+{
+  "text": "Task: one stable centered tower of all three different textured cubes, both grippers fully open, both arms in initial poses. All three layers are now released and clear at step 264 (obs_00018): purple base, white middle, pale blond top. Visually flat, aligned, freestanding in both head and right wrist, as in demo 2980 final frame apart from texture order and ~1 cm site offset; no reason to adjust. Head crop /work/three_layer18.png is the comparison baseline. White seat world XY (.01024,-.2000), top ~.8355 m; measured multi-view silhouette of blond after withdrawal gives XY (.01042,-.19976), top .8711, bottom .8361, yaw +.47°, expected total height ~105 mm. Purple base unchanged. Both jaws already open; L stayed exact home. R just withdrew 47 mm and is above stack at G=(.01059,-.19877,.90911), tips .89654. Only remaining subgoal: R home. Checked two-piece route keeps working orientation -Z/signed -X for clear lateral departure to G=(.186,-.19877,.922) (swept center deviation ≤15.3 mm, lowest tip stays above tower), then rotates to exact obs_00000 target outboard, far clear of tower. p0 link8 preserved. Expected ~33 more steps (within normal home limit ~395). Check final observed arm home error, open jaws and tower unchanged against saved crop plus demo final, and finish with no further manipulation if all conditions met. No physical failures.",
+  "source_round": 13,
+  "source_observation_id": "obs_00018",
+  "source_request_id": "c261e26ed5a64440bb2674b56682a75f",
+  "status": "model_summary_at_accepted_submission; execution_not_confirmed",
+  "truncated": false,
+  "characters": 1363,
+  "estimated_tokens": 344,
+  "token_count_method": "heuristic: ASCII characters / 4 + non-ASCII characters * 1.5",
+  "token_count_is_exact": false,
+  "target_tokens": 1200,
+  "estimated_over_target": false,
+  "original_characters": 1363
+}

@@ -1,0 +1,94 @@
+{
+  "request": {
+    "run_id": "29ca767c1f4c4e9d8e825a88879f5a9d",
+    "task": "stack_blocks",
+    "observation_id": "obs_00011",
+    "request_id": "5fcd9edfd36d44d683b18beccc0ce21f",
+    "kind": "checkpoint",
+    "deadline": 1796528470.393669,
+    "plan_group_index": 0,
+    "completed_group": {
+      "active_arms": "right",
+      "left": null,
+      "right": {
+        "target_points": [
+          [
+            0.030371,
+            -0.198533,
+            0.826965
+          ],
+          [
+            -0.009629,
+            -0.198533,
+            0.826965
+          ]
+        ],
+        "orientation_point": [
+          0.010371,
+          -0.198533,
+          0.896965
+        ],
+        "contact_constraint": null
+      },
+      "grippers": {
+        "left": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        },
+        "right": {
+          "command": "open",
+          "width_mm": null,
+          "when": "after"
+        }
+      },
+      "duration_s": 0.32,
+      "checkpoint": true,
+      "expectation": "White has been released squarely onto purple with no visible tilt, shift or fall. The right jaws are open and clear on both sides of the cubes. The following withdrawal is straight up."
+    },
+    "expectation": "White has been released squarely onto purple with no visible tilt, shift or fall. The right jaws are open and clear on both sides of the cubes. The following withdrawal is straight up.",
+    "remaining_groups": [
+      {
+        "active_arms": "right",
+        "left": null,
+        "right": {
+          "target_points": [
+            [
+              0.030371,
+              -0.198533,
+              0.877965
+            ],
+            [
+              -0.009629,
+              -0.198533,
+              0.877965
+            ]
+          ],
+          "orientation_point": [
+            0.010371,
+            -0.198533,
+            0.947965
+          ],
+          "contact_constraint": null
+        },
+        "grippers": {
+          "left": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          },
+          "right": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          }
+        },
+        "duration_s": 0.36
+      }
+    ]
+  },
+  "verdict": {
+    "decision": "CONTINUE",
+    "reason": "White appears seated on purple without visible tilt, and both open jaws are clear for a straight-up withdrawal."
+  }
+}

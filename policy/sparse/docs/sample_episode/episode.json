@@ -1,0 +1,13 @@
+{
+  "policy": "sparse",
+  "run_id": "29ca767c1f4c4e9d8e825a88879f5a9d",
+  "task": "stack_blocks",
+  "interface": "standard_remote_joint",
+  "wall_limit_s": 18000.0,
+  "max_groups": 2,
+  "checkpoint_limit_s": 60.0,
+  "max_plans": 100,
+  "wall_started_unix_s": 1796527400.051572,
+  "wall_deadline_unix_s": 1796545400.051572,
+  "turn_limit_s": 3600.0
+}

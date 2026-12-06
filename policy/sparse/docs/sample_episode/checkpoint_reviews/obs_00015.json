@@ -1,0 +1,94 @@
+{
+  "request": {
+    "run_id": "29ca767c1f4c4e9d8e825a88879f5a9d",
+    "task": "stack_blocks",
+    "observation_id": "obs_00015",
+    "request_id": "2be7fbfb6bca42d893f5a4940f7ec420",
+    "kind": "checkpoint",
+    "deadline": 1796528571.1927407,
+    "plan_group_index": 0,
+    "completed_group": {
+      "active_arms": "right",
+      "left": null,
+      "right": {
+        "target_points": [
+          [
+            0.342451,
+            -0.053312,
+            0.911
+          ],
+          [
+            0.302451,
+            -0.053312,
+            0.911
+          ]
+        ],
+        "orientation_point": [
+          0.322451,
+          -0.053312,
+          0.981
+        ],
+        "contact_constraint": null
+      },
+      "grippers": {
+        "left": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        },
+        "right": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        }
+      },
+      "duration_s": 0.52,
+      "checkpoint": true,
+      "expectation": "The pale blond cube has lifted with the right hand and remains upright and centered between the pads. The white-on-purple stack is undisturbed, and the payload is now well above it with a clear carry route."
+    },
+    "expectation": "The pale blond cube has lifted with the right hand and remains upright and centered between the pads. The white-on-purple stack is undisturbed, and the payload is now well above it with a clear carry route.",
+    "remaining_groups": [
+      {
+        "active_arms": "right",
+        "left": null,
+        "right": {
+          "target_points": [
+            [
+              0.030563,
+              -0.19848,
+              0.911
+            ],
+            [
+              -0.009437,
+              -0.19848,
+              0.911
+            ]
+          ],
+          "orientation_point": [
+            0.010563,
+            -0.19848,
+            0.981
+          ],
+          "contact_constraint": null
+        },
+        "grippers": {
+          "left": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          },
+          "right": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          }
+        },
+        "duration_s": 0.64
+      }
+    ]
+  },
+  "verdict": {
+    "decision": "CONTINUE",
+    "reason": "The blond cube is visibly lifted and centered between the right jaws, and the upright two-block stack is clear of the elevated carry move."
+  }
+}
