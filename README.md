@@ -81,7 +81,7 @@ XPolicyLab is benchmark-agnostic: any benchmark, simulator, or real-robot setup 
 
 ## 🧭 Integrated Policies
 
-78 policies are currently integrated, spanning VLA, world-action, imitation-learning, and memory-augmented families, plus [demo_policy](policy/demo_policy/README.md) as the minimal reference adapter. Top-level adapters live in `policy/`; each policy README documents that model's paper/repo link, environment, data format, training entrypoint, and checkpoint layout.
+79 policies are currently integrated, spanning VLA, world-action, imitation-learning, and memory-augmented families, plus [demo_policy](policy/demo_policy/README.md) as the minimal reference adapter. Top-level adapters live in `policy/`; each policy README documents that model's paper/repo link, environment, data format, training entrypoint, and checkpoint layout.
 
 
 | Policy                                   | Policy                                               | Policy                                      | Policy                                                     | Policy                                                         | Policy                                            |
@@ -99,7 +99,7 @@ XPolicyLab is benchmark-agnostic: any benchmark, simulator, or real-robot setup 
 | [MM-ABC](policy/MM_ABC/README.md) | [HWM-CogWAM](policy/HWM_CogWAM/README.md) | [ME-Brain-1.0](policy/ME_Brain_1/README.md) | [MachEmbodied-U0](policy/MachEmbodied-U0/README.md) | [ME-Dex-1.0](policy/ME_Dex_1_0/README.md) | [Rex_M1_preview](policy/Rex_M1_preview/README.md) |
 | [Spark_0](policy/Spark_0/README.md) | [ViGAR](policy/ViGAR/README.md) | [CloudRobo-WM](policy/CloudRobo_WM/README.md) | [Wall-X](policy/WallX/README.md) | [EWAM](policy/EWAM/README.md) | [GO-3 Nano Preview](policy/GO_3_Nano_preview/README.md) |
 | [MWA-Phoenix](policy/MWA_Phoenix/README.md) | [PICA-WAM](policy/PICA_WAM/README.md) | [PrismWAM](policy/PrismWAM/README.md) | [Q0-Preview](policy/Q0_Preview/README.md) | [WorldLA](policy/WorldLA/README.md) | [JoyAI-VL](policy/JoyAI_VL/README.md) |
-| [demo_policy](policy/demo_policy/README.md) | | | | | |
+| [demo_policy](policy/demo_policy/README.md) | [sparse](policy/sparse/README.md) | | | | |
 
 Adding a policy of your own, or entering a leaderboard, both go through a PR — see [Add Your Own Policy](#-add-your-own-policy).
 

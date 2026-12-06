@@ -1,0 +1,15 @@
+{
+  "run_id": "29ca767c1f4c4e9d8e825a88879f5a9d",
+  "task": "stack_blocks",
+  "reason": "client_closed",
+  "final": true,
+  "control_steps": 291,
+  "control_steps_used": 291,
+  "control_steps_sent": 292,
+  "unacknowledged_actions": 1,
+  "sim_time_s": 11.64,
+  "control_dt_s": 0.04,
+  "groups_completed": 19,
+  "wall_seconds": 1241.5315242159413,
+  "official_result": "not available to policy"
+}

@@ -1,0 +1,29 @@
+{
+  "provider": "openai",
+  "model": "gpt-6.2-sol",
+  "base_url": "https://api.openai.com/v1",
+  "python_prefix": "",
+  "sandbox": "docker",
+  "context_history": "first_recent",
+  "context_max_bytes": 33554432,
+  "stream": false,
+  "api_request_timeout_s": 3600,
+  "api_idle_timeout_s": 3600,
+  "network_recovery_window_s": 600,
+  "python_memory_limit_mib": 16384,
+  "sandbox_image": "ubuntu:24.04",
+  "http_400_max_attempts": 15,
+  "api_key_env": "SPARSE_API_KEY",
+  "reasoning_effort": "max",
+  "max_output_tokens": 49152,
+  "task_tools": {
+    "enabled": true,
+    "sam3_url": "http://127.0.0.1:18800",
+    "rpc_timeout_s": 20
+  },
+  "demo_study": {
+    "enabled": true,
+    "code_calls": 20,
+    "detail": 8
+  }
+}

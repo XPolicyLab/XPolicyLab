@@ -1,0 +1,94 @@
+{
+  "request": {
+    "run_id": "29ca767c1f4c4e9d8e825a88879f5a9d",
+    "task": "stack_blocks",
+    "observation_id": "obs_00017",
+    "request_id": "370af1ae51f14f979f51f87c1cb4a6ff",
+    "kind": "checkpoint",
+    "deadline": 1796528631.4665356,
+    "plan_group_index": 0,
+    "completed_group": {
+      "active_arms": "right",
+      "left": null,
+      "right": {
+        "target_points": [
+          [
+            0.030609,
+            -0.198792,
+            0.862399
+          ],
+          [
+            -0.009391,
+            -0.198792,
+            0.862399
+          ]
+        ],
+        "orientation_point": [
+          0.010609,
+          -0.198792,
+          0.932399
+        ],
+        "contact_constraint": null
+      },
+      "grippers": {
+        "left": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        },
+        "right": {
+          "command": "open",
+          "width_mm": null,
+          "when": "after"
+        }
+      },
+      "duration_s": 0.32,
+      "checkpoint": true,
+      "expectation": "The blond cube rests level and centered on white, with purple still directly beneath. Neither open jaw touches the tower. The next move lifts the open fingers straight up."
+    },
+    "expectation": "The blond cube rests level and centered on white, with purple still directly beneath. Neither open jaw touches the tower. The next move lifts the open fingers straight up.",
+    "remaining_groups": [
+      {
+        "active_arms": "right",
+        "left": null,
+        "right": {
+          "target_points": [
+            [
+              0.030609,
+              -0.198792,
+              0.909399
+            ],
+            [
+              -0.009391,
+              -0.198792,
+              0.909399
+            ]
+          ],
+          "orientation_point": [
+            0.010609,
+            -0.198792,
+            0.979399
+          ],
+          "contact_constraint": null
+        },
+        "grippers": {
+          "left": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          },
+          "right": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          }
+        },
+        "duration_s": 0.36
+      }
+    ]
+  },
+  "verdict": {
+    "decision": "CONTINUE",
+    "reason": "The three blocks appear aligned, with visible clearance on both sides for the open jaws to lift straight up."
+  }
+}

@@ -83,7 +83,7 @@ XPolicyLab 与具体 benchmark 解耦：任意 benchmark、仿真器或真机方
 
 ## 🧭 已接入策略
 
-当前已接入 78 个策略，覆盖 VLA、world-action、模仿学习与记忆增强等家族，另加 [demo_policy](policy/demo_policy/README.md) 作为最小参考 adapter。顶层 adapter 位于 `policy/`；每个策略 README 记录该模型的论文/仓库链接、环境、数据格式、训练入口与 checkpoint 布局。
+当前已接入 79 个策略，覆盖 VLA、world-action、模仿学习与记忆增强等家族，另加 [demo_policy](policy/demo_policy/README.md) 作为最小参考 adapter。顶层 adapter 位于 `policy/`；每个策略 README 记录该模型的论文/仓库链接、环境、数据格式、训练入口与 checkpoint 布局。
 
 
 | Policy                                   | Policy                                               | Policy                                      | Policy                                                     | Policy                                                         | Policy                                            |
@@ -101,7 +101,7 @@ XPolicyLab 与具体 benchmark 解耦：任意 benchmark、仿真器或真机方
 | [MM-ABC](policy/MM_ABC/README.md) | [HWM-CogWAM](policy/HWM_CogWAM/README.md) | [ME-Brain-1.0](policy/ME_Brain_1/README.md) | [MachEmbodied-U0](policy/MachEmbodied-U0/README.md) | [ME-Dex-1.0](policy/ME_Dex_1_0/README.md) | [Rex_M1_preview](policy/Rex_M1_preview/README.md) |
 | [Spark_0](policy/Spark_0/README.md) | [ViGAR](policy/ViGAR/README.md) | [CloudRobo-WM](policy/CloudRobo_WM/README.md) | [Wall-X](policy/WallX/README.md) | [EWAM](policy/EWAM/README.md) | [GO-3 Nano Preview](policy/GO_3_Nano_preview/README.md) |
 | [MWA-Phoenix](policy/MWA_Phoenix/README.md) | [PICA-WAM](policy/PICA_WAM/README.md) | [PrismWAM](policy/PrismWAM/README.md) | [Q0-Preview](policy/Q0_Preview/README.md) | [WorldLA](policy/WorldLA/README.md) | [JoyAI-VL](policy/JoyAI_VL/README.md) |
-| [demo_policy](policy/demo_policy/README.md) | | | | | |
+| [demo_policy](policy/demo_policy/README.md) | [sparse](policy/sparse/README.md) | | | | |
 
 
 接入自有策略，或报名排行榜，都通过 PR —— 见 [接入你自己的策略](#-接入你自己的策略)。

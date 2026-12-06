@@ -1,0 +1,94 @@
+{
+  "request": {
+    "run_id": "29ca767c1f4c4e9d8e825a88879f5a9d",
+    "task": "stack_blocks",
+    "observation_id": "obs_00019",
+    "request_id": "15d194963c404e2b9072d27ecdae1fc2",
+    "kind": "checkpoint",
+    "deadline": 1796528696.205924,
+    "plan_group_index": 0,
+    "completed_group": {
+      "active_arms": "right",
+      "left": null,
+      "right": {
+        "target_points": [
+          [
+            0.206,
+            -0.19877,
+            0.922
+          ],
+          [
+            0.166,
+            -0.19877,
+            0.922
+          ]
+        ],
+        "orientation_point": [
+          0.186,
+          -0.19877,
+          0.992
+        ],
+        "contact_constraint": null
+      },
+      "grippers": {
+        "left": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        },
+        "right": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        }
+      },
+      "duration_s": 0,
+      "checkpoint": true,
+      "expectation": "The tower still stands in the same spot with all three layers aligned. The empty, open right hand is clearly to the right of the tower and clear to turn back to its home pose."
+    },
+    "expectation": "The tower still stands in the same spot with all three layers aligned. The empty, open right hand is clearly to the right of the tower and clear to turn back to its home pose.",
+    "remaining_groups": [
+      {
+        "active_arms": "right",
+        "left": null,
+        "right": {
+          "target_points": [
+            [
+              0.32042715378,
+              -0.20729383519,
+              0.92150003353
+            ],
+            [
+              0.2804271556,
+              -0.20730591616,
+              0.92150002769
+            ]
+          ],
+          "orientation_point": [
+            0.30045735712,
+            -0.30729987111,
+            0.92150002824
+          ],
+          "contact_constraint": null
+        },
+        "grippers": {
+          "left": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          },
+          "right": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          }
+        },
+        "duration_s": 0
+      }
+    ]
+  },
+  "verdict": {
+    "decision": "CONTINUE",
+    "reason": "The three-layer tower stands upright without support, and the open right gripper is clear of it for the return home."
+  }
+}

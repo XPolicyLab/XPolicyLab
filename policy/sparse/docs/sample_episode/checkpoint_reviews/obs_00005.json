@@ -1,0 +1,94 @@
+{
+  "request": {
+    "run_id": "29ca767c1f4c4e9d8e825a88879f5a9d",
+    "task": "stack_blocks",
+    "observation_id": "obs_00005",
+    "request_id": "7bdbd705d1354180bfbc97d039a2e799",
+    "kind": "checkpoint",
+    "deadline": 1796528311.5730095,
+    "plan_group_index": 0,
+    "completed_group": {
+      "active_arms": "right",
+      "left": null,
+      "right": {
+        "target_points": [
+          [
+            0.03026,
+            -0.198242,
+            0.792737
+          ],
+          [
+            -0.00974,
+            -0.198242,
+            0.792737
+          ]
+        ],
+        "orientation_point": [
+          0.01026,
+          -0.198242,
+          0.862737
+        ],
+        "contact_constraint": null
+      },
+      "grippers": {
+        "left": {
+          "command": "keep",
+          "width_mm": null,
+          "when": "before"
+        },
+        "right": {
+          "command": "open",
+          "width_mm": null,
+          "when": "after"
+        }
+      },
+      "duration_s": 0.32,
+      "checkpoint": true,
+      "expectation": "Purple has been released upright on the empty central table and is not sticking to a finger. Both right jaws are fully open to either side of the cube. The next move is straight up."
+    },
+    "expectation": "Purple has been released upright on the empty central table and is not sticking to a finger. Both right jaws are fully open to either side of the cube. The next move is straight up.",
+    "remaining_groups": [
+      {
+        "active_arms": "right",
+        "left": null,
+        "right": {
+          "target_points": [
+            [
+              0.03026,
+              -0.198242,
+              0.843737
+            ],
+            [
+              -0.00974,
+              -0.198242,
+              0.843737
+            ]
+          ],
+          "orientation_point": [
+            0.01026,
+            -0.198242,
+            0.913737
+          ],
+          "contact_constraint": null
+        },
+        "grippers": {
+          "left": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          },
+          "right": {
+            "command": "keep",
+            "width_mm": null,
+            "when": "before"
+          }
+        },
+        "duration_s": 0.36
+      }
+    ]
+  },
+  "verdict": {
+    "decision": "CONTINUE",
+    "reason": "The purple block appears upright on the table, with visible clearance from both jaws for the straight-up retreat."
+  }
+}
