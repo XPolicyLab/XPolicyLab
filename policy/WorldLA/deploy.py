@@ -1,5 +1,7 @@
 """Generic XPolicyLab environment loops, preserving WorldLA's K=10 chunks."""
 
+from XPolicyLab.utils.action_chunks import validate_action_batch, validate_action_chunk
+
 
 def eval_one_episode(TASK_ENV, model_client):
     task_env = TASK_ENV
@@ -7,8 +9,7 @@ def eval_one_episode(TASK_ENV, model_client):
     while not task_env.is_episode_end():
         model_client.call(func_name="update_obs", obs=task_env.get_obs())
         actions = model_client.call(func_name="get_action")
-        if not actions:
-            raise RuntimeError("WorldLA returned an empty action chunk")
+        validate_action_chunk(actions, task_env)
         for action in actions:
             task_env.take_action(action)
             if task_env.is_episode_end():
@@ -20,15 +21,14 @@ def eval_one_episode_batch(TASK_ENV, model_client):
     model_client.call(func_name="reset")
     while not task_env.is_episode_end():
         indices = task_env.get_running_env_idx_list()
+        if not indices:
+            break
         model_client.call(
             func_name="update_obs_batch", obs=task_env.get_obs_batch(indices)
         )
         chunks = model_client.call(func_name="get_action_batch", obs=indices)
-        if (
-            len(chunks) != len(indices)
-            or not chunks
-            or any(len(c) != 10 for c in chunks)
-        ):
+        horizon = validate_action_batch(chunks, len(indices), task_env)
+        if horizon != 10:
             raise RuntimeError(
                 "WorldLA requires one ten-step chunk per active environment"
             )

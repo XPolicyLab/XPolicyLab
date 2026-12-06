@@ -7,6 +7,7 @@ from collections import OrderedDict
 from uuid import uuid4
 import cv2
 import numpy as np
+from XPolicyLab.utils.action_chunks import validate_action_batch, validate_action_chunk
 from XPolicyLab.utils.process_data import decode_image_bit
 from numbers import Integral
 
@@ -217,6 +218,7 @@ def eval_one_episode(TASK_ENV, model_client):
         packet = cache.request(obs, frame)
         response = model_client.call(func_name='predict_lam', obs=packet)
         actions = cache.accept(response, index)
+        validate_action_chunk(actions, TASK_ENV)
         for offset, action in enumerate(actions):
             TASK_ENV.take_action(action)
             frame += 1
@@ -242,6 +244,8 @@ def eval_one_episode_batch(TASK_ENV, model_client):
 
     while not TASK_ENV.is_episode_end():
         indices = TASK_ENV.get_running_env_idx_list()
+        if not indices:
+            break
         payloads = []
         for index, obs in zip(indices, observations(indices)):
             frame = frames.setdefault(index, 0)
@@ -249,6 +253,7 @@ def eval_one_episode_batch(TASK_ENV, model_client):
             payloads.append(cache.request(obs, frame))
         responses = model_client.call(func_name='predict_lam', obs=payloads)
         chunks = cache.accept_batch(responses, indices)
+        validate_action_batch(chunks, len(indices), TASK_ENV)
         for index in indices:
             state = cache.by_env[index]['state']
             if len(state['features']) != frames[index] // 25:
