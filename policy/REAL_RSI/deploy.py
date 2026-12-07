@@ -64,14 +64,14 @@ def _pyrua_episode(TASK_ENV: Any, model_client: Any) -> None:
         while not TASK_ENV.is_episode_end():
             obs = TASK_ENV.get_obs()
             if TASK_ENV.task_name in ('insert_tubes', 'imitate_sorting_sequence', 'fasten_screws'):
-                from XPolicyLab.policy.REAL_RSI.tube_observation import tube_observation
+                from XPolicyLab.policy.REAL_RSI.pyrua_programs.tube_observation import tube_observation
                 obs = tube_observation(obs, _status(TASK_ENV))
             else:
                 info = {} if TASK_ENV.task_name in ('solve_equation', 'play_tic_tac_toe', 'pack_objects_into_box', 'pack_objects_into_box_random', "hang_mugs", "hang_mugs_random", "play_Xylophone", "deposit_coin") else dict(obs.get("additional_info") or {})
                 info["pyrualean"] = _status(TASK_ENV)
                 obs["additional_info"] = info
                 if TASK_ENV.task_name in ('solve_equation', 'play_tic_tac_toe', 'pack_objects_into_box', 'pack_objects_into_box_random', 'hang_mugs', 'hang_mugs_random', 'play_Xylophone', 'deposit_coin', 'pour_balls_into_vase', 'fill_egg_holder', 'build_tower', 'pour_by_language', 'make_toast', 'make_toast_random', 'swap_T', 'push_T', 'push_T_random', 'plug_in_charger', 'store_tools_in_toolbox', 'play_stacking_toy', 'sweep_blocks', 'sweep_blocks_random', 'pick_from_conveyor_by_image', 'match_and_pick_from_conveyor', 'arrange_largest_number', 'arrange_largest_number_random'):
-                    from XPolicyLab.policy.REAL_RSI.conveyor_astra import public_observation
+                    from XPolicyLab.policy.REAL_RSI.pyrua_programs.conveyor_astra import public_observation
                     obs = public_observation(obs, rgb_only=TASK_ENV.task_name in ('make_toast', 'make_toast_random'))
                     if TASK_ENV.task_name in ('solve_equation', 'play_tic_tac_toe', 'pack_objects_into_box', 'pack_objects_into_box_random', 'hang_mugs', 'hang_mugs_random', 'play_Xylophone', 'deposit_coin'):
                         obs['vision'] = {name: {'color': cam['color']} for name, cam in obs['vision'].items()}
@@ -120,11 +120,11 @@ def _frozen_episode(TASK_ENV, model_client):
 
 def eval_one_episode(TASK_ENV, model_client):
     if TASK_ENV.task_name == "fill_pen_holder":
-        from .pen_client import eval_one_episode as evaluate_pen
+        from .pyrua_programs.pen_client import eval_one_episode as evaluate_pen
         return evaluate_pen(TASK_ENV, model_client)
     engine = _engine(TASK_ENV)
     if engine == 'astra_eef':
-        from XPolicyLab.policy.REAL_RSI.laptop_astra import run_episode
+        from XPolicyLab.policy.REAL_RSI.pyrua_programs.laptop_astra import run_episode
         run_episode(TASK_ENV, model_client)
     elif engine == 'pyrua':
         _pyrua_episode(TASK_ENV, model_client)
@@ -133,7 +133,7 @@ def eval_one_episode(TASK_ENV, model_client):
 
 def eval_one_episode_batch(TASK_ENV, model_client):
     if TASK_ENV.task_name == "fill_pen_holder":
-        from .pen_client import eval_one_episode_batch as evaluate_pen
+        from .pyrua_programs.pen_client import eval_one_episode_batch as evaluate_pen
         return evaluate_pen(TASK_ENV, model_client)
     if TASK_ENV.task_name in ('solve_equation', 'play_tic_tac_toe', 'pack_objects_into_box', 'pack_objects_into_box_random', 'imitate_sorting_sequence', 'hang_mugs', 'hang_mugs_random', 'play_Xylophone', 'insert_tubes', 'fasten_screws', 'deposit_coin', 'pour_balls_into_vase', 'fill_egg_holder', 'build_tower', 'pour_by_language', 'make_toast', 'make_toast_random', 'swap_T', 'push_T', 'push_T_random', 'plug_in_charger', 'store_tools_in_toolbox', 'play_stacking_toy', 'sweep_blocks', 'sweep_blocks_random', 'pick_from_conveyor_by_image', 'match_and_pick_from_conveyor', 'arrange_largest_number', 'arrange_largest_number_random'):
         if TASK_ENV.num_envs != 1:

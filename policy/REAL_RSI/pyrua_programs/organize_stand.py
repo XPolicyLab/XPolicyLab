@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 
 from XPolicyLab.utils.process_data import decode_image_bit
-from . import astra_api
+from .. import astra_api
 
 
 def choose_pixel(frame, out):

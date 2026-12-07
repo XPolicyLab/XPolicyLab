@@ -11,10 +11,10 @@ from .laptop_episode import run_laptop_episode
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.policy import EefAgentPolicy
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import pose
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.policy import MotionOutcome
-from .astra_api import responses, model_name
+from ..astra_api import responses, model_name
 from XPolicyLab.utils.openai_responses import (ReasoningReplayStore, chat_messages_to_responses_input,
     chat_tools_to_responses_tools, responses_to_chat_completion)
-from .model import pose_matrix
+from ..model import pose_matrix
 from .laptop_motion import plan_from_observation
 
 

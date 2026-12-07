@@ -11,7 +11,6 @@ action_type: null
 gpu_id: null
 eval_batch: false
 camera_calib: camera_calib.json
-depth_provider: mono
 mono_model_dir: null
 hold_chunk: 50
 reset_timeout_s: 240

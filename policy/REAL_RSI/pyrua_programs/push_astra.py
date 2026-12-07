@@ -6,7 +6,7 @@ import json
 import numpy as np
 from PIL import Image
 
-from .astra_api import landmarks, model_name
+from ..astra_api import landmarks, model_name
 
 
 def push_centres(frame, out):

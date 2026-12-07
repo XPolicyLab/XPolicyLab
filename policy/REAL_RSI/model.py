@@ -134,8 +134,6 @@ class Model(ModelTemplate):
         self.policy_path = task_dir / 'policy.py'
         if not self.policy_path.is_file():
             raise FileNotFoundError(f'no frozen policy for {self.task_name} under {root}')
-        manifest_path = task_dir / 'manifest.json'
-        manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
         self.calib = json.loads((POLICY_DIR / model_cfg.get('camera_calib', 'camera_calib.json')).read_text())
         self.depth_provider = route['depth_provider']
         if self.depth_provider not in ('none', 'mono'):

@@ -51,7 +51,7 @@ def review_release_views(workspace, steps, heads):
     from PIL import Image
     import io
     import hashlib
-    from .astra_api import landmarks
+    from ..astra_api import landmarks
 
     with np.load(workspace / f'release_views_{steps[-1]}.npz', allow_pickle=False) as views:
         if tuple(views['steps']) != steps or not 1 <= int(views['before_open']) < steps[0]:

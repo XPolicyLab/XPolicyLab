@@ -5,7 +5,7 @@ from pathlib import Path
 
 import cv2
 
-from .astra_api import landmarks, model_name
+from ..astra_api import landmarks, model_name
 
 PROMPT = ('Read the row of pale circular pads, left to right. Return only a JSON array, '
           'one entry per pad: an integer digit, one of "+","-","*","/","=", or null for '

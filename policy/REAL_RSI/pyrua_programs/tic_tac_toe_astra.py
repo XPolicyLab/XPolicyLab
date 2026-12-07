@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .astra_api import landmarks, model_name
+from ..astra_api import landmarks, model_name
 
 PROMPT = (
     'Two identically cropped RGB views of a physical tic-tac-toe board are stacked vertically. '

@@ -4,7 +4,7 @@ import threading
 
 import numpy as np
 
-from .model import pose_matrix
+from ..model import pose_matrix
 
 
 _MOTION_LOCK = threading.Lock()

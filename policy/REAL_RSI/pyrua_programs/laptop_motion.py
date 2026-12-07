@@ -5,7 +5,7 @@ from xml.etree import ElementTree
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .model import pose_matrix
+from ..model import pose_matrix
 
 
 @lru_cache(maxsize=1)

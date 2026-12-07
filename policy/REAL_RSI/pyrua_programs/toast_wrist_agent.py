@@ -7,7 +7,7 @@ import json
 import numpy as np
 from PIL import Image
 from pyrualean.robodojo_xpl_rgb import RobodojoOfficialColourRobot
-from .astra_api import landmarks, model_name
+from ..astra_api import landmarks, model_name
 
 PROMPT = 'These two adjacent 240x240 robot wrist views are rectified to the same observed rack region. In both panels identify the same upright bread top crust nearest panel centre, if visible; distinguish rack rails, fingers, table. Its crosswise column should agree between panels; look at texture and nearby slices too. Use within-panel coordinates. Reply only JSON [[first_x,first_y],[second_x,second_y]] at its visible centerline nearest the middle row, or null if absent or ambiguous. No tools.'
 

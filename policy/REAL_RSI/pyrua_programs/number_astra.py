@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .astra_api import landmarks, model_name
+from ..astra_api import landmarks, model_name
 
 
 PIXEL_M = 0.0005
@@ -16,7 +16,7 @@ PIXEL_M = 0.0005
 
 def crops(rgb, camera, plane):
 
-    head = json.loads(Path(__file__).with_name("camera_calib.json").read_text())["cameras"]["cam_head"]
+    head = json.loads((Path(__file__).resolve().parents[1] / "camera_calib.json").read_text())["cameras"]["cam_head"]
     K = np.asarray(camera.get("intrinsic_matrix", head["K"]))
     E = np.asarray(camera.get("extrinsic_matrix", camera.get("extrinsics_matrix", head["T"])))
 
@@ -248,7 +248,7 @@ def read_digits(camera, out, wrists=(), *, plane, measured_strokes=None):
 def focused_glyph(camera, plane, x, y, angle):
     from XPolicyLab.utils.process_data import decode_image_bit
 
-    calibration = json.loads(Path(__file__).with_name("camera_calib.json").read_text())["cameras"]["cam_head"]
+    calibration = json.loads((Path(__file__).resolve().parents[1] / "camera_calib.json").read_text())["cameras"]["cam_head"]
     K = np.asarray(camera.get("intrinsic_matrix", calibration["K"]))
     E = np.asarray(camera.get("extrinsic_matrix", camera.get("extrinsics_matrix", calibration["T"])))
     rr, cc = np.mgrid[:104, :104]
@@ -378,7 +378,7 @@ def metric_tile(camera, calibration, x, y, plane):
 
 
 def rgb_instance_masks(camera, wrists, profile, observations, out):
-    from .real_rsi_assets import model_path
+    from ..real_rsi_assets import model_path
     from PIL import Image
     import torch
     from transformers import Sam2Model, Sam2Processor
@@ -392,7 +392,7 @@ def rgb_instance_masks(camera, wrists, profile, observations, out):
             Sam2Model.from_pretrained(path, local_files_only=True).eval(),
         )
     processor, model = _SEGMENTER
-    cal = json.loads(Path(__file__).with_name("camera_calib.json").read_text())["cameras"]["cam_head"]
+    cal = json.loads((Path(__file__).resolve().parents[1] / "camera_calib.json").read_text())["cameras"]["cam_head"]
     tiles, refs = [], []
     for j, (d, x, y, a) in enumerate(observations):
         for name, cam in [("cam_head", camera), *wrists]:
@@ -499,7 +499,7 @@ def scene_landmarks(camera, profile, out, loose_only=False):
             '{"digits":[[center_column,center_row,digit,rotation_degrees_counterclockwise_from_upright]],'
             '"pads":[]}. Omit toys you cannot see. Use pixels of the original image.'
         )
-    cal = json.loads(Path(__file__).with_name("camera_calib.json").read_text())["cameras"]["cam_head"]
+    cal = json.loads((Path(__file__).resolve().parents[1] / "camera_calib.json").read_text())["cameras"]["cam_head"]
     K = np.asarray(camera.get("intrinsic_matrix", cal["K"]))
     E = np.asarray(camera.get("extrinsic_matrix", camera.get("extrinsics_matrix", cal["T"])))
 
@@ -573,7 +573,7 @@ def read_loose_digits(camera, row, out):
                 a = (a - delta + 180) % 360 - 180
         confirmed = False
         if score < 0.68:
-            cal = json.loads(Path(__file__).with_name("camera_calib.json").read_text())["cameras"]["cam_head"]
+            cal = json.loads((Path(__file__).resolve().parents[1] / "camera_calib.json").read_text())["cameras"]["cam_head"]
             tile = metric_tile(camera, cal, x, y, row["digit_plane"])
             enlarged = cv2.resize(tile, (312, 312), interpolation=cv2.INTER_CUBIC)
             _, png = cv2.imencode(".png", cv2.cvtColor(enlarged, cv2.COLOR_RGB2BGR))
@@ -644,7 +644,7 @@ def measured_labels(profile, observations, scene, full, measured_strokes=()):
 def verify_scene_readings(camera, wrists, profile, observations, scene, out, locked=None):
     if not observations:
         return observations
-    head = json.loads(Path(__file__).with_name("camera_calib.json").read_text())["cameras"]["cam_head"]
+    head = json.loads((Path(__file__).resolve().parents[1] / "camera_calib.json").read_text())["cameras"]["cam_head"]
     locked = locked or {}
     angles = (-30, -15, 0, 15, 30)
     size = 90
@@ -922,7 +922,7 @@ def read_pad_row(camera, pads, plane, out, references=()):
     """Measure the pad contents from a fresh head image with both arms parked."""
     if not pads:
         return []
-    cal = json.loads(Path(__file__).with_name("camera_calib.json").read_text())["cameras"]["cam_head"]
+    cal = json.loads((Path(__file__).resolve().parents[1] / "camera_calib.json").read_text())["cameras"]["cam_head"]
     angles = (-60, -40, -20, 0, 20, 40, 60)
     side, left, top = 104, 265, 25
     sheet = np.full((top + len(pads) * side, left + side * len(angles), 3), 235, np.uint8)
@@ -975,12 +975,12 @@ def read_pad_row(camera, pads, plane, out, references=()):
 
 def survey_code(bridge, initial, out, task, row_state=None):
     RANDOM_VARIANT = task.endswith("_random")
-    from .model import pose_matrix
+    from ..model import pose_matrix
 
     profile = json.loads(Path(__file__).with_name("number_rgb_planes.json").read_text())[task]
     planes = (profile["table_m"], profile["pad_m"], profile["digit_m"])
     obs = bridge.get_obs()
-    calibration = json.loads(Path(__file__).with_name("camera_calib.json").read_text())["cameras"]
+    calibration = json.loads((Path(__file__).resolve().parents[1] / "camera_calib.json").read_text())["cameras"]
     wrists = []
     for name in ("cam_right_wrist", "cam_left_wrist"):
         cal = calibration[name]

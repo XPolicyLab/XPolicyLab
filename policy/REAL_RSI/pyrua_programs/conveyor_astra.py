@@ -2,7 +2,7 @@
 import hashlib
 import io
 import json
-from .astra_api import landmarks, model_name
+from ..astra_api import landmarks, model_name
 from PIL import Image
 from XPolicyLab.utils.process_data import decode_image_bit
 

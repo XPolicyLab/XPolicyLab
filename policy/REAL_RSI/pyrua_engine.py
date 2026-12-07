@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .real_rsi_assets import model_path
 
-POLICY_DIR = Path(__file__).resolve().parent
+PROGRAM_DIR = Path(__file__).resolve().parent / "pyrua_programs"
 ARM_DIM, EE_DIM = [6, 6], [1, 1]
 DEFAULTS = dict(robot='robodojo_xpl_rgb', primitives='no-vla', runtime='openai', model='offline-program',
                 max_turns=100, budget_s=5400.0, images='on-demand', feedback='pure', poll_s=20.0, wrap_up_s=30.0,
@@ -45,7 +45,7 @@ class _Handler(BaseHTTPRequestHandler):
                 'for arm, x in (("right", 0.24), ("left", -0.24)):\n'
                 '    robo.move_to([x, -0.22, 1.11], arm=arm, pitch=60., yaw=0., roll=0.)')}
         elif survey and reply == 1:
-            from .number_astra import survey_code
+            from .pyrua_programs.number_astra import survey_code
             if survey[-1] == 'arrange_largest_number_random':
                 self.server.number_row = {}
                 prelude = survey_code(*survey, row_state=self.server.number_row)
@@ -54,7 +54,7 @@ class _Handler(BaseHTTPRequestHandler):
             name, arguments = 'python', {'code': prelude + read_program(program)}
         elif survey and reply == 2 and getattr(self.server, 'number_row', None) and any(
                 m.get('role') == 'tool' and 'NUMBER_ROW_REVIEW' in str(m.get('content','')) for m in messages):
-            from .number_astra import read_pad_row, read_loose_digits
+            from .pyrua_programs.number_astra import read_pad_row, read_loose_digits
             bridge, _, out, _ = survey
             row = self.server.number_row
             camera = bridge.get_obs()['vision']['cam_head']
@@ -65,7 +65,7 @@ class _Handler(BaseHTTPRequestHandler):
         elif reply == 1 and hasattr(self.server, 'organize_stand') and any(
                 m.get('role') == 'tool' and 'ORGANIZE_STAND_UNSEEN' in str(m.get('content', ''))
                 for m in messages):
-            from .organize_stand import choose_pixel
+            from .pyrua_programs.organize_stand import choose_pixel
             bridge, out = self.server.organize_stand
             mark = choose_pixel(bridge.get_obs()['vision']['cam_head']['color'], out)
             if mark:
@@ -73,7 +73,7 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 name, arguments = 'finish', {'status': 'failure', 'summary': 'display pad unseen'}
         elif reply == 1 and hasattr(self.server, 'photo_recovery'):
-            from .photo_recovery import recovery_step
+            from .pyrua_programs.photo_recovery import recovery_step
             step = recovery_step(messages, self.server.photo_recovery)
             if step is None:
                 name, arguments = 'finish', {'status': 'success', 'summary': 'offline program finished'}
@@ -84,18 +84,18 @@ class _Handler(BaseHTTPRequestHandler):
         elif (getattr(self.server,'equation_dir',None) is not None and reply == 1
               and messages[-1].get('role') == 'tool'
               and 'EQUATION_RGB_REVIEW' in json.loads(messages[-1]['content']).get('stdout','').splitlines()):
-            from .equation_astra import review
+            from .pyrua_programs.equation_astra import review
             name, arguments = 'python', {'code': f'advance({review(self.server.equation_dir)!r})'}
         elif (getattr(self.server, 'equation_dir', None) is not None and reply <= 4
               and messages[-1].get('role') == 'tool'
               and 'EQUATION_GRIP_REVIEW ' in json.loads(messages[-1]['content']).get('stdout','')):
-            from .equation_astra import choose_recovery
+            from .pyrua_programs.equation_astra import choose_recovery
             lines = json.loads(messages[-1]['content'])['stdout'].splitlines()
             request = next(line for line in reversed(lines) if line.startswith('EQUATION_GRIP_REVIEW '))
             action = choose_recovery(self.server.equation_dir, request)
             name, arguments = 'python', {'code': f'advance({action!r})'}
         elif getattr(self.server, 'ttt_rgb_dir', None) is not None:
-            from .tic_tac_toe_astra import repair_request, locate_ring
+            from .pyrua_programs.tic_tac_toe_astra import repair_request, locate_ring
             request = repair_request(messages)
             if request:
                 point = locate_ring(self.server.ttt_rgb_dir, request)
@@ -162,17 +162,17 @@ class PyruaEngine:
     def update_obs(self, obs):
         first = self.episode is None
         if self.task in ('insert_tubes', 'imitate_sorting_sequence', 'fasten_screws'):
-            from .tube_observation import tube_observation
+            from .pyrua_programs.tube_observation import tube_observation
             obs = tube_observation(obs, (obs.get('additional_info') or {}).get('pyrualean') or {})
         elif self.task in ('solve_equation', 'play_tic_tac_toe', 'pack_objects_into_box', 'pack_objects_into_box_random', 'play_Xylophone', 'hang_mugs', 'hang_mugs_random', 'deposit_coin', 'pour_balls_into_vase', 'fill_egg_holder', 'build_tower', 'pour_by_language', 'make_toast', 'make_toast_random', 'swap_T', 'push_T', 'push_T_random', 'plug_in_charger', 'store_tools_in_toolbox', 'play_stacking_toy', 'sweep_blocks', 'sweep_blocks_random', 'pick_from_conveyor_by_image', 'match_and_pick_from_conveyor', 'arrange_largest_number', 'arrange_largest_number_random'):
-            from .conveyor_astra import public_observation
+            from .pyrua_programs.conveyor_astra import public_observation
             obs = public_observation(obs, rgb_only=self.task in ('make_toast', 'make_toast_random'))
         if self.task in ('solve_equation', 'play_tic_tac_toe', 'pack_objects_into_box', 'pack_objects_into_box_random', 'play_Xylophone', 'deposit_coin', 'hang_mugs', 'hang_mugs_random'):
             obs['vision'] = {name: {'color': cam['color']} for name, cam in obs['vision'].items()}
         if first and self.task in ('make_toast', 'make_toast_random') and obs['vision'].get('cam_head', {}).get('color') is None:
             raise ValueError('Toast initialization requires the first public head RGB frame')
         if self.task == "fill_pen_holder":
-            from .pen_runtime import calibrated_obs
+            from .pyrua_programs.pen_runtime import calibrated_obs
             obs = calibrated_obs(obs)
         self.bridge.update_obs(obs)
         if first:
@@ -212,36 +212,36 @@ class PyruaEngine:
         motion = ExitStack()
         try:
             if task == "fill_pen_holder":
-                from .pen_runtime import calibration
+                from .pyrua_programs.pen_runtime import calibration
                 motion.enter_context(calibration(bridge.get_obs()["state"], out))
             if head_frame is not None:
                 if task == 'organize_table':
                     prelude = 'ONLINE_STAND_PIXEL = None\n'
                 elif task in ('pack_objects_into_box', 'pack_objects_into_box_random'):
-                    from .pack_rgb import pack_calibration
+                    from .pyrua_programs.pack_rgb import pack_calibration
                     fit, bases = motion.enter_context(pack_calibration(bridge.get_obs()['state'], out))
                     prelude = f'PACK = {fit!r}\nBASES = {bases!r}\n'
                 elif task == 'solve_equation':
-                    from .swap_motion import measured_motion
-                    rig = json.loads((POLICY_DIR/'equation_rig.json').read_text())
-                    fit = json.loads((POLICY_DIR/'equation_fit.json').read_text())
+                    from .pyrua_programs.swap_motion import measured_motion
+                    rig = json.loads((PROGRAM_DIR/'equation_rig.json').read_text())
+                    fit = json.loads((PROGRAM_DIR/'equation_fit.json').read_text())
                     motion.enter_context(measured_motion(bridge.get_obs()['state'], fit['disc_table']))
                     prelude = f'RIG = {rig!r}\nFIT = {fit!r}\n'
                 elif task == 'play_tic_tac_toe':
-                    from .swap_motion import measured_motion
-                    rig = json.loads((POLICY_DIR / 'laptop_rgb_calibration.json').read_text())
-                    fit = json.loads((POLICY_DIR / 'tic_tac_toe_geometry.json').read_text())
+                    from .pyrua_programs.swap_motion import measured_motion
+                    rig = json.loads((PROGRAM_DIR / 'laptop_rgb_calibration.json').read_text())
+                    fit = json.loads((PROGRAM_DIR / 'tic_tac_toe_geometry.json').read_text())
                     bases = motion.enter_context(measured_motion(bridge.get_obs()['state'], fit['table_z']))
                     base_x = {arm: matrix[0][3] for arm, matrix in bases.items()}
                     prelude = f'RIG = {rig["cameras"]!r}\nFIT = {fit!r}\nBASE_X = {base_x!r}\n'
                 elif task in ('hang_mugs', 'hang_mugs_random'):
-                    from .hang_mugs_perception import prepare_mug_episode
+                    from .pyrua_programs.hang_mugs_perception import prepare_mug_episode
                     prelude = prepare_mug_episode(motion, bridge, head_frame, out)
                 elif task == 'imitate_sorting_sequence':
-                    from .episode_table import episode_table
-                    from .hang_mugs_perception import calibrated_sight
-                    from .swap_astra import image_points
-                    fit = json.loads((POLICY_DIR / 'sorting_geometry.json').read_text())
+                    from .pyrua_programs.episode_table import episode_table
+                    from .pyrua_programs.hang_mugs_perception import calibrated_sight
+                    from .pyrua_programs.swap_astra import image_points
+                    fit = json.loads((PROGRAM_DIR / 'sorting_geometry.json').read_text())
                     bases = motion.enter_context(episode_table(
                         bridge.get_obs()['state'], fit['table'], 'src/imitate_sorting_rgb_fit.json', out))
                     calibrated_sight(motion, bridge)
@@ -251,9 +251,9 @@ class PyruaEngine:
                     xy = {arm: [m[0][3], m[1][3]] for arm, m in bases.items()}
                     prelude = f'FIT = {fit!r}\nBASES = {xy!r}\nARM_MARK = {mark[0] if mark else None!r}\n'
                 elif task == 'fasten_screws':
-                    from .xylophone_perception import calibrated_views
-                    from .swap_astra import image_points
-                    fit = json.loads((POLICY_DIR / 'fasten_screws_geometry.json').read_text())
+                    from .pyrua_programs.xylophone_perception import calibrated_views
+                    from .pyrua_programs.swap_astra import image_points
+                    fit = json.loads((PROGRAM_DIR / 'fasten_screws_geometry.json').read_text())
                     cameras, _ = calibrated_views(motion, bridge.get_obs()['state'], fit['table_z'],
                                                   'src/fasten_screws_rgb_fit.json', out)
                     prompt = ('In this {width} by {height} RGB view mark the centres of any white metal '
@@ -263,63 +263,63 @@ class PyruaEngine:
                     marks = image_points(head_frame, out, prompt, 'astra_white_parts.json', counts=(1, 2))
                     prelude = f'FIT = {fit!r}\nCAMERAS = {cameras!r}\nWHITE_PIXELS = {marks or []!r}\n'
                 elif task == 'insert_tubes':
-                    from .swap_motion import measured_motion
-                    fit = json.loads((POLICY_DIR / 'insert_tubes_geometry.json').read_text())
-                    cameras = json.loads((POLICY_DIR / 'laptop_rgb_calibration.json').read_text())['cameras']
+                    from .pyrua_programs.swap_motion import measured_motion
+                    fit = json.loads((PROGRAM_DIR / 'insert_tubes_geometry.json').read_text())
+                    cameras = json.loads((PROGRAM_DIR / 'laptop_rgb_calibration.json').read_text())['cameras']
                     bases = motion.enter_context(measured_motion(bridge.get_obs()['state'], fit['table_z']))
                     base_xy = {arm: [m[0][3], m[1][3]] for arm, m in bases.items()}
                     prelude = f'FIT = {fit!r}\nCAMERAS = {cameras!r}\nBASE = {base_xy!r}\n'
                 elif task == 'play_Xylophone':
-                    from .xylophone_perception import prepare_episode
+                    from .pyrua_programs.xylophone_perception import prepare_episode
                     prelude = prepare_episode(motion, bridge.get_obs()['state'], head_frame, out)
                 elif task == 'deposit_coin':
-                    from .swap_astra import image_points
-                    from .swap_motion import measured_motion
-                    fit = json.loads((POLICY_DIR / 'coin_geometry.json').read_text())
+                    from .pyrua_programs.swap_astra import image_points
+                    from .pyrua_programs.swap_motion import measured_motion
+                    fit = json.loads((PROGRAM_DIR / 'coin_geometry.json').read_text())
                     bases = motion.enter_context(measured_motion(bridge.get_obs()['state'], fit['table_z']))
                     prompt = ('In this {width} by {height} RGB view point to the small gold coin in its stand '
                               'and the dark insertion slit on the pink piggy bank. Return [[coin_u,coin_v],'
                               '[slit_u,slit_v]] in original pixels or null if unsure. Use no tools.')
                     marks = image_points(head_frame, out, prompt, 'astra_coin.json')
                     base_xy = {arm: [m[0][3], m[1][3]] for arm, m in bases.items()}
-                    cameras = json.loads((POLICY_DIR / 'laptop_rgb_calibration.json').read_text())['cameras']
+                    cameras = json.loads((PROGRAM_DIR / 'laptop_rgb_calibration.json').read_text())['cameras']
                     prelude = f'CAMERAS = {cameras!r}\nFIT = {fit!r}\nMARKS = {marks!r}\nBASE = {base_xy!r}\n'
                 elif task == 'pour_balls_into_vase':
-                    from .swap_astra import image_points
+                    from .pyrua_programs.swap_astra import image_points
                     prompt = ('In this {width} by {height} robot camera RGB, find the vase receiving the balls. '
                               'Return two points in original pixels [[u,v],[u,v]]: centre of its open mouth, '
                               'then estimated centre of its footprint on the tabletop directly below the mouth '
                               '(inside the silhouette, allow for the partly hidden base). Ignore the yellow cup. '
                               'Return null if unclear. JSON only. Use no tools.')
                     points = image_points(head_frame, out, prompt, 'astra_vase.json')
-                    from .episode_table import episode_table
-                    fit = json.loads((POLICY_DIR / 'pour_geometry.json').read_text())
+                    from .pyrua_programs.episode_table import episode_table
+                    fit = json.loads((PROGRAM_DIR / 'pour_geometry.json').read_text())
                     motion.enter_context(episode_table(bridge.get_obs()['state'], fit['table'],
                                                        'scripts/geometry_audit/pour_rgb/fit.json', out))
                     prelude = f'POUR_FIT = {fit!r}\nVASE_PIXELS = {points!r}\n'
                 elif task == 'fill_egg_holder':
-                    from .swap_astra import image_points
+                    from .pyrua_programs.swap_astra import image_points
                     prompt = ('In this {width} by {height} image mark the centre of the basket opening '
                               'on the rim plane and the centre of the four recesses on the white holder. '
                               'Return [[basket_col,basket_row],[holder_col,holder_row]] in original pixels '
                               'or null if unsure. Use no tools.')
-                    from .episode_table import episode_table
+                    from .pyrua_programs.episode_table import episode_table
                     marks = image_points(head_frame, out, prompt, 'astra_egg.json')
-                    fit = json.loads((POLICY_DIR / 'egg_geometry.json').read_text())
+                    fit = json.loads((PROGRAM_DIR / 'egg_geometry.json').read_text())
                     motion.enter_context(episode_table(bridge.get_obs()['state'], fit['table'] / 1000,
                                                        'archived egg-task stereo RGB table corner', out))
                     prelude = f'FIT_MM = {fit!r}\nASTRA_MARKS = {marks!r}\n'
                 elif task == 'build_tower':
-                    from .episode_table import episode_table
-                    from .tower_astra import cap_centres
-                    fit = json.loads((POLICY_DIR / 'tower_geometry.json').read_text())
+                    from .pyrua_programs.episode_table import episode_table
+                    from .pyrua_programs.tower_astra import cap_centres
+                    fit = json.loads((PROGRAM_DIR / 'tower_geometry.json').read_text())
                     motion.enter_context(episode_table(bridge.get_obs()['state'], fit['table'],
                                                        'scripts/geometry_audit/tower_rgb/fit.json', out))
                     prelude = f'TOWER_FIT = {fit!r}\nASTRA_CAPS = {cap_centres(head_frame, out)!r}\n'
                 elif task in ('push_T', 'push_T_random'):
-                    from .episode_table import episode_table
-                    from .push_astra import push_centres, push_workspace
-                    fit = json.loads((POLICY_DIR / 'push_geometry.json').read_text())
+                    from .pyrua_programs.episode_table import episode_table
+                    from .pyrua_programs.push_astra import push_centres, push_workspace
+                    fit = json.loads((PROGRAM_DIR / 'push_geometry.json').read_text())
                     state = bridge.get_obs()['state']
                     bases = motion.enter_context(episode_table(state, fit['table'], 'src/push_T_rgb_fit.json', out))
                     workspace = push_workspace(state, bases, fit['table'], fit['top'])
@@ -327,18 +327,18 @@ class PyruaEngine:
                     points = push_centres(head_frame, out)
                     prelude = f'PUSH_FIT = {fit!r}\nWORKSPACE = {workspace!r}\nASTRA_CENTRES = {points!r}\n'
                 elif task in ('make_toast', 'make_toast_random'):
-                    from .swap_astra import toast_centres
-                    from .toast_perception import prepare_toast_observations
+                    from .pyrua_programs.swap_astra import toast_centres
+                    from .pyrua_programs.toast_perception import prepare_toast_observations
                     prepare_toast_observations(motion, bridge, out)
                     if task == "make_toast_random":
-                        from .toast_wrist_agent import enable_wrist_review
+                        from .pyrua_programs.toast_wrist_agent import enable_wrist_review
                         enable_wrist_review(motion, out)
                     points = toast_centres(head_frame, out)
                     prelude = f'ASTRA_TOAST, TOAST_RANDOM = {points!r}, {task == "make_toast_random"!r}\n'
                 elif task == 'pour_by_language':
-                    from .swap_astra import image_points
-                    from .swap_motion import measured_motion
-                    geometry = json.loads((POLICY_DIR / 'pour_language_geometry.json').read_text())
+                    from .pyrua_programs.swap_astra import image_points
+                    from .pyrua_programs.swap_motion import measured_motion
+                    geometry = json.loads((PROGRAM_DIR / 'pour_language_geometry.json').read_text())
                     motion.enter_context(measured_motion(bridge.get_obs()['state'], geometry['base']))
                     prompt = ('In this {width} by {height} camera RGB point inside the brown bowl, '
                               'then inside the black bowl. Return [[u,v],[u,v]] in original image pixels '
@@ -346,9 +346,9 @@ class PyruaEngine:
                     hints = image_points(head_frame, out, prompt, 'astra_pour_language.json')
                     prelude = f'POUR_FIT = {geometry!r}\nASTRA_BOWLS = {hints!r}\n'
                 elif task == 'swap_T':
-                    from .swap_astra import block_centres
-                    geometry = json.loads((POLICY_DIR / 'swap_geometry.json').read_text())
-                    from .swap_motion import measured_motion
+                    from .pyrua_programs.swap_astra import block_centres
+                    geometry = json.loads((PROGRAM_DIR / 'swap_geometry.json').read_text())
+                    from .pyrua_programs.swap_motion import measured_motion
                     bases = motion.enter_context(measured_motion(bridge.get_obs()['state'], geometry['table_z']))
                     points = block_centres(head_frame, out)
                     (out / 'motion_calibration.json').write_text(json.dumps(
@@ -356,25 +356,25 @@ class PyruaEngine:
                     base_xy = {arm: [m[0][3], m[1][3]] for arm, m in bases.items()}
                     prelude = f'SWAP_FIT = {geometry!r}\nASTRA_POINTS = {points!r}\nBASE = {base_xy!r}\n'
                 elif task == 'plug_in_charger':
-                    from .charger_astra import charger_axis
-                    geometry = json.loads((POLICY_DIR / 'charger_geometry.json').read_text())
-                    from .episode_table import episode_table
+                    from .pyrua_programs.charger_astra import charger_axis
+                    geometry = json.loads((PROGRAM_DIR / 'charger_geometry.json').read_text())
+                    from .pyrua_programs.episode_table import episode_table
                     motion.enter_context(episode_table(
                         bridge.get_obs()['state'], geometry['table_z'],
                         'scripts/geometry_audit/fit_charger_rgb.py: right wrist/head RGB plane sweep', out))
                     axis = charger_axis(head_frame, out)
                     prelude = f'CHARGER_FIT = {geometry!r}\nASTRA_ENDS = {axis!r}\n'
                 elif task == 'play_stacking_toy':
-                    from .stacking_astra import peg_axis
-                    from .episode_table import episode_table
-                    fit = json.loads((POLICY_DIR / 'stacking_geometry.json').read_text())
+                    from .pyrua_programs.stacking_astra import peg_axis
+                    from .pyrua_programs.episode_table import episode_table
+                    fit = json.loads((PROGRAM_DIR / 'stacking_geometry.json').read_text())
                     bases = motion.enter_context(episode_table(
                         bridge.get_obs()['state'], fit['table'], 'src/stacking_toy_rgb_fit.json', out))
                     axis = peg_axis(head_frame, out)
                     prelude = f'STACK_FIT = {fit!r}\nASTRA_AXIS = {axis!r}\nARM_BASES = {bases!r}\n'
                 elif task == 'store_tools_in_toolbox':
-                    from .episode_table import episode_table
-                    from .toolbox_astra import RGB_TABLE_Z, match_beds, recess_centres
+                    from .pyrua_programs.episode_table import episode_table
+                    from .pyrua_programs.toolbox_astra import RGB_TABLE_Z, match_beds, recess_centres
                     motion.enter_context(episode_table(
                         bridge.get_obs()['state'], RGB_TABLE_Z,
                         'fit_toolbox_rgb.py: stereo wood matches, median rounded to 5 mm', out))
@@ -382,8 +382,8 @@ class PyruaEngine:
                                f'VISIBLE_BEDS = {match_beds(head_frame, out)!r}\n'
                                f'ASTRA_RECESSES = {recess_centres(head_frame, out)!r}\n')
                 elif task == 'pick_from_conveyor_by_image':
-                    from .episode_table import episode_table
-                    from .photo_astra import BELT_SURFACE_M, read_photo
+                    from .pyrua_programs.episode_table import episode_table
+                    from .pyrua_programs.photo_astra import BELT_SURFACE_M, read_photo
                     bases = motion.enter_context(episode_table(
                         bridge.get_obs()['state'], BELT_SURFACE_M, 'src/pick_from_conveyor_rgb_fit.json', out))
                     base_xy = {arm: [m[0][3], m[1][3]] for arm, m in bases.items()}
@@ -391,21 +391,21 @@ class PyruaEngine:
                     prelude = (f'TABLE = {BELT_SURFACE_M!r}\nBASE_XY = {base_xy!r}\n'
                                f'ASTRA_PHOTO = {photo_reference!r}\n')
                 elif task in ('sweep_blocks', 'sweep_blocks_random'):
-                    from .sweep_astra import pan_landmarks
-                    from .episode_table import episode_table
-                    table = json.loads((POLICY_DIR / 'sweep_table.json').read_text())
+                    from .pyrua_programs.sweep_astra import pan_landmarks
+                    from .pyrua_programs.episode_table import episode_table
+                    table = json.loads((PROGRAM_DIR / 'sweep_table.json').read_text())
                     collision_surface = episode_table(bridge.get_obs()['state'], table['table_z_m'],
                                                       'pan_fit.json: median of three wrist stereo pairs', out)
                     prelude = f'ASTRA_PAN_PIXELS = {pan_landmarks(head_frame, out)!r}\n'
                 elif task in ('arrange_largest_number', 'arrange_largest_number_random'):
-                    from .episode_table import episode_table
-                    profile = json.loads((POLICY_DIR / 'number_rgb_planes.json').read_text())[task]
+                    from .pyrua_programs.episode_table import episode_table
+                    profile = json.loads((PROGRAM_DIR / 'number_rgb_planes.json').read_text())[task]
                     motion.enter_context(episode_table(
                         bridge.get_obs()['state'], profile['table_m'], profile['audit_file'], out))
                     prelude = ''
                 else:
-                    from .conveyor_astra import RGB_SUPPORT_M, reference_phrase
-                    from .episode_table import episode_table
+                    from .pyrua_programs.conveyor_astra import RGB_SUPPORT_M, reference_phrase
+                    from .pyrua_programs.episode_table import episode_table
                     collision_surface = episode_table(bridge.get_obs()['state'], RGB_SUPPORT_M,
                                                       'src/conveyor_rgb_fit.json', out)
                     prelude = f'ASTRA_REFERENCE, BELT = {reference_phrase(head_frame, out)!r}, {RGB_SUPPORT_M!r}\n'

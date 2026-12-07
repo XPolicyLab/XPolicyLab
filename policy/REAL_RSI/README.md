@@ -7,6 +7,19 @@ variants.
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
+## Repository layout
+
+`routes.json` maps the 54 evaluation task names to their controllers.
+[`pyrua_programs/`](pyrua_programs/) contains the frozen programs, task-specific
+perception and motion helpers, calibration data and appearance assets.
+
+The [agent prompts and tmux configuration](agents/), [experience library](experience-library/),
+[experiment and result templates](templates/) and [messaging tool](tools/)
+come from the [PyRUA-Lean REAL workflow](https://github.com/DAGroup-PKU/PyRUA-Lean/tree/1355e91c0a3f696bf7743f999e38abf144324c33).
+The messaging tool resolves `agents/tmux.yaml` and the operator-provided
+`runtime/ACTIVE_TASK.yaml` relative to this policy directory. The prompts
+also refer to task and hardware records supplied by the operator for each session.
+
 ## Installation
 
 Use this checkout inside an installed RoboDojo workspace with the official

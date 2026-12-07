@@ -29,7 +29,8 @@ if [[ "${4:-}" == --check ]]; then
 import json,sys
 from pathlib import Path
 from XPolicyLab.policy.REAL_RSI.model import Model
-from XPolicyLab.policy.REAL_RSI import deploy, organize_stand, laptop_astra
+from XPolicyLab.policy.REAL_RSI import deploy
+from XPolicyLab.policy.REAL_RSI.pyrua_programs import organize_stand, laptop_astra
 p=Path("XPolicyLab/policy/REAL_RSI"); task=sys.argv[1]
 assert task in json.loads((p/"routes.json").read_text())
 m=Model(dict(env_cfg_type="arx_x5",task_name=task,action_type="joint",ckpt_name="."))

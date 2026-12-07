@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .astra_api import landmarks, model_name
+from ..astra_api import landmarks, model_name
 
 # fit_toolbox_rgb.py: median triangulated wood height rounded to 5 mm.
 RGB_TABLE_Z = 0.765

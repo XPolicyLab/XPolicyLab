@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 
 from .episode_table import episode_table
-from .model import pose_matrix
+from ..model import pose_matrix
 from .swap_astra import image_points
 
 

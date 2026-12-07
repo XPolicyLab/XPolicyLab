@@ -2,7 +2,7 @@
 import hashlib
 import json
 from urllib.error import HTTPError
-from .astra_api import api_key, landmarks, model_name
+from ..astra_api import api_key, landmarks, model_name
 
 import cv2
 import numpy as np

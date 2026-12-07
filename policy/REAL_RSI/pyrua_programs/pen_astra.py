@@ -1,7 +1,7 @@
 """Locate the holder mouth when the RGB rim contour is occluded."""
 import hashlib
 import json
-from .astra_api import landmarks, model_name
+from ..astra_api import landmarks, model_name
 
 import cv2
 import numpy as np

@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .astra_api import landmarks, model_name
+from ..astra_api import landmarks, model_name
 
 
 # Median of the five RGB stereo groove measurements in pick_from_conveyor_rgb_fit.json.
