@@ -1,0 +1,49 @@
+# 29-slot four-task torso EEF SFT; RTC is not used.
+profile_name: astribot_s1_4tasks
+embodiment: astribot_s1
+label_source: state
+seed: 6198
+default_init: GensPI/Motubrain2.0-Nano-Base
+micro_batch_size: 2
+global_batch_size: 128
+save_every: 500
+mbdf_caption_levels: [instruction_qwen38_max_coarse_ch, coarse_ch, coarse_zh, coarse_en]
+lerobot_caption_levels: [coarse]
+sampling:
+  balance_tasks: true
+  reference_task_counts: {pour: 51, chopsticks: 56, hang_cups: 156, phone: 50}
+  task_instructions:
+    pour: 拿瓶手为饮料所在一侧的手，另一只手拧瓶盖
+    chopsticks: 收纳桌子上的筷子放入金属筷子桶
+    hang_cups: 把杯子挂上木质杯架
+    phone: 把手机放到手机支架上
+num_frames: 13
+video_downsample_rate: 6
+video_action_freq: 2
+action_frequency_scale: 0.125
+prompt_template: |-
+  指令：{instruction}
+  本体：Astribot S1。
+  动作：55维；左末端执行器位姿 [7-15]，左夹爪 [16]，右末端执行器位姿 [24-32]，右夹爪 [33]，躯干末端执行器位姿 [41-49]。其余槽位均为填充。
+normalization: {epsilon: 0.001, stepwise: relative, clip: [-5, 5]}
+encoders:
+  wan: Wan-AI/Wan2.2-TI2V-5B
+  wan_file: Wan2.2_VAE.pth
+  da3: depth-anything/DA3-LARGE-1.1
+  vae_precision: bf16
+  text_precision: bf16_fp32_autocast
+  text_max_length: 4096
+flow:
+  timeshift: 6.0
+  rf_sigma: 1.0
+  action_rf_mu: 0.0
+  p_uncond: 0.1
+  action_loss_weight: 1.0
+  video_loss_weight: 2.0
+  video_reduction: full_span
+  rtc_max_delay: 0
+  color_jitter: {brightness: 0.15, contrast: 0.15, saturation: 0.15, hue: 0.0}
+  pixel_condition_noise: {probability: 0.5, range: [0.0, 0.05]}
+  latent_condition_noise: {probability: 0.5, range: [0.3, 0.7]}
+ema: {enabled: true, power: 0.75, max_decay: 0.9999}
+optimizer: {lr: 0.00002, steps: 10000, warmup_steps: 100, lr_schedule: cosine, final_lr_ratio: 0.16666666666666666}

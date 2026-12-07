@@ -1,0 +1,35 @@
+# 52-slot public-dataset fine-tuning preset with the base action profile, not a historical SFT schedule.
+profile_name: astribot_s1_base
+embodiment: astribot_s1
+label_source: state
+mbdf_caption_levels: [instruction_qwen38_max_medium_ch, medium_ch, medium_zh, medium_en]
+lerobot_caption_levels: [medium, coarse]
+num_frames: 13
+video_downsample_rate: 6
+video_action_freq: 2
+action_frequency_scale: 0.125
+prompt_template: |-
+  指令：{instruction}
+  本体：Astribot S1。
+  动作：55维；左臂关节 [0-6]，左末端执行器位姿 [7-15]，左夹爪 [16]，右臂关节 [17-23]，右末端执行器位姿 [24-32]，右夹爪 [33]，躯干关节 [34-40]（激活 [34-37]），躯干末端执行器位姿 [41-49]，头部关节 [50-51]，底盘 [52-54]。其余槽位均为填充。
+normalization: {epsilon: 0.001, stepwise: relative, clip: [-5, 5]}
+encoders:
+  wan: Wan-AI/Wan2.2-TI2V-5B
+  wan_file: Wan2.2_VAE.pth
+  da3: depth-anything/DA3-LARGE-1.1
+  vae_precision: bf16
+  text_precision: bf16_fp32_autocast
+  text_max_length: 4096
+flow:
+  timeshift: 6.0
+  rf_sigma: 1.0
+  action_rf_mu: 0.0
+  p_uncond: 0.1
+  action_loss_weight: 1.0
+  video_loss_weight: 2.0
+  video_reduction: full_span
+  rtc_max_delay: 0
+  color_jitter: {brightness: 0.15, contrast: 0.15, saturation: 0.15, hue: 0.0}
+  pixel_condition_noise: {probability: 0.5, range: [0.0, 0.05]}
+  latent_condition_noise: {probability: 0.5, range: [0.3, 0.7]}
+optimizer: {lr: 0.00002, steps: 10000}
