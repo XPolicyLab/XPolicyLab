@@ -9,7 +9,6 @@ from coap.tasks.toolbox_f import ToolboxCurveContext, cartesian_joint_path, fixe
 from coap.tasks import toolbox_tri80_r01_plierfirst as pf
 from coap.tasks import toolbox_tri80_r02_dualham as dh
 
-CANDIDATE = 'candidate-tri80-r04-toolbox-homefix'
 HOMEFIX = {'home_mode': 'exact_initial_unwrapped',
            'tamp_tilts': (90.0, 70.0, 65.0),
            'tamp_fallback_tilt': 65.0,
@@ -143,16 +142,15 @@ def final_program(px):
 # --------------------------------------------------------------------------
 # entry point (dh.run parallel branch with the homefix arm programs)
 # --------------------------------------------------------------------------
-def run_with(ctx, tool_program, candidate, config):
+def run_with(ctx, tool_program, config):
     from coap.tasks.open_motion import enable
     ctx.stage = 'toolbox_measure'
     moves = measure(ctx)
     enable(ctx)
     ctx.__class__ = ToolboxCurveContext
-    ctx.memory['toolbox_strategy'] = dict(candidate=candidate, planned_tools=len(moves),
+    ctx.memory['toolbox_strategy'] = dict(planned_tools=len(moves),
         safety_checks_enabled=False, runtime_gates=False, motion_abort=False,
-        execution='fixed_duration_cartesian_numeric_ik', config=config, homefix=HOMEFIX)
-    ctx.memory['toolbox_r11'] = dict(candidate=candidate, parent='dev-20261031-v328')
+        execution='fixed_duration_cartesian_numeric_ik')
     memory = ctx.memory.setdefault('toolbox_tri80', {})
     memory['remeasure'] = []
     memory['start_joints'] = {arm: start_joints(ctx, arm).tolist() for arm in ARMS}
@@ -181,4 +179,4 @@ def run_with(ctx, tool_program, candidate, config):
 
 def run(ctx):
     config = copy.deepcopy(dh.CONFIG)
-    yield from run_with(ctx, dh.tool_program, CANDIDATE, config)
+    yield from run_with(ctx, dh.tool_program, config)

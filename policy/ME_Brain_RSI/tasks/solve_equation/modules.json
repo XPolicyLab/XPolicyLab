@@ -9,7 +9,7 @@
     "file": "capabilities/perception/sam3_segment_text_for_solve_equation.py",
     "resource": "resources/solve_equation/coap/perception_services/perception/sam3_segment_text.py",
     "package": false,
-    "sha256": "410dd620b36f5403f92ea60a786e2bdf02fdcf973199a130cb4df5321f6def11"
+    "sha256": "527f49a6bddf9856c4c5191943fb9c39e16366515b1f45b75f22ef05dbdc04fa"
   },
   "rdj_equation": {
     "file": "capabilities/control/insert_key.py",

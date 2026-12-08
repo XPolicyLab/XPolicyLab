@@ -3,13 +3,13 @@
     "file": "capabilities/control/toast_random_for_make_toast_random.py",
     "resource": "resources/make_toast_random/coap/tasks/toast_random.py",
     "package": false,
-    "sha256": "68cdd0cb073598e6df1edd7c27aa34f9a916fe8cd93d301afdeb70e61e695d87"
+    "sha256": "84e51cc9c4c57f5147fc43a1b7639ef7eed5b02a66583c1e8eeb12db66a3c6c4"
   },
   "coap.tasks.toast_vision": {
     "file": "capabilities/perception/toast_vision_for_make_toast_random.py",
     "resource": "resources/make_toast_random/coap/tasks/toast_vision.py",
     "package": false,
-    "sha256": "caa032129b1caf4c48944f6de70272ef068c7e45c74eb1149405eb7a944201a7"
+    "sha256": "b5d9b7997fa008e8a42405673386bd67cc6d3a5170a9efc76e84f7314a426d10"
   },
   "coap.tasks.containers_vision": {
     "file": "capabilities/perception/containers_vision_for_pack_objects_into_box_random.py",
@@ -33,7 +33,7 @@
     "file": "capabilities/perception/toast_conveyor_vision_for_make_toast_random.py",
     "resource": "resources/make_toast_random/coap/tasks/toast_conveyor_vision.py",
     "package": false,
-    "sha256": "7b2df839ff87cc34eebb594118d9b00a0b6576f2186954cdf3f19d1815c3be64"
+    "sha256": "2e39f83a7080eaddbe4de8d84c75a9ccf296d17c8ad76856a282565d187e5e39"
   },
   "coap.motion": {
     "file": "capabilities/motion/motion_for_pack_objects_into_box.py",
@@ -78,10 +78,10 @@
     "sha256": "e0359b2d52f69bd615c1267cba4860f8cb117dbd256f3f572579e148acd53542"
   },
   "coap.evidence": {
-    "file": "capabilities/observation/evidence.py",
+    "file": "capabilities/observation/evidence_for_make_toast.py",
     "resource": "resources/make_toast_random/coap/evidence.py",
     "package": false,
-    "sha256": "c7ffd03aeec0986c62469e5823493a4fb2ed12ff759ee718f1914469c2039da7"
+    "sha256": "34b306c35379f83996403b6e3aae2b7eeac48634640fcd4511dd25544aa4eb0a"
   },
   "coap.context": {
     "file": "capabilities/control/context_for_pack_objects_into_box.py",

@@ -517,9 +517,6 @@ def global_move_actions(ctx, arm, position, quaternion, grip=None, prepared=None
         angle = 2 * math.acos(float(np.clip(abs(np.dot(normalize_quat(endpoint[3:]), normalize_quat(quaternion))), 0, 1)))
         if np.linalg.norm(endpoint[:3] - position) > .0015 or angle > .02:
             raise RuntimeError("Prepared global path endpoint does not match the requested pose")
-        diagnostics = dict(diagnostics, prepared_current_state_plan=True)
-    ctx.motion_plan = diagnostics
-    ctx.memory.setdefault('task_events', []).append(dict(stage='global_joint_plan', step=ctx.steps, **diagnostics))
     for q in positions[1:]:
         ctx.joint_targets[arm] = np.asarray(q, float).copy()
         for settle in range(13):

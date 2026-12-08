@@ -24,7 +24,7 @@
     "file": "capabilities/control/sweep_blocks_random_endstate_sweep.py",
     "resource": "resources/sweep_blocks_random/random3_rgb/endstate_sweep.py",
     "package": false,
-    "sha256": "15eaf197339af0be5e30996bacbbda1536a3a75f9ff75f7d47c46618e7da49df",
+    "sha256": "15e27f41f76f2217bc8b2d1475c7182d374af92626d05c5d679c8702603c30b0",
     "resource_identity": true
   },
   "random3_rgb.observation": {
@@ -66,21 +66,21 @@
     "file": "capabilities/perception/sweep_blocks_random_perception.py",
     "resource": "resources/sweep_blocks_random/random3_rgb/perception.py",
     "package": false,
-    "sha256": "2f291dffbe40a63cda2c27e16121f668f3cb84d327709952d1ab4018a65ae121",
+    "sha256": "272a04c3f5c664af4ea24690732fcdf7478754b0824007569ff509c8379f4284",
     "resource_identity": true
   },
   "random3_rgb.fixture_geometry": {
     "file": "capabilities/geometry/sweep_blocks_random_fixture_geometry.py",
     "resource": "resources/sweep_blocks_random/random3_rgb/fixture_geometry.py",
     "package": false,
-    "sha256": "122d0a9ea3763dcad1c897ae151706ea1d88843937e319bd60633a9f96378c46",
+    "sha256": "16618fe4630a57b63159581ab5c897ba27602566f894729e5a1de94768589120",
     "resource_identity": true
   },
   "random3_rgb.sweep_controller": {
     "file": "capabilities/control/sweep_blocks_random_sweep_controller.py",
     "resource": "resources/sweep_blocks_random/random3_rgb/sweep_controller.py",
     "package": false,
-    "sha256": "6f53d9608f55ff61c507993af86db582f02f75f3f2a892719a1b270c614743d8",
+    "sha256": "cbafe70e260848abfd489f237c69f0f8566a4a97b3e29910a62ed69e8638a5be",
     "resource_identity": true
   },
   "sam3": {

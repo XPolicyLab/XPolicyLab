@@ -1,8 +1,4 @@
-"""laptop-r04-merge5 (merge2 + pivot4 t2 in-hand fit/insertion + tempo4 t2 parallel headset/lid, overlapped
-home and one insertion retry): headset first/parallel, pinch-arc lid close, +x push, right-side rigid pinch,
-split pitch/yaw to hinge-up, SAM re-measure (proposal chosen by fitted size, calibrated prior), low-corner
-slot insertion with overshoot sweep, cage release, home both arms open.  hold4 t3: partial-grip lid release,
-deeper side pinch (inset .030), pitch settle and slower carry to the measure pose (MEASURE_Z 1.03)."""
+"""Store the laptop and headphones using coordinated grasp, hang, and insertion actions."""
 import math
 import traceback
 
@@ -12,6 +8,7 @@ from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation
 
 from coap.motion import ARMS, CONTROL_DT, _joint_action, down_quat, interpolate_pose, link_to_tcp, tcp_to_link
+from coap.tasks.headphone_stand_survey import locate_headphone_stand
 from coap.tasks.open_motion import enable
 from coap.tasks.toolbox_f import ToolboxCurveContext
 
@@ -25,71 +22,59 @@ LAPTOP_DEPTH = 0.1236
 HINGE_Z = 0.860
 RACK_Z = 0.79
 HEADSET_Z = 0.795
-HS_GRASP_Z = .779           # band pinch TCP height (t2)
-HS_SIDE = .015              # grasp offset along the band from the apex (t2), compensated at the hang
-HS_HANG_Z = 1.062           # release TCP height (saddle top 1.041 + band + lower jaw)
+HS_GRASP_Z = .779           # Band pinch TCP height.
+HS_SIDE = .015              # Grasp offset along the band from the apex, compensated at the hang.
+HS_RELEASE_CLEARANCE = .021  # clearance for the band and lower finger above the observed support
 HS_ABOVE = .035
-HS_PICK_ABOVE = ((.12,), (.20, .16, .12))  # pre-grasp heights (near; far, in preference order): t1 swept far headsets
+HS_PICK_ABOVE = ((.12,), (.20, .16, .12))  # Pre-grasp heights for near and far headsets, in preference order.
 HS_FAR_X = .06
 HS_BAND_Y = .010            # band centre this far beyond the support_cradle along stand +y (withdraw drag margin)
-HS_WITHDRAW_STEPS = 3       # fast: t1 slow withdraw dragged a deep-gripped band off the saddle (hs12-t2: 6 -> 3, less drag time)
+HS_WITHDRAW_STEPS = 3       # Withdrawal duration after releasing the headband.
 HS_WITHDRAW = .07           # horizontal withdrawal along -fingers after release (lower jaw is under the band)
-HS_CRADLE_CORR = (-.0055, -.023)
-HS_BASE_OFFSET = (.0075, .013)
-HS_YAW_BIAS = math.radians(3.)
 HS_TILTS = (15., 30., 45.)  # left pick tilt variants (larger tilt reaches headsets at larger x)
-HS_RELAY = (-.08, -.13)           # hs5: was (-.06, -.13); drop point clear of the pushed laptop
-# r05 hs5 additions (headset only)
+HS_RELAY = (-.08, -.13)           # Relay drop point clear of the pushed laptop.
 HS5_REV = 't2'
-HS_FULL_PX = 4500
-HS_MAX_PX = 12000
-HS_TOP_OFFSET = (-.001, .034)
-HS_PARTIAL_TOL = .04        # base-offset and top estimates disagree by more -> base rows missing, use the top
-HS_CRADLE_BOX = ((-.36, -.245), (-.02, .062))
-HS_ROI = (.09, .05, .95, 1.08)  # hung check box around the cradle: half x, half y, z range
+HS_ROI = (.09, .05, -.09, .04)  # half widths and height offsets around the observed support
 HS_DIFF_LEVEL = 35          # per-pixel max-channel change vs the step-0 head image
-HS_HUNG_FRAC = .06          # merge5 s15: hung 0.13-0.24, fallen <= 0.02 (two mis-hung on the saddle 0.13/0.21)
+HS_HUNG_FRAC = .06          # Minimum changed-pixel fraction in the cradle region.
 HS_RETRY_X = (-.45, -.03)   # retry pick window (headset centre / grasp x clear of the pushed laptop)
 HS_RETRY_Y = (-.35, .03)
 HS_RETRY_AFTER = ('pinch', 'done')  # left re-hang starts once pinch_and_store runs (left arm is free)
 HS_RETRY_LATEST = 600
 HS_DEV_FAIL = False
 HS9_REV = 't1'
-HS_AXIS_HALF = 40.          # hs8: mirror-axis search range around the centre->top direction (deg)
+HS_AXIS_HALF = 40.          # Mirror-axis search range around the centre-to-top direction (degrees).
 HS_AXIS_STEP = 2.
-HS_AXIS_MIN = .85           # hs8: use the mirror axis only above this mirror overlap (else centre->top, as before)
-HS_AXIS_SHIFT = .06         # hs8: ... and only if its apex lies within this of the top-rows bridge
-HS_AXIS_RANDOM = False      # hs8-t2: random task keeps centre->top (t1 axis: 6/10 random hung vs 10/10 std; 2 withdraw drags,
-                            # 1 lift slip, 1 approach yaw slip on thin random bands); axis still logged
-HS_RETRY_SCORE = .3         # hs8: retry proposals below this SAM score are skipped (front7: arm .05-.10, headset .58-.94)
+HS_AXIS_MIN = .85           # Minimum mask overlap for selecting the mirror axis.
+HS_AXIS_SHIFT = .06         # Maximum displacement of the mirror-axis apex from the top-rows bridge.
+HS_AXIS_RANDOM = False      # Enable mirror-axis selection in the random task; the candidate is also logged.
+HS_RETRY_SCORE = .3         # Minimum SAM score for a retry proposal.
 HS10_REV = 't3'
 HS10_BACK = .06
 HS10_DROP = .03
-HS10_OPEN_AT = 770          # hs13-t3: 786 -> 770 (jammed right jaw needs >14 frames to reach .8); hs10-t3: frames from here on command both jaws open (late laptop chain: no both-open frame)
+HS10_OPEN_AT = 770          # Command both jaws open from this step onward.
 HS12_REV = 't2'
-HS12_FLIP = .6              # hs12: toolbox-IK waypoint joint step above this (rad) = wrist branch flip (S0-21 lift: 3.14)
+HS12_FLIP = .6              # Maximum allowed IK joint step before replanning on a continuous branch (rad).
 HS12_FLIP_TOL = .01         # ... then re-plan with continuous_joint_path if it ends this close, else the toolbox prefix
-HS12_RELAYS = ((-.08, -.21), (-.20, -.13))  # hs12: alternative relay drop spots (HS_RELAY stays the default)
+HS12_RELAYS = ((-.08, -.21), (-.20, -.13))  # Alternative drop points for a cluttered relay footprint.
 HS12_EDGE_MAX = .05         # step-0 canny edge density in the default relay footprint above this = clutter there
-HS12_TABLE_Z = .77          # (R0-23 keypad .110; clear far relays .000-.037)
-HS12_CARRY = .08            # carry height above HS_GRASP_Z to a diverted spot (was .05: crosses the clutter)
+HS12_TABLE_Z = .77
+HS12_CARRY = .08            # Carry height above HS_GRASP_Z when diverting to an alternate relay.
 HS13_REV = 't4'
-HS13_LOOK = False           # hs13: far-left headsets are re-measured with the left gripper swung out of the head view
-HS13_LOOK_X = -.17          # step-0 headset centre x below this: the home left gripper (TCP -.30,-.21,.92) hides part
+HS13_LOOK = False           # Move the left gripper aside to re-measure far-left headsets when enabled.
+HS13_LOOK_X = -.17          # Initial x threshold for a headset occluded by the home left gripper.
 HS13_LOOK_J1 = .8           # left base-joint swing (rad; sign by FK: TCP toward -x, out of every headset sightline)
 HS13_LOOK_STEPS = 8         # swing frames (MAX_JOINT_RATE .12 rad/frame)
 HS13_LOOK_HOLD = 1          # settle frames before the image
 HS13_LOOK_NEAR = .10        # the re-measured centre must lie this close to the step-0 one
-HS13_LOOK_ABOVE = 20        # headset_above frames from the look pose (18 from home)
-HS13_DEFER = False          # hs13-t2: far-left hang deferred to the pinch-phase retry (parallel phase: look + home only)
-HS13_DEFER_HOME = 10        # look pose -> home frames (t2)
-HS13_MISS_SAME = .02        # hs13-t3: retry re-measure bridge within this of the step-0 one -> headset unmoved (the
-HS13_MISS_BACK = .03        # ... the retry grasp moves this much further back along the band direction
-HS13_KNOCK_DX = .19         # hs13-t3: push start x - cradle x below this -> push_approach_left wrist passes the hung
-                            # headset's right cup (S1-6 knock) -> hang deferred to the pinch-phase retry (after the push)
+HS13_LOOK_ABOVE = 20        # Frames to reach the above-headset pose from the look pose.
+HS13_DEFER = False          # Defer the far-left hang until the pinch phase when enabled.
+HS13_DEFER_HOME = 10        # Frames to return home from the look pose.
+HS13_MISS_SAME = .02        # Bridge displacement below which a retry treats the headset as unmoved.
+HS13_MISS_BACK = .03        # Distance to shift the retry grasp back along the band.
+HS13_KNOCK_DX = .19         # Defer the hang if the push passes this close in x to the supported headset.
 
-PRIOR = dict(stand_x=0.065, laptop_front_y=-0.04, laptop_yaw=0.0, rack=(0.325, -0.10), rack_yaw=math.pi/2,
-             cradle=(-0.30, 0.02), stand_yaw=math.radians(15.))
+PRIOR = dict(stand_x=0.065, laptop_front_y=-0.04, laptop_yaw=0.0, rack=(0.325, -0.10), rack_yaw=math.pi/2)
 
 PINCH_R = 0.070
 ARC_START_DEG = 105.
@@ -102,30 +87,28 @@ CLAMSHELL_Z = 0.858
 
 ROT_POINT = (0.26, -0.12, 1.03)
 MEASURE_SPAN = 0.045        # measure pose: TCP this far along +slot from the rack centre
-MEASURE_Z = 1.03            # hold4: 1.01 -> 1.03, the low corner (~0.185 below) stays above the 0.814 rack panels
-                            # while the hanging laptop moves sideways into the slot plane
+MEASURE_Z = 1.03            # Keep the low corner above the rack panels during the sideways approach.
 FRONT_Z = 0.778             # front-edge centre target when the laptop is level (slot floor 0.772)
 LEVEL_TILT_DEG = 8.
 PIVOT_SPAN = 0.058          # low corner touches the slot floor this far from the rack centre (slot +-0.0685)
-PRIOR_SPAN = 0.045          # pivot4-t2: span for prior / lowest-point outlines (0.0685-span == 0.0685-(0.09-span))
+PRIOR_SPAN = 0.045          # Span for prior or lowest-point outlines.
 PIVOT_Z = 0.774             # corner height at touch (slot floor 0.772)
 LEVEL_STEPS = 8
 LEVEL_FRAMES = 5
 PRESS0 = 0.002
 PRESS1 = 0.004
 CAGE_HOLD = 14
-# r03 cagefix additions (laptop chain only)
+# Lid release and carry.
 RELEASE_STEPS = 5           # lid release: open in steps while raising the TCP along the lid normal
 RELEASE_HALF_GAP = 0.044
 RELEASE_LIFT = 0.004        # extra lift of the lower finger (raises the lid tip a few mm off the keyboard)
 RELEASE_WITHDRAW = 0.10     # withdraw along -tool x (finger axis)
-YAW_DEG_PER_FRAME = 1.35    # in-hand yaw (q_pitch -> q_up) angular speed cap; min 40 frames (grip5: 1.6 dropped in yaw)
-# hold4 additions
+YAW_DEG_PER_FRAME = 1.35    # Angular speed limit for yawing the held laptop.
 RELEASE_PART_GRIP = 0.34
 RELEASE_PART_RISE = 0.0035
 RELEASE_SETTLE = 4
 PITCH_SETTLE = 6            # hold after the pitch so the in-plane swing dies out before the yaw
-MEASURE_FRAMES = 34         # rot_point -> measure pose (was 18; t2 22 dropped / over-swung the hanging laptop)
+MEASURE_FRAMES = 34         # Frames for carrying the hanging laptop to the measurement pose.
 HIGH_TILT_DEG = 55.
 HIGH_PRESS0 = 0.008
 HIGH_PRESS1 = 0.004
@@ -136,9 +119,7 @@ FRONT7_REV = 't3'
 FRONT_R = 0.105
 FRONT_INSET = 0.070         # pinch distance from the lid's +x side edge (palm off the rack after the push)
 FRONT_END_DZ = 0.016        # arc end: TCP this far above hinge_z (lower finger just above the base, ~0.871)
-# (label, ((theta, alpha) knots)): alpha (finger yaw in the lid plane) follows the lid angle.  Offline DP over
-# (theta, alpha) on one IK branch: from alpha 75-105 at the closed lid the wrist passes j5~0 (fingers along the
-# forearm) and rarely reaches the open lid; from alpha 30/45 j5 stays >0.3 and alpha 0-15 reaches theta 100-110.
+# Each variant maps lid angle theta to finger yaw alpha within the lid plane.
 FRONT_VARIANTS = (
     ('e45a0', ((10., 45.), (22., 45.), (30., 30.), (36., 15.), (70., 15.), (85., 0.), (115., 0.))),
     ('e38a0', ((10., 38.), (20., 38.), (28., 25.), (34., 15.), (70., 15.), (85., 0.), (115., 0.))),
@@ -157,8 +138,7 @@ FRONT_OPEN_RISE = 0.008     # ... the TCP rises along the lid normal by the lowe
 FRONT_OPEN_FRAMES = 6
 FRONT_WITHDRAW = 0.075
 FRONT_WITHDRAW_FRAMES = 12
-# grip5 additions (pinch / carry only)
-APPROACH_OUT = 0.07         # outboard descent point along +edge (t1 0.09 did not help)
+APPROACH_OUT = 0.07         # Outboard descent point along the positive edge axis.
 REGRASP_WIDTH = 0.015       # jaw echo below this after a close = empty jaws
 PINCH_SETTLE = 4
 STAND_CLEAR = 0.006         # keep the pinch TCP at least this far outboard of the stand +x edge
@@ -167,24 +147,24 @@ PULL_TO = 0.062             # overhang at the pinch after the pull
 PULL_MAX = 0.050            # longest pull along +edge
 AFTER_PUSH_SHORT_MAX = 0.065
 AFTER_PUSH_BACK_MAX = 0.010  # largest accepted backward (+fwd) hinge correction of the after-push fit
-AFTER_PUSH_ROI = (0.13, 0.10, 0.095)  # after-push mask window: +-x, front side, hinge side (was .15/.11/.11)
+AFTER_PUSH_ROI = (0.13, 0.10, 0.095)  # After-push mask window in x and on the front and hinge sides.
 AFTER_PUSH_OPEN = 5         # morphological opening (px) of the bright mask: cuts bridges to white clutter / arm
-INHAND_S = (-0.06, 0.11)    # held-laptop mask centroid window (s along slot, wrt TCP); pivot4: widened
+INHAND_S = (-0.06, 0.11)    # Held-laptop mask centroid window along the slot relative to the TCP.
 INHAND_H = (-0.16, -0.025)  # ... and height wrt TCP
-PRIOR_TILT_DEG = 58.        # in-hand tilt prior (pivot4: median measured tilt of the merge v60 'ok' successes)
+PRIOR_TILT_DEG = 58.        # In-hand tilt prior when the outline does not resolve the angle.
 PRIOR_DH = -0.024
 INHAND_SIZE = (0.205, 0.128)
-INHAND_LONG = (0.15, 0.27)    # plausible fitted long side (v60 implausible 0.245-0.263 outlines were held laptops)
+INHAND_LONG = (0.15, 0.27)    # Accepted long-side range for the projected laptop outline.
 INHAND_SHORT = (0.085, 0.165)
-INHAND_LOW_H = (-0.28, -0.15)  # plausible lowest outline point below the TCP (partial masks stop at -0.12..-0.14)
+INHAND_LOW_H = (-0.28, -0.15)  # Accepted lowest outline height below the TCP.
 INHAND_BIG_LONG = 0.235     # longer outlines include finger / shadow: anchor the low corner on the lowest point
-LOW_TILT_DEG = 44.          # v60: measured tilt < 44 -> 1/17 stored with the light pivot; use the loaded pivot
+LOW_TILT_DEG = 44.          # Switch to the loaded pivot below this measured tilt.
 OVERSHOOT_DEG = 10.         # Continue past level, then return to the level pose.
 OVERSHOOT_STEPS = 2
 OVERSHOOT_FRAMES = 3
 STEP_LIMIT = 800
 
-# r04 tempo4 additions (step budget + insertion retry)
+# Insertion retry and step budget.
 PAR_FAR_TRIGGER = ('headset_upright', 'headset_cradle_above', 'headset_cradle', 'headset_release',
                    'headset_settle', 'headset_withdraw', 'headset_retreat', 'headset_home')
 RETRY_LATEST = 640          # start the retry only up to this step (lift+measure+pivot+release ~ 130 steps)
@@ -263,7 +243,7 @@ class CageContext(ToolboxCurveContext):
 
 
 class HookContext(ToolboxCurveContext):
-    """t7 executor (toolbox cartesian waypoints) with exact-initial home; used for the headset flow."""
+    """Execute headset Cartesian waypoints and return to the initial joints."""
 
     def home(self, arm=None, duration=35, grip=1., motion_profile=None):
         arms = ARMS if arm is None else (arm,)
@@ -496,11 +476,12 @@ def head_image(ctx):
     return np.ascontiguousarray(np.asarray(ctx.vision['cam_head']['color'], np.uint8)[..., :3])
 
 
-def sam3(ctx, prompt):
+def sam3(ctx, prompt, camera='cam_head'):
     try:
         from coap.tasks.hang_axis_r31_joint_model import proposer
-        result = proposer().detect(head_image(ctx), prompt=prompt)
-        ctx.memory.setdefault('sam3_calls', []).append(dict(prompt=prompt, count=len(result['proposals']),
+        rgb = np.ascontiguousarray(np.asarray(ctx.vision[camera]['color'], np.uint8)[..., :3])
+        result = proposer().detect(rgb, prompt=prompt)
+        ctx.memory.setdefault('sam3_calls', []).append(dict(prompt=prompt, camera=camera, count=len(result['proposals']),
                                                             step=int(ctx.steps)))
         return result['proposals']
     except Exception as error:
@@ -668,18 +649,6 @@ def measure_laptop(ctx, prefer):
     return result
 
 
-def mask_axis_yaw(ctx, mask, z, prior, step=5):
-    ys, xs = np.nonzero(mask)
-    pts = np.array([ctx.project((float(u), float(v)), z=z, camera='cam_head')[:2]
-                    for u, v in zip(xs[::step], ys[::step])])
-    if len(pts) < 12:
-        return prior
-    pts = pts-pts.mean(0)
-    _, _, vt = np.linalg.svd(pts, full_matrices=False)
-    raw = math.atan2(vt[0][1], vt[0][0])
-    return min((raw+k*math.pi for k in (-2, -1, 0, 1, 2)), key=lambda a: abs(a-prior))
-
-
 def rack_pose(ctx, mask, initial):
     ys, xs = np.nonzero(mask)
     observed = cv2.convexHull(np.column_stack([xs, ys]).astype(np.float32)).reshape(-1, 2)
@@ -752,10 +721,22 @@ def measure_headset(ctx):
     return None
 
 
+def plane_grid(ctx, z, shape=(480, 640)):
+    try:
+        origin, rotation, fx, fy = ctx.perception.camera_geometry('cam_head')
+        origin, rotation = np.asarray(origin, float), np.asarray(rotation, float)
+    except Exception:
+        a = math.radians(30.)
+        origin = np.array([0., -0.41, 1.308])
+        rotation = np.array([[1., 0., 0.], [0., math.cos(a), -math.sin(a)], [0., math.sin(a), math.cos(a)]])
+        fx = fy = 288.1
+    vs, us = np.indices(shape)
+    rays = np.stack([(us-320)/fx, -(vs-240)/fy, -np.ones_like(us, dtype=float)], axis=-1) @ rotation.T
+    return origin+((z-origin[2])/rays[..., 2])[..., None]*rays
+
+
 def hs_axis(ctx, mask, prior):
-    """hs8: mirror-symmetry axis of the headset mask projected at HEADSET_Z (flat headset: arc + cups, symmetric
-    about hz).
-    """
+    """Estimate the mirror-symmetry axis of the headset mask projected at HEADSET_Z."""
     vs, us = np.nonzero(mask)
     step = max(1, len(vs)//3000)
     vs, us = vs[::step], us[::step]
@@ -791,7 +772,7 @@ def hs_axis(ctx, mask, prior):
 
 
 def hs_axis_apply(ctx, mask, out):
-    """hs8: replace out['direction'] / out['bridge'] by the mirror axis when it is clear (logged in out['axis'])."""
+    """Update the direction and bridge when the mirror axis is clear; log the axis estimate."""
     try:
         d, bridge, info = hs_axis(ctx, mask, out['direction'])
         shift = float(np.linalg.norm(bridge-np.asarray(out['bridge'], float)))
@@ -807,100 +788,6 @@ def hs_axis_apply(ctx, mask, out):
         record_error(ctx, 'hs_axis', error)
     return out
 
-
-
-def measure_headphone_stand(ctx):
-    info = dict(x=PRIOR['cradle'][0], y=PRIOR['cradle'][1], yaw=PRIOR['stand_yaw'], source='prior')
-    try:
-        props = sam3(ctx, 'headphone stand')
-        chosen = None
-        for item in props:
-            if item['pixels'] < 300 or item['pixels'] > HS_MAX_PX:
-                continue
-            ys, xs = np.nonzero(item['mask'])
-            sel = ys <= ys.min()+5
-            try:
-                top = ctx.project((float(xs[sel].mean()), float(ys[sel].mean())), z=1.035, camera='cam_head')
-            except Exception:
-                continue
-            if -.45 <= top[0] <= -.15 and -.10 <= top[1] <= .15:
-                # hs5: first proposal >= HS_FULL_PX, else the largest one (partial masks mis-placed the cradle)
-                if chosen is None or item['pixels'] > chosen['pixels']:
-                    chosen, chosen_top = item, np.asarray(top, float)
-                if chosen['pixels'] >= HS_FULL_PX:
-                    break
-        if chosen is not None:
-            mask = np.asarray(chosen['mask'], bool)
-            ys, xs = np.nonzero(mask)
-            yaw = PRIOR['stand_yaw']
-            low = ys > ys.min()+.65*(ys.max()-ys.min())
-            if low.sum() > 80:
-                base_mask = np.zeros_like(mask)
-                base_mask[ys[low], xs[low]] = True
-                yaw = mask_axis_yaw(ctx, base_mask, .775, PRIOR['stand_yaw'], step=7)
-                yaw = float(np.clip(yaw, math.radians(-10.), math.radians(40.)))+HS_YAW_BIAS
-            yaw = float(np.clip(yaw, 0., math.radians(30.)))
-            base = ys > ys.min()+.75*(ys.max()-ys.min())
-            centre = ctx.project((float(xs[base].mean()), float(ys[base].mean())), z=.775, camera='cam_head')
-            cradle = np.asarray(centre)[:2]+np.asarray(HS_BASE_OFFSET)
-            source = 'sam3_base_offset'
-            top_c = chosen_top[:2]-np.asarray(HS_TOP_OFFSET)
-            if np.linalg.norm(cradle-top_c) > HS_PARTIAL_TOL:
-                cradle, source, yaw = top_c, 'sam3_top', PRIOR['stand_yaw']
-            saddle = hsv_saddle(ctx, mask)
-            if saddle is not None:
-                cradle = np.asarray(saddle['cradle'], float)+np.asarray(HS_CRADLE_CORR)
-                source = 'saddle_hsv_in_sam'
-            info = dict(x=float(np.clip(cradle[0], *HS_CRADLE_BOX[0])), y=float(np.clip(cradle[1], *HS_CRADLE_BOX[1])),
-                        yaw=float(yaw), source=source, raw_base=np.asarray(centre).tolist(), saddle=saddle,
-                        pixels=int(chosen['pixels']), score=float(chosen['sam3_score']), top=top_c.tolist())
-        else:
-            saddle = hsv_saddle(ctx, None)
-            if saddle is not None:
-                info.update(x=float(np.clip(saddle['cradle'][0]+HS_CRADLE_CORR[0], *HS_CRADLE_BOX[0])),
-                            y=float(np.clip(saddle['cradle'][1]+HS_CRADLE_CORR[1], *HS_CRADLE_BOX[1])),
-                            source='saddle_hsv')
-    except Exception as error:
-        info['error'] = repr(error)[:300]
-    ctx.memory['stand_measure'] = info
-    return info
-
-
-def plane_grid(ctx, z, shape=(480, 640)):
-    try:
-        origin, rotation, fx, fy = ctx.perception.camera_geometry('cam_head')
-        origin, rotation = np.asarray(origin, float), np.asarray(rotation, float)
-    except Exception:
-        a = math.radians(30.)
-        origin = np.array([0., -0.41, 1.308])
-        rotation = np.array([[1., 0., 0.], [0., math.cos(a), -math.sin(a)], [0., math.sin(a), math.cos(a)]])
-        fx = fy = 288.1
-    vs, us = np.indices(shape)
-    rays = np.stack([(us-320)/fx, -(vs-240)/fy, -np.ones_like(us, dtype=float)], axis=-1) @ rotation.T
-    return origin+((z-origin[2])/rays[..., 2])[..., None]*rays
-
-
-def hsv_saddle(ctx, sam_mask):
-    "Detect the cradle from the bright saddle region, optionally restricted to the segmentation mask."
-    image = head_image(ctx)
-    plane = plane_grid(ctx, 1.035, image.shape[:2])
-    hsv = cv2.cvtColor(image, cv2.COLOR_RGB2HSV)
-    mask = (plane[..., 0] > -.42) & (plane[..., 0] < -.18) & (plane[..., 1] > -.06) & (plane[..., 1] < .12)
-    mask &= (hsv[..., 0] < 35) & (hsv[..., 1] > 45) & (hsv[..., 2] > 175)
-    if sam_mask is not None:
-        region = cv2.dilate(np.asarray(sam_mask, np.uint8), np.ones((9, 9), np.uint8)) > 0
-        mask &= region
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-    if n <= 1:
-        return None
-    index = 1+int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    area = int(stats[index, cv2.CC_STAT_AREA])
-    if area < 350:
-        return None
-    v, u = np.nonzero(labels == index)
-    top = v <= np.percentile(v, 35.)
-    p = project(ctx, u[top].mean(), v[top].mean(), 1.035)
-    return dict(cradle=[float(p[0]), float(p[1])], area=area, bbox=[int(x) for x in stats[index, :4]])
 
 
 def attempt(ctx, name, fn, *args):
@@ -924,7 +811,6 @@ def measure_scene(ctx):
     scene['laptop'] = laptop
     rack = measure_rack(ctx)
     headset = attempt(ctx, 'headset', measure_headset, ctx)
-    hstand = measure_headphone_stand(ctx)
     geo = {}
     geo['stand_x'] = float(np.clip(stand['x'], 0.04, 0.09)) if stand_ok else PRIOR['stand_x']
     geo['yaw'] = float(stand['yaw']) if stand_ok else PRIOR['laptop_yaw']
@@ -945,26 +831,23 @@ def measure_scene(ctx):
     geo['stand_x'] = float(np.clip(geo['stand_x'], geo['x_c']-0.07, geo['x_c']+0.07))
     geo['rack'] = [float(np.clip(rack['x'], 0.29, 0.36)), float(np.clip(rack['y'], -0.16, -0.04))]
     geo['rack_yaw'] = float(np.clip(rack['yaw'], math.radians(75.), math.radians(105.)))
-    geo['cradle'] = [float(hstand['x']), float(hstand['y'])]
-    geo['stand_yaw'] = float(hstand['yaw'])
     geo['headset'] = headset
     ctx.memory['scene'] = scene
     ctx.memory['geo'] = dict(geo)
     return geo
 
 
-# ----------------------------------------------------------------------------- headset (t7 flow)
+# ----------------------------------------------------------------------------- headset
 def headset_arm_ok(ctx, geo):
-    """hsfix: headset-first whenever some left pick-tilt variant reaches the band (larger tilt reaches larger x);
-    otherwise skip like t2 (a relay does not fit the step budget)."""
+    """Use the left arm when a pick tilt reaches the headset band; otherwise skip this pick."""
     hs = geo.get('headset')
-    if hs is None:
+    if hs is None or geo.get('cradle') is None:
         return False
     d = np.asarray(hs['direction'], float)
     side = np.array([d[1], -d[0]])
     p = np.r_[np.asarray(hs['bridge'])-.012*d+HS_SIDE*side, HS_GRASP_Z]
     if p[0] > HS_FAR_X:
-        # hs5: far headsets are carried by the right arm (parallel_headset_lid -> headset_relay)
+        # Carry far headsets to the relay with the right arm.
         for _, poses in relay_variants(p, d, side):
             if not chain_cost(ctx, 'right', poses[:2])[0]:
                 return True
@@ -980,13 +863,12 @@ def headset_arm_ok(ctx, geo):
 
 
 def hs13_occluded(hs):
-    """hs13: step-0 headset estimate behind the home left gripper in the head image (far left)."""
+    """Check whether the home left gripper occludes the initial headset estimate."""
     return bool(hs is not None and HS13_LOOK and float(hs['center'][0]) < HS13_LOOK_X)
 
 
 def hs13_measure_near(ctx, ref):
-    """hs13: measure_headset() restricted to proposals whose centre lies within HS13_LOOK_NEAR of ref (score >=
-    HS_RETRY_SCORE), mirror axis as in measure_headset(); out['hs13_look'] = True."""
+    """Measure the headset using sufficiently confident proposals near the reference position."""
     ref = np.asarray(ref, float)[:2]
     for prompt in ('headset', 'headphones'):
         for item in sam3(ctx, prompt):
@@ -1011,8 +893,7 @@ def hs13_measure_near(ctx, ref):
 
 
 def hs13_look(ctx, hs):
-    """hs13: swing the left base joint by HS13_LOOK_J1 (TCP toward -x, out of the head camera's view of the headset),
-    re-measure the headset there; returns the new measurement or None (keep the step-0 one)."""
+    """Move the left gripper aside and re-measure the headset; return None if no new estimate is available."""
     def brief(h):
         return dict(center=[round(float(v), 4) for v in h['center'][:2]],
                     direction=[round(float(v), 4) for v in h['direction']],
@@ -1058,9 +939,8 @@ def hs13_knock_risk(ctx, geo):
 
 
 def hs13_defer_look(ctx, geo):
-    """hs13-t2/t3: parallel phase: (occluded headset) look (clear re-measure) and home; the hang runs as the
-    pinch-phase retry (hs_retry_setup far-deferred path), i.e. after the push.  Occluded, no clear measurement and
-    no knock risk -> hang now."""
+    """Look at an occluded headset and return home before the pinch-phase hang.
+    If the new view is unclear and the push can pass safely, hang it immediately."""
     hs = geo.get('headset')
     if hs13_occluded(hs):
         again = yield from hs13_look(ctx, hs)
@@ -1077,7 +957,7 @@ def hs13_defer_look(ctx, geo):
 
 def headset(ctx, geo, arm):
     hs = geo.get('headset')
-    if hs is None:
+    if hs is None or geo.get('cradle') is None:
         return
     looked = False
     back = float(hs.get('hs13_back', 0.))
@@ -1091,7 +971,7 @@ def headset(ctx, geo, arm):
     p = np.r_[np.asarray(hs['bridge'])-(.012+back)*d+HS_SIDE*side, HS_GRASP_Z]
     phi = geo['stand_yaw']
     sx, sy = rz(phi)[:, 0], rz(phi)[:, 1]
-    hang = np.r_[np.asarray(geo['cradle'], float)+HS_SIDE*sx[:2]+HS_BAND_Y*sy[:2], HS_HANG_Z]
+    hang = np.r_[np.asarray(geo['cradle'], float)+HS_SIDE*sx[:2]+HS_BAND_Y*sy[:2], geo['cradle_z'] + HS_RELEASE_CLEARANCE]
     if HS_DEV_FAIL and arm == 'left' and 'hs_first' not in ctx.memory:
         hang = hang+[0., -.07, 0.]
     swing = np.array([-.28, -.23, 1.00])
@@ -1210,9 +1090,8 @@ def lid_frame(geo, theta_deg, r=PINCH_R, inset=LID_INSET, alpha_deg=25.):
 
 
 def front_frame(geo, theta_deg, alpha_deg, r=None, inset=None):
-    """front7: pinch at (inset from the +x side edge, r from the hinge) of the lid at angle theta; fingers in the
-    lid plane at alpha from -x toward the hinge (alpha 0 = merge6 side pinch, 90 = fingers along -d, i.e. +y at the
-    closed pose); jaws exactly along the lid normal.  Returns (TCP, quat, finger axis)."""
+    """Compute the pinch TCP, orientation, and finger axis at the given lid angle.
+    Finger yaw is measured in the lid plane from the negative x direction toward the hinge."""
     r = FRONT_R if r is None else r
     inset = FRONT_INSET if inset is None else inset
     th = math.radians(theta_deg)
@@ -1260,8 +1139,8 @@ def front_variants(geo, start_angle, variants=FRONT_VARIANTS):
 
 
 def front_select(ctx, arm, variants):
-    """front7 t2: branch_plan each variant, walk the arc forward (waypoints + midpoints) with continuity and
-    pick the first whose min |j5| >= FRONT_J5_MIN (else the largest).  Returns (label, poses, joints0, ok)."""
+    """Find a continuous IK path through the arc waypoints and midpoints.
+    Prefer the first path meeting the joint-5 margin, then the path with the largest margin."""
     kin = ctx.kinematics
     best = None
     rec = []
@@ -1415,8 +1294,8 @@ def push_laptop(ctx, geo):
         yield from ctx.hold(2)
     yield from ctx.hold(2)
     ctx.stage = 'push_retreat'
-    # lpress8: the left pusher goes over the lid and holds it shut (stand-supported -x front region) from before
-    # the right jaws open until the side pinch has clamped both plates (lpress_wrap); else the front7 retreat.
+    # The left pusher holds the lid shut from before the right jaws open
+    # until the side pinch clamps both plates.
     lp = None
     if lid_hold is not None:
         try:
@@ -1521,7 +1400,7 @@ def plane_points(ctx, pixels, normal, offset):
 
 
 def inhand_fit(ctx, mask, normal, offset, tcp, slot):
-    """pivot4: minAreaRect fit of one mask outline projected into the jaw plane, in the (s, h) jaw frame."""
+    """Fit a minimum-area rectangle to the mask outline in the jaw plane (s, h)."""
     contours, _ = cv2.findContours(np.asarray(mask, np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not contours:
         return None
@@ -1574,9 +1453,8 @@ def inhand_fit(ctx, mask, normal, offset, tcp, slot):
 
 
 def inhand_measure(ctx, slot, commanded):
-    """Laptop outline in the jaw-centred plane: returns dict with low corner / front centre (s, h) wrt TCP.
-    pivot4: every SAM proposal in the hanging window is fitted; the plausible fit closest to the held-laptop outline
-    size wins (SAM scores of the hanging laptop are 0.00-0.10, so the old score ranking often took a fragment)."""
+    """Measure the laptop outline in the jaw plane relative to the TCP.
+    Fit the SAM proposals in the hanging window and choose the plausible fit closest to the laptop size."""
     up = np.array([0., 0., 1.])
     normal = np.cross(up, slot)
     normal /= np.linalg.norm(normal)
@@ -1632,8 +1510,9 @@ def pinch_and_store(ctx, geo):
     back = float(geo.get('grasp_back', GRASP_BACK))
     grasp = centre+R @ np.array([LAPTOP_HALF_W-GRASP_INSET, LAPTOP_DEPTH/2-back, 0.])
     grasp[2] = CLAMSHELL_Z
-    stand_edge = float(geo.get('stand_x', PRIOR['stand_x']))+STAND_HALF_X
-    overhang = float(grasp[0]+GRASP_INSET*edge[0]-stand_edge)
+    stand_edge = pinch_slab_x(geo, grasp[1])
+    lip = grasp+GRASP_INSET*edge
+    overhang = float(lip[0]-pinch_slab_x(geo, lip[1]))
     grasp_nominal = grasp.copy()
     clamp = max(0., stand_edge+STAND_CLEAR-float(grasp[0]))/max(float(edge[0]), 0.5)
     grasp = grasp+clamp*edge
@@ -1654,8 +1533,7 @@ def pinch_and_store(ctx, geo):
     label, poses, joints0, ok = best_branch(ctx, arm, [('store', chain)])
     joints0 = wrap_near(ctx, arm, joints0)
     yaw_deg = math.degrees(math.acos(float(np.clip(np.dot(-edge, slot), -1., 1.))))
-    # t2 dev: drops after 78-81 deg yaws in 40-42 frames (~1.95 deg/frame), holds at 1.3-1.8 deg/frame; 114 deg in
-    # 94 frames ran out of time.  Use a constant angular speed instead.
+    # Keep the yaw speed constant as the required rotation changes.
     yaw_frames = int(round(max(40., yaw_deg/YAW_DEG_PER_FRAME)))
     ctx.memory['store_plan'] = dict(branch_ok=ok, grasp=grasp.tolist(), slot=slot.tolist(),
                                     yaw_deg=round(yaw_deg, 1), yaw_frames=yaw_frames)
@@ -1784,7 +1662,7 @@ def insertion_path(ctx, geo, info, slot, q_up, seat_nominal):
     info = store13_inhand(ctx, info, 'plan')
     source = 'measured'
     if info.get('status') != 'ok':
-        # t2 fell back to a blind push-down here; use the model outline at a prior / lowest-point tilt instead
+        # Fall back to the model outline at the prior or lowest-point tilt.
         try:
             info = store13_prior(geo, info) or prior_inhand(geo, info)
             source = info['source']
@@ -1807,9 +1685,8 @@ def insertion_path(ctx, geo, info, slot, q_up, seat_nominal):
     steps = HIGH_LEVEL_STEPS if high else LEVEL_STEPS
     frames = HIGH_LEVEL_FRAMES if high else LEVEL_FRAMES
     press0, press1 = (HIGH_PRESS0, HIGH_PRESS1) if high else (PRESS0, PRESS1)
-    # pivot4: overshoot sweep past level and back to the levelled pose; the laptop entry latches the first step it
-    # is upright in the slot, so this covers an under-estimated tilt.  Only when the step budget leaves room for
-    # cage release + retreat after it.
+    # Overshoot level and return to it to accommodate an underestimated tilt.
+    # Reserve enough steps for release and retreat.
     sweep = []
     if alpha != 0.:
         over = alpha+math.copysign(math.radians(OVERSHOOT_DEG), alpha)
@@ -1875,7 +1752,7 @@ def prior_inhand(geo, info):
             tilt = float(grid[k])
             source = 'lowest_s'
     th = math.radians(tilt)
-    # pivot4: calibrated model (held outlines hang PRIOR_DH below the swing model)
+    # Offset the model outline by PRIOR_DH in the jaw frame.
     lo = swing(far, th)+np.array([0., PRIOR_DH])
     hi = swing(near, th)+np.array([0., PRIOR_DH])
     dz = 0.
@@ -1920,7 +1797,7 @@ def finish(ctx):
     yield from guarded(ctx, 'done_hold', ctx.hold(6))
 
 
-# ----------------------------------------------------------------------------- r04 tempo4: budget + retry
+# ----------------------------------------------------------------------------- budget and retry
 class DeferHome:
     """home(arm) for an arm listed in ctx._tempo['defer'] does not block: it registers a joint-space overlay that
     tempo_funnel() plays on that arm while the program keeps commanding the other arm."""
@@ -1994,7 +1871,7 @@ def release_lock(ctx, arm):
 
 def headset_far(geo):
     hs = geo.get('headset')
-    if hs is None:
+    if hs is None or geo.get('cradle') is None:
         return False
     d = np.asarray(hs['direction'], float)
     side = np.array([d[1], -d[0]])
@@ -2010,8 +1887,8 @@ def parallel_headset_lid(ctx, geo, start_now):
     ctx.memory['hs5'] = HS5_REV
     defer_left = False
     if not start_now:
-        # hs5: far headset -> the right arm carries it to HS_RELAY, then closes the lid; the left arm hangs it
-        # during pinch_and_store (hs_retry_setup / HeadsetLock), so the push starts ~as late as merge5 far (201)
+        # The right arm carries a far headset to the relay before closing the lid.
+        # The left arm hangs it during pinch_and_store.
         yield from guarded(ctx, 'headset_relay', headset_relay(ctx, geo))
         start_now, defer_left = True, True
     enabled = bool(ctx.memory.get('enabled'))
@@ -2084,7 +1961,7 @@ def parallel_headset_lid(ctx, geo, start_now):
         attempt(ctx, 'hs_retry_setup', hs_retry_setup, ctx, geo, ref)
 
 
-# ----------------------------------------------------------------------------- r05 hs5: far relay + re-hang retry
+# ----------------------------------------------------------------------------- far relay and re-hang retry
 def hs_snapshot(ctx):
     return np.array(head_image(ctx), np.uint8, copy=True)
 
@@ -2103,8 +1980,7 @@ def relay_variants(p, d, side, tgt=None, carry=.05):
 
 
 def hs12_edge_density(ctx, image, tgt, d):
-    """hs12: canny edge density of the head image inside the footprint a relayed headset (band at tgt, centre
-    .085 along -d) covers on the table."""
+    """Measure head-image edge density in the projected footprint of a relayed headset."""
     d = np.asarray(d, float)/np.linalg.norm(d)
     s = np.array([d[1], -d[0]])
     c = np.asarray(tgt[:2], float)-.085*d
@@ -2118,9 +1994,7 @@ def hs12_edge_density(ctx, image, tgt, d):
 
 
 def hs12_relay_spot(ctx, p, d, side):
-    """hs12 (R0-23: the relay lower pressed the headset into a keypad lying under HS_RELAY and it was launched off the
-    table): clutter in the default footprint (step-0 edge density > HS12_EDGE_MAX) -> the clearest alternative
-    HS12_RELAYS spot (< half the default density, a relay variant without IK failures), else None (default)."""
+    """If the default relay footprint is cluttered, choose a reachable alternative with less than half its edge density."""
     image = head_image(ctx)
     rec = ctx.memory.setdefault('hs12_relay', {})
     e0 = hs12_edge_density(ctx, image, np.r_[HS_RELAY, HS_GRASP_Z], d)
@@ -2143,10 +2017,9 @@ def hs12_relay_spot(ctx, p, d, side):
 
 
 def headset_relay(ctx, geo):
-    """hs5: far headset (grasp x > HS_FAR_X; the left far pick hung 1/7 in the merge5 screen15): the right arm first
-    carries it to HS_RELAY with the headset() relay motions; geo['headset'] is replaced by the re-measure."""
+    """Use the right arm to carry a far headset to the relay, then update its measured position."""
     hs = geo.get('headset')
-    if hs is None:
+    if hs is None or geo.get('cradle') is None:
         return
     rec = ctx.memory.setdefault('headset_relay', {})
     mark(ctx, 'headset_relay')
@@ -2203,7 +2076,8 @@ def hs_cradle_change(ctx, geo, ref):
     "Measure image changes around the observed cradle to check for the headset."
     image = head_image(ctx)
     hx, hy, z0, z1 = HS_ROI
-    cx, cy = (float(v) for v in geo['cradle'])
+    cx, cy = geo['cradle']
+    z0, z1 = geo['cradle_z'] + z0, geo['cradle_z'] + z1
     corners = np.array([[cx+sx*hx, cy+sy*hy, z] for sx in (-1., 1.) for sy in (-1., 1.) for z in (z0, z1)])
     uv = hs_pixels(ctx, corners)
     roi = np.zeros(image.shape[:2], np.uint8)
@@ -2214,9 +2088,7 @@ def hs_cradle_change(ctx, geo, ref):
 
 
 def measure_headset_retry(ctx):
-    """measure_headset() restricted to the retry window (in front of the stand base, clear of the laptop).
-    hs8: proposals below HS_RETRY_SCORE are skipped (front7: the parked left arm at (-.41, -.22), score .05-.10,
-    was picked in 4/10 retries); direction / bridge from the mirror axis as in measure_headset()."""
+    """Measure the headset in the retry window using proposals above HS_RETRY_SCORE."""
     for prompt in ('headset', 'headphones'):
         for item in sam3(ctx, prompt):
             mask = np.asarray(item['mask'], bool)
@@ -2241,10 +2113,9 @@ def measure_headset_retry(ctx):
 
 
 class HeadsetLock(dict):
-    """hs5 re-hang retry, used as ctx._tempo['lock'].  While the left arm is locked (pinch_and_store),
-    apply_overlay() reads lock['left'] once per frame; while the retry runs each read advances the left headset()
-    generator one frame (own executor / stage / joint targets, right arm untouched) and returns its left joints.
-    The left gripper follows ctx.gripper_targets['left'] (one frame later, through the program's actions)."""
+    """Re-hang the headset using the left arm while the right arm stores the laptop.
+    Each read of the left-arm lock advances the retry generator by one frame.
+    The left gripper command follows through the program's actions one frame later."""
 
     def __init__(self, ctx, gen, items):
         dict.__init__(self, items)
@@ -2509,8 +2380,7 @@ def retry_insert(ctx, geo):
 
 
 def tempo_funnel(ctx, program, geo):
-    """Single action funnel: deferred-home overlays, and the insertion retry injected just before the first
-    cage_release frame of pinch_and_store (whose own code is unchanged)."""
+    """Overlay deferred home actions and inject the insertion retry before the first cage-release frame."""
     t = tempo_state(ctx)
     while True:
         try:
@@ -2538,9 +2408,7 @@ def tempo_funnel(ctx, program, geo):
 
 
 def hs10_open_tail(ctx, actions):
-    """hs10-t3: the headset counts only on a frame with both jaws open; under lpress8 the first such frame is
-    cage_release / done (~560-790).  Episodes still running at HS10_OPEN_AT (late laptop chain) command both jaws
-    open for the remaining frames (a jammed-free jaw needs ~6-8 frames to read >= .8)."""
+    """Command both jaws open from HS10_OPEN_AT until the end of the action stream."""
     for action in actions:
         try:
             if isinstance(action, dict) and int(ctx.steps) >= HS10_OPEN_AT:
@@ -2571,16 +2439,32 @@ def tempo_program(ctx):
         record_error(ctx, 'measure', error)
     if geo is None:
         geo = dict(x_c=PRIOR['stand_x'], stand_x=PRIOR['stand_x'], hinge_y=PRIOR['laptop_front_y']+LAPTOP_DEPTH,
-                   yaw=0., rack=list(PRIOR['rack']), rack_yaw=PRIOR['rack_yaw'], cradle=list(PRIOR['cradle']),
-                   stand_yaw=PRIOR['stand_yaw'], headset=None)
+                   yaw=0., rack=list(PRIOR['rack']), rack_yaw=PRIOR['rack_yaw'], headset=None)
         ctx.memory['geo'] = dict(geo)
-    ctx._tempo_geo = geo
     try:
         enable(ctx)
         ctx.memory['enabled'] = True
         ctx.__class__ = TempoCage
     except Exception as error:
         record_error(ctx, 'enable', error)
+    try:
+        pinch_slab_observe(ctx, geo)
+    except (KeyError, ValueError, cv2.error) as error:
+        record_error(ctx, 'laptop_slab_view', error)
+    pose = None
+    try:
+        pose = yield from locate_headphone_stand(ctx, sam3, joint_move)
+    except Exception as error:
+        record_error(ctx, 'headphone_stand_survey', error)
+    if pose is None:
+        ctx.memory['headset_skip'] = 'support_unresolved'
+        geo['headset'] = None
+    else:
+        geo['cradle'] = [pose['x'], pose['y']]
+        geo['cradle_z'] = pose['z']
+        geo['stand_yaw'] = pose['yaw']
+    ctx.memory['geo'] = dict(geo)
+    ctx._tempo_geo = geo
     t = tempo_state(ctx)
     headset_done = False
     left_ok = False
@@ -2602,6 +2486,10 @@ def tempo_program(ctx):
     else:
         mark(ctx, 'lid')
         yield from _safe(ctx, 'lid', reclose12_close_lid(ctx, geo))
+    try:
+        pinch_slab_observe(ctx, geo)
+    except (KeyError, ValueError, cv2.error) as error:
+        record_error(ctx, 'laptop_slab_view', error)
     mark(ctx, 'push')
     t['defer'].add('left')
     yield from _safe(ctx, 'push', push_laptop(ctx, geo))
@@ -2654,17 +2542,17 @@ LPRESS8_REV = 't2'
 LPRESS_A = 0.040
 LPRESS_B = 0.035            # ... and behind the front edge (0.089 from the hinge)
 LPRESS_TILT = 45.
-LPRESS_TOP_Z = 0.861        # closed lid top (press6)
+LPRESS_TOP_Z = 0.861        # Closed lid top.
 LPRESS_TIP = 0.0125         # lowest finger point below the TCP at tilt 45 (garment_contact.finger_lowest_offset)
 LPRESS_HELD_DEPTH = 0.002   # fingertips this far into the lid while the right jaw still holds it at the arc end
-LPRESS_DEPTH = 0.001        # ... and below the closed lid top once the right lower finger is out (t1 .006: the
+LPRESS_DEPTH = 0.001        # Depth below the closed lid top once the right lower finger is clear.
 LPRESS_CLEAR = 0.025        # hover above the touch pose
 LPRESS_BACK = 0.015         # lift off the -x side edge this far along -edge
 LPRESS_FRAMES = (7, 9, 6)   # lift, over, touch
-LPRESS_DOWN_FRAMES = 12     # joint ramp touch -> press from the right clear on (t1: during the withdraw, 20)
+LPRESS_DOWN_FRAMES = 12     # Frames to ramp from touch to press once the right finger is clear.
 LPRESS_LIFT = 0.03          # lift-off after pinch_close (right holds still)
 LPRESS_LIFT_FRAMES = 6
-LPRESS_HOME_FRAMES = 16     # left home overlay, in parallel with pinch_lift (18)
+LPRESS_HOME_FRAMES = 16     # Return the left arm home while the right arm lifts.
 LPRESS_RIDE_FRAMES = 16     # = pinch_pull move frames
 LPRESS_MAX_JUMP = 0.9       # largest joint change between consecutive press IK solutions (branch guard)
 LPRESS_POSE_TOL = 0.015     # after-push fit vs right-TCP pose: larger disagreement -> use the TCP pose
@@ -2688,8 +2576,7 @@ def lpress_tcp_pose(geo, p):
 
 
 def lpress_plan(ctx, geo, chosen, start, end):
-    """Press poses on the pushed laptop located from the measured right TCP (still holding the lid).  None ->
-    front7 retreat."""
+    """Compute press poses from the measured right TCP holding the lid; return None to use the retreat path."""
     if chosen.get('arm') != 'left':
         return None
     rec = ctx.memory.setdefault('lpress', {})
@@ -2905,16 +2792,16 @@ def lpress_wrap(ctx, geo, gen):
 
 
 CARRY10_REV = 't3'
-CARRY10_RACK = True          # t1: rack re-fit inside the store chain
+CARRY10_RACK = True          # Refit the rack during storage.
 CARRY10_RACK_PROPS = 3       # in-range proposals fitted per SAM call
-CARRY10_RACK_MIN_PX = 700     # plausible pinch-time fit: rack-sized mask (t1: good 1500-1780 px, err 0.77-0.97) ...
+CARRY10_RACK_MIN_PX = 700     # Minimum mask area for the rack fit at pinch time.
 CARRY10_RACK_MAX_PX = 2600
-CARRY10_RACK_MAX_ERR = 2.0    # ... fit error (px; foreign masks 22-34) ...
+CARRY10_RACK_MAX_ERR = 2.0    # Maximum rack outline fit error in pixels.
 CARRY10_RACK_MAX_MOVE = 0.02
 CARRY10_RACK_MAX_DYAW = 12.
 CARRY10_INHAND_TRIES = 2     # extra in-hand measures when the fit is not 'ok'
 CARRY10_INHAND_HOLD = 4      # frames before each extra in-hand measure
-CARRY10_FAST = True          # t2: compressed retry when RETRY_LATEST blocks the regular one
+CARRY10_FAST = True          # Use a compressed retry when the regular retry no longer fits the step budget.
 CARRY10_FAST_LATEST = 690
 CARRY10_FAST_END = 760
 CARRY10_FAST_LIFT = 10
@@ -3078,21 +2965,21 @@ def carry10_fast_retry(ctx, geo):
     fast['end_step'] = int(ctx.steps)
 
 STILL10_REV = 't5'
-STILL_MOTION = True         # t1 release motion (else the lpress8 t2 motion)
-STILL_REFIT = True          # t2 left-wrist re-fit applied to the pinch pose (fits are always logged)
+STILL_MOTION = True         # Enable the staged release motion.
+STILL_REFIT = True          # Apply the left-wrist re-fit to the pinch pose; the fit is logged in either mode.
 STILL_LIFT = 0.003          # lower finger lifts the lid tip this far along the jaw normal before the withdraw
 STILL_LIFT_FRAMES = 4
 STILL_HELD_DEPTH = -0.003
 STILL_RISE = 0.03           # straight up at the partial opening once the lower finger is out, then open fully
 STILL_RISE_FRAMES = 5
 STILL_Z = 0.862             # lid top plane for the wrist fit
-STILL_SCORE_MIN = 0.65      # fit contrast (inside - ring) needed at both fits (std 0.72-0.97)
+STILL_SCORE_MIN = 0.65      # Minimum outline contrast between the interior and surrounding ring at both fits.
 STILL_SCORE_MIN_RANDOM = 0.85
 STILL_DEAD = 0.010          # apply the re-fit only if the pinch point moved more than this ...
 STILL_MAX = 0.12            # ... and less than this
 STILL_MAX_YAW = math.radians(40.)
 STILL_ABS = True
-STILL_BIAS = (0.007, 0.003)  # wrist fit - TCP pose on clean std episodes at the pre-pinch fit (x, y)
+STILL_BIAS = (0.007, 0.003)  # Pre-pinch wrist-fit offset relative to the TCP in x and y.
 STILL_ABS_SCORE = 0.85      # stricter contrast for the absolute use
 STILL_ABS_TOL = 0.020       # pinch-point disagreement (fit - bias vs pose) that switches to the fit ...
 STILL_ABS_MAX = 0.10        # ... up to this
@@ -3127,8 +3014,7 @@ def still_stages(ctx, gen):
 
 
 def still_release(ctx, base, q_lid, tool_x, normal):
-    """t1: lift the lid tip a few mm on the partially opened lower finger (off the keyboard), withdraw, rise straight
-    up, then press the lid down and open fully on the way to the clear pose."""
+    """Lift the lid tip on the partially open lower finger, withdraw, and rise before pressing and clearing the lid."""
     rec = ctx.memory.setdefault('still', {})
     ctx.stage = 'lid_release_lift'
     lifted = base+STILL_LIFT*normal
@@ -3255,7 +3141,7 @@ def still_refit(ctx, geo):
         geo['hinge_y'] = float(ct2[1]+LAPTOP_DEPTH/2)
         geo['yaw'] = float(geo['yaw']+da)
         lpr['pose_src'] = str(lpr.get('pose_src'))+'+still'
-    # t3: absolute check of the (moved) TCP pose against the bias-corrected pre-pinch fit
+    # Compare the moved TCP pose with the bias-corrected pre-pinch fit.
     ct = np.array([geo['x_c'], geo['hinge_y']-LAPTOP_DEPTH/2])
     gl = np.array([LAPTOP_HALF_W-GRASP_INSET, LAPTOP_DEPTH/2-GRASP_BACK])
     cf = c2-np.asarray(STILL_BIAS, float)
@@ -3272,7 +3158,7 @@ def still_refit(ctx, geo):
         lpr['pose_src'] = str(lpr.get('pose_src'))+'+abs'
 
 
-# ----------------------------------------------------------------------------- r11 clamp11: first side pinch clamps
+# ----------------------------------------------------------------------------- first side pinch
 CLAMP11_REV = 't0b'
 
 
@@ -3289,20 +3175,19 @@ CLAMP11_REV = 't0b'
 
 
 def clamp11_probe(ctx, actions):
-    """Forward ordinary actions without development instrumentation."""
+    """Yield the supplied actions."""
     for action in actions:
         yield action
 
 
-DESCENT12_REV = 't5'          # default (validation) revision
+DESCENT12_REV = 't5'          # Default descent mode.
 DESCENT12_REVS = dict(t0=('off', False, False, False), t1=('reactive', True, False, False), t2=('yaw', True, False, False),
                       t3=('reactive', True, True, False), t4=('yaw', True, True, False), t5=('reactive', True, True, True))
 DESCENT12_MODE, DESCENT12_SWEEP, DESCENT12_FIX, DESCENT12_V5 = DESCENT12_REVS[DESCENT12_REV]
 
 
 def descent12_select(ctx):
-    """Dev A/B only: a run dir tagged laptop-dev-descent12-<rev> runs that revision (one code digest for all revs);
-    every other run (validation, check) uses the default DESCENT12_REV."""
+    """Select a named descent mode from the run directory, or keep the default."""
     global DESCENT12_REV, DESCENT12_MODE, DESCENT12_SWEEP, DESCENT12_FIX, DESCENT12_V5
     try:
         import os
@@ -3315,9 +3200,9 @@ def descent12_select(ctx):
         record_error(ctx, 'descent12_select', error)
 DESCENT12_YAW = (45., 30.)       # deg, hand yawed about the vertical toward -fwd (away from +x/+y clutter); fallback
 DESCENT12_GRIP = 0.55
-DESCENT12_OUT = 0.05             # t1/t2 yawed outboard descent point along -d
+DESCENT12_OUT = 0.05             # Offset the yawed descent point along the negative finger axis.
 DESCENT12_OUT_X = 0.085
-DESCENT12_LAG_IN = 0.020         # fix, reactive: |TCP - pinch point| after the in-move + settle above this = blocked
+DESCENT12_LAG_IN = 0.020         # Maximum TCP error after the settled in-move before retrying.
 DESCENT12_PAD = 0.020            # finger pad half width for the yaw-aware stand clamp
 DESCENT12_MAX_SHIFT = 0.012      # larger yaw stand-clamp shift -> next (smaller) yaw / no yaw
 DESCENT12_LAG_Z = 0.025          # TCP this far above the target after the descent (+2 frames) or the in-move = blocked
@@ -3325,12 +3210,12 @@ DESCENT12_RISE = 0.08            # retry: straight up from the stalled TCP befor
 DESCENT12_DIP = 0.04             # sweep: TCP dips this far below min(start, end) z ...
 DESCENT12_LOW = TABLE_Z+0.025    # ... or a link3-6 collision sphere bottom below this -> via-high joint move
 DESCENT12_VIA = (0.12, 0.22)     # via heights above max(start z, chain[0] z)
-DESCENT12_YAW5 = (45., 35., 25.)  # v5 retry yaw candidates (largest whose finger footprint clears the measured rack)
+DESCENT12_YAW5 = (45., 35., 25.)  # Retry yaw candidates in order; test each finger footprint against the measured rack.
 DESCENT12_GRIP5 = 0.8
 DESCENT12_RACK_HALF = (0.0685, 0.0265)   # rack footprint half sizes (rack frame x along geo rack_yaw)
 DESCENT12_FINGER_R = 0.015       # finger / link8 footprint radius about the tool axis
 DESCENT12_RACK_CLEAR = 0.008
-DESCENT12_SPLITS = ((3, 4, 5), (0, 1, 2), (0,), (1, 2), (0, 3, 4, 5), (1, 2, 3, 4, 5))  # v5: joints moved first
+DESCENT12_SPLITS = ((3, 4, 5), (0, 1, 2), (0,), (1, 2), (0, 3, 4, 5), (1, 2, 3, 4, 5))  # Joint subsets to move first when crossing IK branches.
 
 
 def descent12_rack(ctx):
@@ -3489,9 +3374,8 @@ def descent12_walk(ctx, arm, joints, p0, p1, q):
 
 
 def descent12_joint_approach5(ctx, arm, joints0, p0, q0, grip, rec):
-    """v5 IK-safe branch change: if the linear joint sweep start -> joints0 dips, try (at the start pose and at the via
-    heights) moving joint subsets first (DESCENT12_SPLITS); the best path whose sweep passes is used, else stay in the
-    measured branch (Cartesian move to chain[0]) instead of the dipping flip."""
+    """Choose a joint-subset or raised path for changing IK branches without dipping.
+    If no such sweep clears the table, approach chain[0] in the measured branch."""
     plan = None
     try:
         start = np.asarray(ctx.state[arm+'_arm_joint_state'], float).copy()
@@ -3683,7 +3567,7 @@ def descent12_in(ctx, arm, d12):
         record_error(ctx, 'descent12_close', error)
 
 
-# ----------------------------------------------------------------------------- r12 reclose12: lid / laptop before the pinch
+# ----------------------------------------------------------------------------- lid regrasp
 RECLOSE12_REV = 't1'
 RECLOSE12_REGRASP = True
 RECLOSE12_EMPTY = 0.006
@@ -3738,7 +3622,7 @@ def reclose12_regrasp(ctx, arm, geo, p_cur, q_cur, x_cur, theta, knots, r, rec, 
 
 
 def reclose12_close_lid(ctx, geo):
-    """close_lid (front7 t3) + reclose12: t1 jaw-echo regrasp, t2 slow parallel arc (see RECLOSE12_*)."""
+    """Close the lid along the arc, with optional jaw-feedback regrasp and parallel-arm motion."""
     arm = 'right'
     start_angle = geo.get('lid_angle', ARC_START_DEG)
     variants = front_variants(geo, start_angle)
@@ -3818,31 +3702,29 @@ def reclose12_close_lid(ctx, geo):
 
 
 def reclose12_probe(ctx, actions):
-    """Forward ordinary actions without development instrumentation."""
+    """Yield the supplied actions."""
     for action in actions:
         yield action
 
 
-# ----------------------------------------------------------------------------- r13 pinch13: empty first side pinch
-PINCH13_REV = 't4'            # default (validation) revision
-PINCH13_REVS = dict(t0=dict(), t1=dict(repush=True), t2=dict(repinch=True), t3=dict(repush=True, repinch=True, safe=True, bias=True),
-                    t4=dict(repush=True, safe=True, bias=True, keepyaw=True))
+# ----------------------------------------------------------------------------- side-pinch recovery
+PINCH13_REV = 't4'            # Default side-pinch mode.
+PINCH13_REVS = dict(t0=dict(), t1=dict(repush=True), t2=dict(repinch=True), t3=dict(repush=True, repinch=True, safe=True),
+                    t4=dict(repush=True, safe=True, keepyaw=True))
 PINCH13_SCORE = 0.85          # wrist-fit contrast needed to act on a wide fit (= STILL_ABS_SCORE)
 PINCH13_MAX_YAW = math.radians(40.)
-PINCH13_MIN_OV = 0.020        # fitted pinch overhang below this -> re-push (t0 empties: push stalled, ov -0.13..0.0)
+PINCH13_MIN_OV = 0.020        # Minimum fitted overhang before the side pinch; re-push below this value.
 PINCH13_PUSH_OUT = 0.040      # re-push start this far outside the fitted -x side edge
 PINCH13_PUSH_MIN = 0.030
 PINCH13_PUSH_MAX = 0.170
 PINCH13_FIT_TOL = 0.020       # take a confident wide fit when its pinch point is this far from the pose
 PINCH13_TILTS = (45., 60., 35.)
-PINCH13_BIAS = (0.002, 0.0)
-PINCH13_PUSH_Z = 0.861        # t3: re-push TCP z (t1 .857: finger tip .8445 under the .847 base edge, wedged + tipped)
+PINCH13_PUSH_Z = 0.861        # TCP height for the re-push.
 PINCH13_BACK = 0.030
 
 
 def pinch13_select(ctx):
-    """Dev A/B only: a run dir tagged laptop-dev-pinch13-<rev>- runs that revision (one file for all revs); every
-    other run (validation, check) uses the default PINCH13_REV."""
+    """Select a named side-pinch mode from the run directory, or keep the default."""
     global PINCH13_REV
     try:
         import os
@@ -3857,10 +3739,6 @@ def pinch13_select(ctx):
 
 def pinch13_on(key):
     return bool(PINCH13_REVS.get(PINCH13_REV, {}).get(key))
-
-
-def pinch13_bias():
-    return np.asarray(PINCH13_BIAS if pinch13_on('bias') else STILL_BIAS, float)
 
 
 def pinch13_priors(ctx, geo):
@@ -3913,14 +3791,370 @@ def pinch13_fit(ctx, geo, key, reuse=None):
     return dict(f, src=name) if ok else None
 
 
-def pinch13_overhang(geo, c, yaw):
-    """Pinch-point overhang (as pinch_and_store) and the push along the laptop's own +x to the PUSH_OVERHANG target."""
-    back = float(geo.get('grasp_back', GRASP_BACK))
-    stand_edge = float(geo.get('stand_x', PRIOR['stand_x']))+STAND_HALF_X
-    gx = float(c[0]+(still_rot(yaw) @ np.array([LAPTOP_HALF_W-GRASP_INSET, LAPTOP_DEPTH/2-back]))[0])
-    ov = gx+GRASP_INSET*math.cos(yaw)-stand_edge
-    need = (stand_edge+PUSH_OVERHANG-float(c[0])-LAPTOP_HALF_W*math.cos(yaw))/max(math.cos(yaw), 0.7)
-    return float(ov), float(need)
+def pinch_slab_edges(ctx, geo, camera):
+    """Find both outboard boundaries of the dark support surface in one synchronized image."""
+    if camera not in ctx.vision:
+        return [], []
+    rgb = np.ascontiguousarray(ctx.vision[camera]['color'][..., :3], dtype=np.uint8)
+    h, w = rgb.shape[:2]
+    origin, rotation, fx, fy = ctx.perception.camera_geometry(camera, ctx.state, (h, w))
+    detection = cv2.createLineSegmentDetector().detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))[0]
+    if detection is None:
+        return [], []
+    uv = detection[:, 0].reshape(-1, 2, 2)
+    uv = uv[np.linalg.norm(uv[:, 1]-uv[:, 0], axis=1) > 9.]
+    if not len(uv):
+        return [], []
+    rays = np.dstack(((uv[:,:,0]-w/2)/fx, -(uv[:,:,1]-h/2)/fy, -np.ones(uv.shape[:2]))) @ rotation.T
+    sample_id = (int(ctx.steps), camera)
+    def candidates(reference, sign):
+        height, yaw, half_depth = STAND_TOP_Z, 0., .16
+        # The pose prior gates the search; only measured line coordinates enter the result.
+        good_rays = np.all(rays[:,:,2] < -0.05, axis=1)
+        distance = np.divide(height-origin[2], rays[:,:,2], out=np.zeros(rays.shape[:2]),
+                             where=np.abs(rays[:,:,2]) > 1e-6)
+        ends = origin + rays*distance[:,:,None]
+        delta = ends[:,1,:2]-ends[:,0,:2]
+        slope = np.divide(delta[:,0], delta[:,1], out=np.full(len(delta), np.inf),
+                          where=np.abs(delta[:,1]) > .012)
+        with np.errstate(invalid='ignore'):
+            at_y = ends[:,0,0] + slope*(reference[1]-ends[:,0,1])
+        center = ends[:,:,:2].mean(axis=1)
+        usable = (good_rays & np.all(distance > 0., axis=1) & (np.abs(at_y-reference[0]) < .065)
+                  & (np.abs(np.arctan(slope) + yaw) < math.radians(20.))
+                  & (np.abs(center[:,1]-reference[1]) < half_depth)
+                  & (np.abs(delta[:,1]) < 2.4*half_depth))
+        result = []
+        for i in np.flatnonzero(usable):
+            # Check inside/outside colour on both sides, along the visible part of the line.
+            probe = ends[i,0] + np.array([.2, .4, .6, .8])[:,None]*(ends[i,1]-ends[i,0])
+            normal = np.array([1., -slope[i], 0.])
+            normal /= np.linalg.norm(normal)
+            probes = np.concatenate([probe-sign*.006*normal, probe+sign*.006*normal])
+            local = (probes-origin) @ rotation
+            pixels = np.rint(np.column_stack((w/2-fx*local[:,0]/local[:,2],
+                                              h/2+fy*local[:,1]/local[:,2]))).astype(int)
+            if np.any(pixels < 0) or np.any(pixels >= [w,h]):
+                continue
+            if camera != 'cam_head' and np.any((pixels[:,1] > h*.48) &
+                    (np.abs(pixels[:,0]-w/2) < (pixels[:,1]-h*.48)*.55+15)):
+                continue
+            inner, outer = np.split(rgb[pixels[:,1], pixels[:,0]].astype(float), 2)
+            contrast = np.max(np.abs(inner-outer), axis=1)
+            material = (inner.max(axis=1)<95) & (outer.max(axis=1)>inner.max(axis=1)+15)
+            if np.count_nonzero(material & (contrast>20)) < 3:
+                continue
+            intercept = float(ends[i,0,0]-slope[i]*ends[i,0,1])
+            result.append((sample_id, np.asarray(origin), float(slope[i]), intercept, abs(delta[i,1])))
+        return result
+
+    sy = float(geo['hinge_y'])-LAPTOP_DEPTH/2
+    cx = float(geo['stand_x'])
+    return candidates((cx-STAND_HALF_X, sy), -1), candidates((cx+STAND_HALF_X, sy), 1)
+
+
+def pinch_slab_observe(ctx, geo):
+    observations = getattr(ctx, '_pinch_slab', [])
+    y = float(geo['hinge_y']-LAPTOP_DEPTH/2)
+    for camera in ('cam_head','cam_left_wrist','cam_right_wrist'):
+        left, right = pinch_slab_edges(ctx, geo, camera)
+        for key, eye, rs, rb, rl in right:
+            for _, _, ls, lb, ll in left:
+                slope = (rs+ls)/2
+                width = ((rs-ls)*y+rb-lb)/math.sqrt(1+slope*slope)
+                if abs(width-2*STAND_HALF_X)>.025 or abs(math.atan(rs)-math.atan(ls))>.18:
+                    continue
+                # Balance both visible edges; fitting the known width suppresses
+                # the side wall and its shadow when the surface ends are short.
+                strength = min(rl,ll)/(1+abs(width-2*STAND_HALF_X)/.008)
+                if strength>.008:
+                    b = (rb + lb + 2*STAND_HALF_X*math.sqrt(1+slope*slope))/2
+                    observations.append((key,eye,slope,b,strength))
+    ctx._pinch_slab = observations
+
+
+def pinch_edge_consensus(lines, y, multiview):
+    """Fuse spatially agreeing segments, with at most one vote per camera and time."""
+    best = None
+    for _, _, slope, intercept, _ in lines:
+        group = {}
+        for key, origin, s, b, length in lines:
+            if abs((s-slope)*y+b-intercept) > .009 or abs(np.arctan(s)-np.arctan(slope)) > .13:
+                continue
+            if key not in group or group[key][3] < length:
+                group[key] = (origin, s, b, length)
+        if multiview and len({frame for frame, _ in group}) < 2:
+            continue
+        votes = list(group.values())
+        baseline = max(np.linalg.norm(a[0]-b[0]) for a in votes for b in votes)
+        cameras = {camera for _, camera in group}
+        if multiview and (len(cameras) < 2 or baseline < .04):
+            continue
+        if not multiview and 'cam_head' not in cameras and baseline < .04:
+            continue
+        weights = np.array([v[3] for v in votes])
+        quality = (len(cameras), weights.sum())
+        if best is None or quality > best[0]:
+            params = np.average(np.array([(s,b) for _,s,b,_ in votes]), axis=0, weights=weights)
+            best = quality, params
+    return None if best is None else best[1]
+
+
+def pinch_lid_marks(view):
+    """Find small dark marks surrounded by smooth, contrasting cover material."""
+    rgb, origin, rotation, fx, fy = view
+    h,w=rgb.shape[:2]
+    dark = np.ascontiguousarray((rgb.max(axis=2)<48).astype(np.uint8))
+    n, labels, stats, centroids = cv2.connectedComponentsWithStats(dark,8)
+    result=[]
+    for i,(x,y,width,height,area) in enumerate(stats[1:],1):
+        if area<12 or width<3 or height<3 or min(x,y)<3 or x+width>w-3 or y+height>h-3:
+            continue
+        if not .32 < area/(width*height) or max(width,height)>max(h,w)*.14:
+            continue
+        pixels=np.array([centroids[i], [x,y], [x+width,y+height]])
+        rays=np.column_stack(((pixels[:,0]-w/2)/fx,-(pixels[:,1]-h/2)/fy,-np.ones(3))) @ rotation.T
+        if np.any(rays[:,2]>-.12):continue
+        world=origin+rays*((STILL_Z-origin[2])/rays[:,2,None])
+        diameter=np.linalg.norm(world[2,:2]-world[1,:2])
+        if not .005 < diameter < .038:continue
+        pad=max(2,int(.22*max(width,height)))
+        xa,ya=max(x-pad,0),max(y-pad,0)
+        xb,yb=min(x+width+pad,w),min(y+height+pad,h)
+        patch=rgb[ya:yb,xa:xb]
+        rim=np.ones(patch.shape[:2],bool)
+        rim[y-ya:y-ya+height,x-xa:x-xa+width]=False
+        color=np.median(patch[rim],axis=0)
+        if color.max()<60 or np.median(np.max(np.abs(patch[rim]-color),axis=1))>22:
+            continue
+        result.append((world[0,:2],color,area))
+    return result
+
+def pinch_match_marks(cameras, lo, hi):
+    """Triangulate matching cover features to set the observation plane and measure its appearance."""
+    observations={}
+    for camera,samples in cameras.items():
+        view=samples[-1]
+        marks=[]
+        for xy,color,area in pinch_lid_marks(view):
+            if np.all((xy>lo)&(xy<hi)):
+                ray=np.r_[xy, STILL_Z]-view[1]
+                ray/=np.linalg.norm(ray)
+                marks.append((xy,color,area,ray,view[1]))
+        observations[camera]=marks
+    best=None
+    for marks in observations.values():
+        for seed,_,_,_,_ in marks:
+            matches={}
+            for camera,others in observations.items():
+                near=[m for m in others if np.linalg.norm(m[0]-seed)<LAPTOP_DEPTH/4]
+                if near:
+                    matches[camera]=max(near,key=lambda m:m[2])
+            if len(matches)<2: continue
+            projections=[np.eye(3)-np.outer(m[3],m[3]) for m in matches.values()]
+            normal=sum(projections)
+            if np.linalg.cond(normal)>100: continue
+            pt=np.linalg.solve(normal,sum(P@m[4] for P,m in zip(projections,matches.values())))
+            distances=[np.linalg.norm(P@(pt-m[4])) for P,m in zip(projections,matches.values())]
+            if max(distances)>.008 or abs(pt[2]-STILL_Z)>LAPTOP_DEPTH/4: continue
+            quality=(len(matches),min(m[2] for m in matches.values()),-max(distances))
+            if best is None or quality>best[0]:
+                best=quality,pt,{k:m[1] for k,m in matches.items()}
+    return (None,{}) if best is None else best[1:]
+
+
+def pinch_views(ctx):
+    views = {}
+    for camera in ('cam_head', 'cam_left_wrist', 'cam_right_wrist'):
+        if camera in ctx.vision:
+            image = np.asarray(ctx.vision[camera]['color'][..., :3], np.uint8)
+            origin, rotation, fx, fy = ctx.perception.camera_geometry(camera, ctx.state, image.shape)
+            views[camera] = (image.copy(), np.array(origin), np.array(rotation), fx, fy)
+    return int(ctx.steps), views
+
+
+def pinch_rectified(view, xyz):
+    """Rectify the image onto the lid plane using the camera pose of this exposure."""
+    image, origin, rotation, fx, fy = view
+    local = (xyz-origin) @ rotation
+    h, w = image.shape[:2]
+    z = np.where(local[:,:,2] < -.015, local[:,:,2], np.nan)
+    u, v = w/2-fx*local[:,:,0]/z, h/2+fy*local[:,:,1]/z
+    valid = (u>=1) & (v>=1) & (u<w-2) & (v<h-2)
+    rgb = cv2.remap(image, np.where(valid,u,-1).astype('f'), np.where(valid,v,-1).astype('f'), cv2.INTER_LINEAR)
+    return rgb.astype('f'), valid
+
+
+def pinch_side_scores(rgb, valid, axis, sign, half_span, center_offset, spacing, material):
+    """Score an oriented rim from colour change across it and uniform material just inside it."""
+    inner = np.roll(rgb, sign*2, axis=axis)
+    deep = np.roll(rgb, sign*4, axis=axis)
+    outer = np.roll(rgb, -sign*2, axis=axis)
+    contrast = np.linalg.norm(inner-outer, axis=2)
+    texture = np.linalg.norm(inner-deep, axis=2)
+    score = np.clip((contrast-.65*texture)/80., 0., 1.)
+    # The planar cover reflects ambient light; both light and dark finishes are valid.
+    score *= np.clip(inner.max(axis=2)/35., 0., 1.)
+    if material is not None:
+        distance = np.max(np.abs(inner-material), axis=2)
+        score *= np.clip(1.4-distance/70., 0., 1.)
+    mask = valid & np.roll(valid,sign*4,axis=axis) & np.roll(valid,-sign*2,axis=axis)
+    if axis == 0:
+        mask[:4,:] = False
+        mask[-4:,:] = False
+    else:
+        mask[:,:4] = False
+        mask[:,-4:] = False
+    size = 2*int(.82*half_span/spacing)+1
+    kernel = (size,1) if axis == 0 else (1,size)
+    def average(array):
+        return cv2.boxFilter(array.astype('f'), -1, kernel, borderType=cv2.BORDER_CONSTANT)
+    seen = average(mask)
+    edge = average(score*mask)/np.maximum(seen, .35)
+    edge[seen < .30] = 0
+    offset = sign*int(round(center_offset/spacing))
+    out = np.roll(edge, -offset, axis=axis)
+    index = [slice(None), slice(None)]
+    index[axis] = slice(-offset,None) if offset>0 else slice(None,-offset)
+    out[tuple(index)] = 0
+    return out
+
+
+def pinch_cover_contrast(rgb, valid, material, spacing):
+    """Check that the proposed footprint encloses observed cover colour instead of background."""
+    if material is None:
+        return np.zeros(valid.shape, dtype='f')
+    diff = np.max(np.abs(rgb-material), axis=2)
+    membership = np.clip(1.35-diff/65., 0., 1.)*valid
+    half = np.array([LAPTOP_HALF_W, LAPTOP_DEPTH/2])
+    def box_sum(values, margin):
+        kernel = tuple(2*np.rint((half+margin)/spacing).astype(int)+1)
+        return cv2.boxFilter(values.astype('f'),-1,kernel,normalize=False,borderType=cv2.BORDER_CONSTANT)
+    inner = box_sum(membership, -.006)
+    seen = box_sum(valid, -.006)
+    outer = box_sum(membership, .019)-box_sum(membership, .004)
+    ring = box_sum(valid, .019)-box_sum(valid, .004)
+    return np.maximum(0.,inner/np.maximum(seen,150.) - outer/np.maximum(ring,100.))
+
+
+def pinch_lid_pose(frames, geo, seeds):
+    """Register the physical cover rectangle to edge evidence from independent optical centers."""
+    cameras = {}
+    for step, views in frames:
+        for camera, view in views.items():
+            cameras.setdefault(camera, []).append(view)
+    if len({step for step,_ in frames}) < 2 or len(cameras) < 2:
+        return None
+    entries = list(cameras)
+    if max(np.linalg.norm(cameras[a][-1][1]-cameras[b][-1][1]) for a in entries for b in entries) < .04:
+        return None
+    # Center bounds are the union of the observed/pushed poses and a physical half-width.
+    # They gate the search only. Neither coordinates nor residuals from a seed are scores.
+    seeds = np.array(seeds, float)
+    lo = seeds[:,:2].min(axis=0) - [LAPTOP_HALF_W,.075]
+    hi = seeds[:,:2].max(axis=0) + [LAPTOP_HALF_W,.075]
+    mark, materials = pinch_match_marks(cameras, lo, hi)
+    height = STILL_Z
+    if mark is not None:
+        height = mark[2]
+        lo = np.maximum(lo, mark[:2]-[LAPTOP_HALF_W*.72,LAPTOP_DEPTH*.4])
+        hi = np.minimum(hi, mark[:2]+[LAPTOP_HALF_W*.72,LAPTOP_DEPTH*.4])
+    mid = (lo+hi)/2
+    base_yaw = float(geo['yaw'])
+    spacing = .003
+    radius = float(np.linalg.norm(hi-lo)/2 + np.hypot(LAPTOP_HALF_W,LAPTOP_DEPTH/2)+.02)
+    coord = np.arange(-radius, radius+spacing, spacing)
+    x, y = np.meshgrid(coord, coord)
+    local = np.dstack((x,y))
+    def at_angle(yaw):
+        xy = local @ still_rot(yaw).T + mid
+        xyz = np.dstack((xy, np.full(x.shape, height)))
+        scores, cover = [], []
+        for name, samples in cameras.items():
+            rects = [pinch_rectified(view, xyz) for view in samples]
+            # Repeated exposures in the same optical pose count as one camera vote.
+            rgb = np.median(np.stack([a for a,_ in rects]), axis=0).astype('f')
+            valid = np.logical_and.reduce([b for _,b in rects])
+            sides = [pinch_side_scores(rgb,valid,axis,sign,span,offset,spacing,materials.get(name))
+                     for axis,span,offset in ((1,LAPTOP_DEPTH/2,LAPTOP_HALF_W),(0,LAPTOP_HALF_W,LAPTOP_DEPTH/2))
+                     for sign in (-1,1)]
+            scores.append(sides)
+            cover.append(pinch_cover_contrast(rgb, valid, materials.get(name), spacing))
+        scores = np.asarray(scores)
+        ranked = np.sort(scores,axis=0)
+        best_side = ranked[-1]
+        # Two parallel edges identify one coordinate. Both orientations must be
+        # supported, and independent cameras must observe part of the rectangle.
+        supported = ((best_side[:2].max(axis=0)>.38) & (best_side[2:].max(axis=0)>.38) &
+                     ((best_side>.34).sum(axis=0)>=3) & ((scores.max(axis=1)>.42).sum(axis=0)>=2) &
+                     np.all((xy>=lo)&(xy<=hi),axis=2))
+        if mark is None:
+            # Without a triangulated material cue, require a complete rectangle
+            # and independent support for two sides before acting on its pose.
+            supported &= (best_side.min(axis=0)>.30) & ((ranked[-2]>.34).sum(axis=0)>=2)
+        quality = best_side.sum(axis=0)+.65*ranked[-2].sum(axis=0)+2*np.sum(cover,axis=0)
+        quality[~supported] = -1.
+        v,u = np.unravel_index(quality.argmax(),quality.shape)
+        return float(quality[v,u]), xy[v,u], yaw, scores[:,:,v,u]
+    fits = [at_angle(a) for a in base_yaw+np.radians(np.arange(-32.,33.,4.))]
+    best = max(fits,key=lambda item:item[0])
+    if best[0] <= 0:
+        return None
+    quality, center, yaw, scores = max([best]+[at_angle(best[2]+math.radians(i)) for i in (-2.,-1.,1.,2.)],
+                                      key=lambda item:item[0])
+    detail = dict(lid_source='triangulated_mark_and_outline' if mark is not None else 'outline_only',
+                  lid_plane_z=round(float(height),4), frame_steps=[step for step,_ in frames],
+                  side_order=['left','right','front','back'],
+                  side_scores={k:row.round(2).tolist() for k,row in zip(cameras,scores)})
+    return quality, center, yaw, detail
+
+
+
+
+def pinch_overhang_measure(ctx, geo, fit, rec):
+    """Measure the two visible edges at the actual pinch orientation; the robot only supplies search seeds."""
+    seeds = [[geo['x_c'], geo['hinge_y']-LAPTOP_DEPTH/2, geo['yaw']]]
+    for _, x, y, angle in pinch13_priors(ctx, geo):
+        seeds.append([x, y, angle])
+    if fit is not None:
+        seeds.append([fit['x'],fit['y'],fit['yaw']])
+    # The intended position after the first push is another coarse search region.
+    # Its edge is never returned as a measurement.
+    goal_center = geo['stand_x'] + STAND_HALF_X + PUSH_OVERHANG - LAPTOP_HALF_W
+    seeds.append([goal_center, seeds[0][1], geo['yaw']])
+    frames = []
+    def capture():
+        frames.append(pinch_views(ctx))
+        pinch_slab_observe(ctx, geo)
+    capture()
+    yield from ctx.hold(1)
+    capture()
+    body = pinch_lid_pose(frames, geo, seeds)
+    if body is None:
+        rec['measurement'] = 'laptop_unresolved'
+        return None
+    quality, center, yaw, detail = body
+    rec.update(lid_pose_score=round(quality,3), **detail)
+    support = pinch_edge_consensus(ctx._pinch_slab, center[1], multiview=False)
+    if support is None:
+        rec['measurement'] = 'slab_unresolved'
+        return None
+    normal = np.array([math.cos(yaw), math.sin(yaw)])
+    rim_center = center + LAPTOP_HALF_W*normal
+    pinch = rim_center + (LAPTOP_DEPTH/2-geo.get('grasp_back', GRASP_BACK))*np.array([-normal[1],normal[0]])
+    gap = float(pinch[0]-np.polyval(support, pinch[1]))
+    mid_gap = rim_center[0]-np.polyval(support, rim_center[1])
+    need = float((PUSH_OVERHANG-mid_gap)/max(.7,normal[0]-support[0]*normal[1]))
+    geo['pinch_slab_line'] = support.tolist()
+    rec.update(measurement='rgb_edges', support_line=support.tolist())
+    return center, yaw, gap, need
+
+
+def pinch_slab_x(geo, y):
+    line = geo.get('pinch_slab_line')
+    if line is not None:
+        return float(np.polyval(line, y))
+    return float(geo.get('stand_x', PRIOR['stand_x']))+STAND_HALF_X
 
 
 def pinch13_set(geo, c, yaw):
@@ -4017,32 +4251,32 @@ def pinch13_repush(ctx, geo, c, yaw, need, rec):
         yield from ctx.home('left', duration=16, grip=1.0)
         return False
     try:
-        b = pinch13_bias()
-        f = still_fit(ctx, (float(c_new[0]+b[0]), float(c_new[1]+b[1]), float(yaw)))
+        f = still_fit(ctx, (float(c_new[0]), float(c_new[1]), float(yaw)))
         rp['fit'] = None if f is None else [f['score'], f['x'], f['y'], round(math.degrees(f['yaw']), 1)]
-        if f is not None and f['score'] >= PINCH13_SCORE and abs(f['yaw']) < PINCH13_MAX_YAW:
-            pinch13_apply(geo, np.array([f['x'], f['y']])-pinch13_bias(), float(f['yaw']), rp)
+        measured = yield from pinch_overhang_measure(ctx, geo, f, rp)
+        if measured is not None:
+            center, angle, _, _ = measured
+            pinch13_apply(geo, center, angle, rp)
     except Exception as error:
         record_error(ctx, 'pinch13_refit', error)
     return True
 
 
 def pinch13_precheck(ctx, geo):
-    """t1: before the first pinch, fit the laptop from several priors; a short fitted overhang -> re-push it with
-    the left arm (and press again), else take a confident disagreeing fit."""
+    """Fit the laptop from several priors before the first pinch. Re-push a short overhang or take a confident updated fit."""
     rec = ctx.memory.setdefault('pinch13', {})
     lp = getattr(ctx, '_lpress', None)
     if not lp or not lp.get('active'):
         rec['pre'] = 'no_press'
         return
     f = pinch13_fit(ctx, geo, 'pre', reuse=(getattr(ctx, '_still', None) or {}).get('pinch'))
-    if f is None:
-        rec['pre'] = 'no_fit'
+    pre = rec['pre'] = {}
+    measured = yield from pinch_overhang_measure(ctx, geo, f, pre)
+    if measured is None:
+        pre.setdefault('measurement', 'no_fit')
         return
-    c = np.array([f['x'], f['y']])-pinch13_bias()
-    yaw = float(f['yaw'])
-    ov, need = pinch13_overhang(geo, c, yaw)
-    rec['pre'] = dict(ov=round(ov, 4), need=round(need, 4), c=c.round(4).tolist(), yaw_deg=round(math.degrees(yaw), 1))
+    c, yaw, ov, need = measured
+    pre.update(ov=round(ov, 4), need=round(need, 4), c=c.round(4).tolist(), yaw_deg=round(math.degrees(yaw), 1))
     pushed = False
     if ov < PINCH13_MIN_OV:
         pushed = yield from pinch13_repush(ctx, geo, c, yaw, need, rec)
@@ -4053,8 +4287,7 @@ def pinch13_precheck(ctx, geo):
 
 
 def pinch13_repinch(ctx, geo, grasp, q_g, jaw_width):
-    """t2: empty first close -> open, rise clear, wide fit (re-push if short), re-plan the side pinch from the fitted
-    pose (descent12 yaw pick) and close once more.  Stages stay pinch_approach*/pinch_close: the press is kept."""
+    """After an empty close, rise, refit the laptop, and retry the side pinch while maintaining the lid press."""
     rec = ctx.memory.setdefault('pinch13', {})
     w = float(ctx.memory.get('pinch_width', 1.0))
     rec['first_pw'] = round(w, 4)
@@ -4067,12 +4300,12 @@ def pinch13_repinch(ctx, geo, grasp, q_g, jaw_width):
         yield from ctx.grip(arm, 1.0, duration=6)
         yield from ctx.move(arm, np.asarray(grasp, float)+[0.06, 0., 0.11], q_g, 1.0, 12)
         f = pinch13_fit(ctx, geo, 're')
-        if f is not None:
-            c = np.array([f['x'], f['y']])-pinch13_bias()
-            yaw = float(f['yaw'])
-            ov, need = pinch13_overhang(geo, c, yaw)
-            rec['re'] = dict(ov=round(ov, 4), need=round(need, 4), c=c.round(4).tolist(),
-                             yaw_deg=round(math.degrees(yaw), 1))
+        retry = rec['re'] = {}
+        measured = yield from pinch_overhang_measure(ctx, geo, f, retry)
+        if measured is not None:
+            c, yaw, ov, need = measured
+            retry.update(ov=round(ov, 4), need=round(need, 4), c=c.round(4).tolist(),
+                         yaw_deg=round(math.degrees(yaw), 1))
             lp = getattr(ctx, '_lpress', None)
             pushed = False
             if ov < PINCH13_MIN_OV and lp and lp.get('active'):
@@ -4085,7 +4318,7 @@ def pinch13_repinch(ctx, geo, grasp, q_g, jaw_width):
         back = float(geo.get('grasp_back', GRASP_BACK))
         g0 = centre+R @ np.array([LAPTOP_HALF_W-GRASP_INSET, LAPTOP_DEPTH/2-back, 0.])
         g0[2] = CLAMSHELL_Z
-        stand_edge = float(geo.get('stand_x', PRIOR['stand_x']))+STAND_HALF_X
+        stand_edge = pinch_slab_x(geo, g0[1])
         g0 = g0+max(0., stand_edge+STAND_CLEAR-float(g0[0]))/max(float(edge[0]), 0.5)*edge
         pick = descent12_pick(g0, edge, fwd, stand_edge, descent12_rack(ctx), rec.setdefault('pick', {}))
         if pick is not None:
@@ -4112,15 +4345,15 @@ def pinch13_repinch(ctx, geo, grasp, q_g, jaw_width):
         rec['repinch'] = 'error'
         return None
 
-# ----------------------------------------------------------------------------- r13 store13: held laptop -> stored
-STORE13_REV = 't1'            # default (validation) revision
+# ----------------------------------------------------------------------------- storage of the held laptop
+STORE13_REV = 't1'            # Default storage mode.
 STORE13_REVS = dict(t0={}, t1=dict(low_tilt=True, fit_prior=True), t2=dict(low_tilt=True, arc=True),
                     t3=dict(low_tilt=True, fit_prior=True, arc=True))
-STORE13_LOW_TILT_MAX = 40.     # t1/t2: level-hanging fit acceptance (seat11-t1): tilt window 0..this ...
+STORE13_LOW_TILT_MAX = 40.     # Maximum tilt for accepting a level-hanging fit.
 STORE13_LOW_TOL = 0.02         # ... lowest point within [model+PRIOR_DH-tol, model+tol] of the swing model
-STORE13_FIT_SHORT = 0.06       # t1: partial outline (short side in [this, INHAND_SHORT[0])) keeps its fitted tilt ...
+STORE13_FIT_SHORT = 0.06       # Retain the fitted tilt for partial outlines with a short side below INHAND_SHORT[0].
 STORE13_FIT_SHIFT = (-0.009, 0.011)
-STORE13_ARC_FROM = 0.4         # t2: camera check after each levelling waypoint from this fraction of the arc on
+STORE13_ARC_FROM = 0.4         # Start checking the camera after this fraction of the levelling arc.
 STORE13_ARC_TILT = 6.          # ... a held laptop seen at most this tilt ...
 STORE13_ARC_HIGH = 0.905       # ... with its top at least this high (seated top ~0.896) is lowered:
 STORE13_TOP_GOAL = 0.896       # TCP down by top - goal + press
@@ -4130,8 +4363,7 @@ STORE13 = {}                  # active revision flags (store13_select)
 
 
 def store13_select(ctx):
-    """Dev A/B only (as descent12_select): a run dir tagged laptop-dev-store13-<rev>- runs that revision; every other
-    run (validation, check) uses the default STORE13_REV."""
+    """Select a named storage mode from the run directory, or keep the default."""
     global STORE13_REV
     try:
         import os
@@ -4154,7 +4386,7 @@ def store13_select(ctx):
 
 
 def store13_probe(ctx, actions):
-    """Forward ordinary actions without development instrumentation."""
+    """Yield the supplied actions."""
     for action in actions:
         yield action
 

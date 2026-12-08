@@ -1,8 +1,10 @@
-"""Record only the observation and emitted actions at the policy boundary."""
+"""Write standard toast diagnostic snapshots from public observations."""
 import json
 from pathlib import Path
 import numpy as np
 from PIL import Image
+
+from ....core.observation import restrict_public_observation
 
 
 def plain(value):
@@ -18,6 +20,8 @@ def plain(value):
 
 
 def snapshot(obs, folder):
+    """Apply the public schema even when an offline caller supplies a raw observation."""
+    obs = restrict_public_observation(obs)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     for name, camera in obs.get("vision", {}).items():

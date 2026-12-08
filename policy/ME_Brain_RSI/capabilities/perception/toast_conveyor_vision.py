@@ -423,11 +423,8 @@ def held_bread_view(ctx, arm="left"):
                 rotation=rotation, fx=fx, fy=fy, centre=np.asarray(image.shape[1::-1]) / 2)
 
 
-# A secondary load check compares a real exposed bread template with held
-# and world-stationary motion hypotheses. Public camera geometry bounds4mm
-# relative contact compliance; constrained affine registration handles small
-# perspective changes. Development RGB pairs calibrated correlation>=.85 and
-# held advantage>=.10. Native task success must be established separately.
+# Compare held and stationary bread templates in wrist RGB. Bound the affine
+# registration to allow small perspective changes and contact compliance.
 def _direct_template_reference(ctx,arm,centre,identity_mask):
  from ..motion import quat_matrix
  if identity_mask is None:return None
@@ -1121,8 +1118,7 @@ def receiver_texture_view(ctx, expected_offset, expected_frame):
     roi = np.zeros_like(bread)
     cv2.fillConvexPoly(roi, np.rint(hull).astype(int), 255)
     roi = cv2.erode(roi, np.ones((7, 7), np.uint8))
-    # Keep the same central aperture used by the original load test. CAD and
-    # RGB must agree here; finger or rack pixels outside it supply no features.
+    # Restrict texture features to the central aperture where CAD and RGB agree.
     roi[:, :int(width * .453)] = 0
     roi[:, int(width * .547):] = 0
     vertical = np.nonzero(roi)[0]
@@ -1138,8 +1134,7 @@ def receiver_texture_view(ctx, expected_offset, expected_frame):
         band_points = cv2.goodFeaturesToTrack(gray, maxCorners=13, qualityLevel=.025,
                                              minDistance=4, mask=mask)
         candidates.append([] if band_points is None else band_points[:, 0, :])
-    # Allocate by feature rank across every band. Enforce the original 4 px
-    # separation globally, including neighbours on either side of a band cut.
+    # Enforce the feature spacing across band boundaries, too.
     features = []
     for rank in range(13):
         for band_points in candidates:
@@ -2026,9 +2021,7 @@ def measure_breads(ctx, count=4):
         row_axis = measured[-1, :2] - measured[0, :2]
         rack_yaw = float(np.clip(math.atan2(row_axis[1], row_axis[0]), -.27, .27))
         side = np.asarray([-math.sin(rack_yaw), math.cos(rack_yaw)])
-        # This contact convention is retained from the observed successful
-        # edge pinch. Colour-profile peaks need not be the same CAD vertex
-        # in both cameras, so a face-thickness adjustment is not inferred.
+        # Convert the stereo edge positions to slice centres in the rack frame.
         centers = [point - np.r_[side * .048, .012] for point in measured]
         confidence = .8
     elif len(breads) >= 3:

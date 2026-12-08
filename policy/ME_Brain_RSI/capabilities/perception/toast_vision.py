@@ -87,9 +87,7 @@ def fit_toaster_body(ctx, image, camera):
             if best is None or score < best[0]:
                 best = (score, variant, fit.x)
     score, variant, (x, y, yaw) = best
-    # This fallback only runs when the slot detector failed, which so far happened only on
-    # the knob toaster (variant 2); its body box is barely distinguishable from the plate
-    # toaster's at oblique views, so prefer variant 2 unless the plate fit is clearly better.
+    # At oblique angles, prefer the knob model when both body silhouettes fit similarly.
     if variant == 4 and 2 in per_variant and per_variant[2][0] < 1.15 * score:
         variant = 2
         score, (x, y, yaw) = per_variant[2]
@@ -176,6 +174,119 @@ def refine_slots(ctx, image, camera, root, yaw, variant):
     return refined_root, float(yaw + d_yaw), score
 
 
+def roof_axis_view(ctx, camera, toaster):
+    """Measure the long axis of the roof and slots in a metric rectified RGB patch."""
+    import cv2
+
+    if camera not in ctx.vision:
+        return None
+    image = tcv._toast_rgb(ctx, camera)
+    h, w = image.shape[:2]
+    origin, rotation, fx, fy = ctx.perception.camera_geometry(camera, ctx.state, image.shape)
+    asset = tcv.toast_body_asset(toaster["variant"])
+    root = np.asarray(toaster["root"]) + [0., 0., asset["roof"]]
+    axis_rotation = rz(toaster["yaw"])[:2, :2]
+    # The rectified image has one millimetre per pixel in both local roof axes.
+    x0, x1, y0, y1 = asset["footprint"]
+    margin = .015
+    lower = np.array([x0 - margin, y0 - margin])
+    size = np.ceil(1000 * (np.array([x1 + margin, y1 + margin]) - lower)).astype(int) + 1
+    rect = np.array([[0, 0], [size[0]-1, 0], size-1, [0, size[1]-1]], np.float32)
+    world = np.column_stack(((lower + rect / 1000.) @ axis_rotation.T, np.zeros(4))) + root
+    local = (world - origin) @ rotation
+    if np.any(local[:, 2] >= -.03):
+        return None
+    pixels = np.column_stack((w/2 - fx*local[:, 0]/local[:, 2], h/2 + fy*local[:, 1]/local[:, 2])).astype(np.float32)
+    if abs(cv2.contourArea(pixels)) < 300:
+        return None
+    transform = cv2.getPerspectiveTransform(pixels, rect)
+    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    roof = cv2.warpPerspective(gray, transform, tuple(size))
+    valid = cv2.warpPerspective(np.full((h,w), 255, np.uint8), transform, tuple(size))
+    valid = cv2.erode(valid, np.ones((7,7), np.uint8))
+    segments = cv2.createLineSegmentDetector().detect(roof)[0]
+    if segments is None:
+        return None
+    # Distinct slot lips or casing edges must independently support the same axis.
+    reference = [(x0, x1, y0), (x0, x1, y1)]
+    for left, right, near, far in asset["slots"]:
+        reference.extend([(left, right, near), (left, right, far)])
+    edges = {}
+    for segment in segments.reshape(-1, 2, 2):
+        ij = np.rint(segment).astype(int)
+        if np.any(ij < 0) or np.any(ij >= size) or not np.all(valid[ij[:, 1], ij[:, 0]] > 250):
+            continue
+        ends = segment / 1000. + lower
+        centre = ends.mean(axis=0)
+        dx, dy = ends[1] - ends[0]
+        length = math.hypot(dx, dy)
+        angle = (math.atan2(dy, dx) + math.pi/2) % math.pi - math.pi/2
+        if length < .035 or abs(angle) > math.radians(22):
+            continue
+        # Compare line intercepts at the model origin, independent of the seed yaw error.
+        intercept = centre[1] - centre[0] * math.tan(angle)
+        index = min(range(len(reference)), key=lambda i: abs(intercept - reference[i][2]))
+        left, right, side = reference[index]
+        if abs(intercept-side) > .012 or np.min(ends[:,0]) < left-.018 or np.max(ends[:,0]) > right+.018:
+            continue
+        if index not in edges or length > edges[index][1]:
+            edges[index] = (angle, length)
+    if len(edges) < 2:
+        return None
+    # Seed each consensus with an actual edge; a long reflection cannot count twice.
+    consensus = max(([i for i, (angle, _) in edges.items() if abs(angle-seed) < math.radians(4)]
+                     for seed, _ in edges.values()), key=lambda group: sum(edges[i][1] for i in group))
+    if (not any(i >= 2 for i in consensus)
+            or np.ptp([reference[i][2] for i in consensus]) < .020):
+        return None
+    angles, lengths = np.array([edges[i] for i in consensus]).T
+    return float(np.average(angles, weights=lengths)), np.asarray(origin).copy()
+
+
+def agree_roof_axes(head, wrist, target):
+    """Accept two independently observed directions with a useful angular baseline."""
+    if head is None or wrist is None:
+        return None
+    head_ray, wrist_ray = head[1] - target, wrist[1] - target
+    baseline = np.linalg.norm(np.cross(head_ray, wrist_ray)) / max(np.linalg.norm(head_ray)*np.linalg.norm(wrist_ray), 1e-9)
+    if baseline < .12 or abs(head[0] - wrist[0]) > math.radians(5):
+        return None
+    return (head[0] + wrist[0]) / 2
+
+
+def add_rack_edge_heights(ctx, slices, image, camera):
+    """Triangulate the observed upper crust peaks before the donor occludes the row."""
+    measured = ctx.memory.get("bread_stereo", {})
+    points, errors = measured.get("points", []), measured.get("ray_errors", [])
+    if len(points) != len(slices) or len(errors) != len(slices):
+        grid = ctx.memory.get("random_bread_grid", {}).get("points", [])
+        if len(grid) != len(slices):
+            return
+        # These are the original head peak rays projected onto the rack plane.
+        head_peaks = tcv.world_pixels(ctx, grid, image.shape, camera)
+        for wrist in ("cam_left_wrist", "cam_right_wrist"):
+            if wrist not in ctx.vision:
+                continue
+            peaks, shape = tcv._wrist_bread_peaks(ctx, wrist, len(slices))
+            if len(peaks) != len(slices):
+                continue
+            predicted = tcv.world_pixels(ctx, grid, shape, wrist)
+            # Image x may run in the opposite direction in the wrist view.
+            order = np.argsort(predicted[:, 0])
+            pairs = [None] * len(slices)
+            for i, peak in zip(order, peaks):
+                pairs[i] = tcv._triangulate(ctx, [head_peaks[i], peak], [camera, wrist], [image.shape, shape])
+            if all(error < .006 and np.linalg.norm(np.asarray(seed) - point) < ROW_PITCH
+                   for seed, (point, error) in zip(grid, pairs)):
+                points, errors = zip(*pairs)
+                break
+    if len(points) == len(slices) and len(errors) == len(slices):
+        normal = slices[0]["normal"]
+        for bread, i in zip(slices, np.argsort(np.asarray(points) @ normal)):
+            bread["carry_top_z"] = float(points[i][2])
+            bread["carry_z_error"] = float(errors[i])
+
+
 def measure_rgb(ctx, count):
     """Fresh measurement of the toaster and ``count`` shelf slices; None when either is missing."""
     image, camera = tcv.head_image(ctx)
@@ -213,6 +324,7 @@ def measure_rgb(ctx, count):
         centre = top - np.array([0.0, 0.0, BREAD_HALF])
         slices.append(dict(name=f"bread_rgb_{index}", label=f"bread_{index}", centre=centre, normal=normal.copy(),
                            up=np.array([0.0, 0.0, 1.0])))
+    add_rack_edge_heights(ctx, slices, image, camera)
     scene = dict(toaster=dict(root=root, rotation=rz(yaw), yaw=float(yaw), variant=int(variant), joints=[]),
                  breads=slices, rack_yaw=float(rack_yaw), confidence=float(confidence))
     _log(ctx, "toast_rgb", root=root.round(4).tolist(), yaw=round(float(yaw), 4), variant=int(variant),

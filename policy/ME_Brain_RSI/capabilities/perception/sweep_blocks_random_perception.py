@@ -68,10 +68,7 @@ def _fixture_selection(rgb, candidates, image_up=None):
         f=candidate.features
         stand=f['stand_shape_score'] * (1.08 if candidate.label=='headphone_stand' else 1.)
         rack=f['rack_shape_score'] * (1.08 if candidate.label=='laptop_rack' else 1.)
-        # Grounded generic holder boxes were useful for the missing tall stem,
-        # but also selected keyboards and headphones as a small storage rack.
-        # Keep them as stand proposals, not rack evidence. A visible upright
-        # rack must have upright wall extent; flat staplers are a known alias.
+        # Generic holder boxes can propose a stand. Rack detections require upright walls.
         if candidate.prompt.startswith('grounded:') or f['upright_aspect']<1.18:
             rack=0.
         scored.append((candidate,stand,rack))
@@ -104,8 +101,7 @@ class SemanticReader:
             return [], {'reason': 'camera_not_ready', 'frame': observation.frame}
         specs = [(label, prompt) for label, prompts in PROMPTS[task].items() for prompt in prompts] + [('target', p) for p in extra_prompts]
         low_labels={'_fixture','headphone_stand','laptop_rack','target'}
-        # A yellow dustpan on a yellow table scored below .4 (S03 layout 6); tool shapes are
-        # validated downstream by their metric silhouette, so accept weaker semantic scores.
+        # Accept weaker tool scores here; geometric checks use the silhouette downstream.
         thresholds=[.18 if label in low_labels else (.25 if label in ('dustpan','broom') else self.threshold) for label,_ in specs]
         if overrides:
             thresholds=[overrides.get(label,t) for (label,_),t in zip(specs,thresholds)]

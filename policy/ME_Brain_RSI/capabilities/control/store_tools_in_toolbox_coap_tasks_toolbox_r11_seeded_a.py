@@ -75,13 +75,10 @@ def run(ctx):
     moves = measure(ctx)
     enable(ctx)
     ctx.__class__ = ToolboxCurveContext
-    ctx.memory['toolbox_strategy'] = dict(candidate='AZ', planned_tools=len(moves), safety_checks_enabled=False, execution='fixed_duration_cartesian_numeric_ik', balanced_local_x_m=BALANCED_SHIFT, fixed_tilt_degrees=FIXED_TILT_DEGREES, pliers_single_handle_local=SINGLE_HANDLE_LOCAL.tolist(), pliers_approach_opening=0.5, pliers_placement='head_support_then_handle_arc', postcarry_pose_estimation=False)
-    ctx.memory['toolbox_r11'] = dict(candidate=R11_NAME, parent='dev-20261022-v277', runtime_gates=False, motion_abort=False)
+    ctx.memory['toolbox_strategy'] = dict(planned_tools=len(moves), safety_checks_enabled=False, execution='fixed_duration_cartesian_numeric_ik', pliers_placement='head_support_then_handle_arc', postcarry_pose_estimation=False)
+    ctx.memory['toolbox_r11'] = dict(runtime_gates=False, motion_abort=False)
     priority = {'tape_measure': 0, 'wrench': 1, 'pliers': 2, 'hammer': 3}
     moves.sort(key=lambda item: priority[item['label']])
-    ctx.memory.setdefault('toolbox_strategy', {})['r02_parent_candidate'] = ctx.memory.get('toolbox_strategy', {}).get('candidate')
-    ctx.memory['toolbox_strategy']['candidate'] = R11_NAME
-    ctx.memory['toolbox_r04'] = {'candidate': 'candidate-20261022-r04-toolbox-i', 'parent_entry': 'coap.tasks.toolbox_r02_b:run', 'parent': 'dev-20261022-v273', 'closure_tools': ['hammer', 'wrench'], 'closure_ramp_frames': 18, 'additional_full_close_hold_frames': 8, 'retained_post_close_hold_frames': 3, 'zero_target_frames_before_lift': 12, 'wrench_TCP_above_table_m': 0.014, 'observed_grip_force': None, 'runtime_gates': False}
     for item in moves:
         name = item['label']
         if name == 'hammer':
@@ -128,8 +125,6 @@ def run(ctx):
     ctx.stage = 'done'
     yield from ctx.home(duration=28)
     yield from ctx.hold(10)
-R02_CANDIDATE = 'candidate-20261022-r04-toolbox-i'
-R02_PARENT_ENTRY = 'coap.tasks.toolbox:run'
 R02_MODE = 'lower_transfer'
 R02_TIMING = {'approach': 18, 'approach_lift': 0.085, 'descend': 18, 'lift': 26, 'source_lift': 0.185, 'retreat': 30, 'retreat_lift': 0.02, 'carry': 36, 'support': 20, 'arc': 6}
 import time as _r02_time
@@ -178,7 +173,7 @@ def _r02_preview(ctx, arm, grasp, quat, route):
 
 def _r02_pick(ctx, item, arm, grasp, original):
     record = ctx.memory.setdefault('toolbox_r02', {})
-    record.update(candidate=R02_CANDIDATE, mode=R02_MODE, parent_entry=R02_PARENT_ENTRY, runtime_gates=False, motion_abort=False)
+    record.update(mode=R02_MODE, runtime_gates=False, motion_abort=False)
     original = np.asarray(original, float)
     if R02_MODE == 'lower_transfer':
         return original
@@ -275,7 +270,6 @@ def _r11_chain(ctx,arm,current,label,stops):
         maximum_IK_rotation_error_rad=max(part['maximum_IK_rotation_error_rad'] for part in parts))
 
 
-R11_NAME='candidate-20261022-r11-toolbox-a'
 R11_VARIANT='a'
 R11_SLOT_QUATERNION=[.71226,.7018,-.00622,.01147]
 
@@ -440,7 +434,7 @@ def _r11_select(ctx,item):
               options.append(dict(arm=arm,tilt=tilt,sign=sign,family=family,approach_family=approach_family,geometry=g,legs=legs,
                   review=review,geometry_review=geometry_review,cost=total))
     selected=min(options,key=lambda row:row['cost']);g=selected['geometry']
-    summary=dict(candidate=R11_NAME,selected_arm=selected['arm'],source_arm=source_arm,
+    summary=dict(selected_arm=selected['arm'],source_arm=source_arm,
         selected_tilt_degrees=selected['tilt'],selected_opening_sign=selected['sign'],selected_family=selected['family'],selected_approach=selected['approach_family'],
         selected_review=selected['review'],selected_geometry_review=selected['geometry_review'],cost=selected['cost'],
         source_TCP=g['grasp'].tolist(),release_TCP=g['target'].tolist(),pickup_quaternion=g['pick'].tolist(),final_quaternion=g['final'].tolist(),

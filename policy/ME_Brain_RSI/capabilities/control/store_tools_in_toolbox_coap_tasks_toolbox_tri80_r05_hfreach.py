@@ -9,7 +9,6 @@ from coap.tasks import toolbox_tri80_r02_dualham as dh
 from coap.tasks import toolbox_tri80_r03_hamseat as hs
 from coap.tasks import toolbox_tri80_r04_homefix as hf
 
-CANDIDATE = 'candidate-tri80-r05-toolbox-hfreach'
 CONFIG = copy.deepcopy(hs.CONFIG)
 CONFIG['local_x'] = dict(CONFIG['local_x'], wrench=-0.011)
 REACH = {'lifts': (0.19, 0.16, 0.13, 0.10), 'max_joint_step': 0.6}
@@ -50,7 +49,7 @@ def choose_lift(px, arm, grasp, target, quat):
     return best['lift'], options
 
 
-def high_place(px, sched, item, arm, grasp, target, quat):
+def high_place(px, sched, item, arm, grasp, target, quat, release=None):
     """hs.high_place (hammer) with an IK-reachable carry height."""
     name = item['label']
     T = CONFIG['timing']
@@ -61,6 +60,8 @@ def high_place(px, sched, item, arm, grasp, target, quat):
     px.stage = 'toolbox_close_' + name
     yield from px.grip(arm, 0.0, duration=18)
     yield from px.hold(T['close_hold'])
+    if release is not None:
+        release.close(px._ctx, arm, item, grasp)
     lift, options = choose_lift(px, arm, grasp, target, quat)
     px._ctx.memory.setdefault('toolbox_tri80', {}).setdefault('carry_lift', {})[name] = dict(
         lift=lift, options=options)
@@ -71,9 +72,15 @@ def high_place(px, sched, item, arm, grasp, target, quat):
     yield from px.move(arm, carry_high(grasp, target, lift), quat, 0.0, hs.carry_frames(grasp, target))
     if T['carry_settle']:
         yield from px.hold(T['carry_settle'])
+    if release is not None:
+        release.observe(px._ctx, item, arm)
     px.stage = 'toolbox_lower_' + name
     sched.lock.signal_next(name, sched.counter)
     yield from px.move(arm, _lift(target, 0.06), quat, 0.0, RELEASE['lower1'])
+    if release is not None:
+        release.observe(px._ctx, item, arm)
+        target, record = release.target(target)
+        px._ctx.memory['toolbox_tri80']['hammer_release_rgb'] = record
     yield from px.move(arm, target, quat, 0.0, RELEASE['lower2'])
     if RELEASE['settle']:
         yield from px.hold(RELEASE['settle'])
@@ -100,7 +107,7 @@ def tool_program(px, sched, item, arm, remeasure_first):
     target = target + np.asarray(CONFIG['target_shift'].get(name, (0.0, 0.0, 0.0)), float)
     if name in CONFIG['high_lift']:
         target = target + np.array([0.0, 0.0, -RELEASE['target_drop']])
-    memory.setdefault('frames', {})[name] = dict(local_x=local_x(name), grasp=grasp.tolist(),
+    memory.setdefault('frames', {})[name] = dict(grasp=grasp.tolist(),
         target=target.tolist(), quat=np.asarray(quat).tolist(), high_lift=CONFIG['high_lift'].get(name))
     if name in CONFIG['high_lift']:
         yield from high_place(px, sched, item, arm, grasp, target, quat)
@@ -110,6 +117,4 @@ def tool_program(px, sched, item, arm, remeasure_first):
 
 def run(ctx):
     config = copy.deepcopy(CONFIG)
-    config['reach'] = REACH
-    config['release'] = RELEASE
-    yield from hf.run_with(ctx, tool_program, CANDIDATE, config)
+    yield from hf.run_with(ctx, tool_program, config)

@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from ...core.observation import restrict_public_observation
+
 
 def plain(value):
     if isinstance(value, dict):
@@ -20,6 +22,7 @@ def plain(value):
 
 
 def save_snapshot(obs, folder):
+    obs = restrict_public_observation(obs)
     folder.mkdir(parents=True, exist_ok=True)
     for name, camera in obs.get('vision', {}).items():
         Image.fromarray(np.asarray(camera['color'], dtype=np.uint8)).save(folder / (name + '.png'))
@@ -27,29 +30,15 @@ def save_snapshot(obs, folder):
 
 
 def public_observation(TASK_ENV, episode, observation_index, phase):
-    """Log public synchronization evidence; never load simulator truth."""
-    request = {'episode': str(episode), 'observation_index': int(observation_index), 'phase': phase}
+    """Read one public observation and record its index in the policy trace."""
+    obs = restrict_public_observation(TASK_ENV.get_obs())
+    stamp = {'episode': str(episode), 'observation_index': int(observation_index), 'phase': phase}
     try:
-        from development.sync import write_request
-        request = write_request(episode, observation_index, phase)
-    except Exception:
-        pass
-    try:
-        obs = TASK_ENV.get_obs()
-    finally:
-        try:
-            from development.sync import finish_request
-            finish_request(request)
-        except Exception:
-            pass
-    try:
-        from development.sync import fingerprint
-        stamp = {**request, **fingerprint(obs)}
         episode.mkdir(parents=True, exist_ok=True)
         with (episode / 'public_observations.jsonl').open('a') as stream:
-            stream.write(json.dumps(stamp, sort_keys=True)+'\n')
-    except Exception as exc:
-        stamp = {**request, 'fingerprint_unavailable': type(exc).__name__+': '+str(exc)}
+            stream.write(json.dumps(stamp, sort_keys=True) + '\n')
+    except OSError as exc:
+        stamp['observation_log_error'] = f'{type(exc).__name__}: {exc}'
     return obs, stamp
 
 
@@ -152,7 +141,6 @@ def eval_one_episode_batch(TASK_ENV, model_client):
         'reached_episode_end': bool(TASK_ENV.is_episode_end()), 'finish_kind': finish_kind,
         'policy_actions': index, 'settling_actions': settling_actions,
         'total_actions': index+settling_actions,
-        'development_truth_enabled': os.environ.get('COAP_DEVELOPMENT_TRUTH') == '1',
         'final_observation_stamp': observation_stamp,
         **({'diagnostic_mode': diagnostic_mode} if diagnostic_mode else {})}))
 

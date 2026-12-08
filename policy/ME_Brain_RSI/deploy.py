@@ -67,22 +67,33 @@ def _run(env, client, batch):
             timeout = float(os.environ.get('ROBODOJO_WS_REQUEST_TIMEOUT_S', minimum))
             transport.config = replace(settings, request_timeout_s=timeout)
     config, run = prepare(config, route)
+    public_only = route['driver'] == 'generator' or route['canonical_task'] in (
+        'pack_objects_into_box', 'pack_objects_into_box_random', 'make_toast',
+        'make_toast_random', 'organize_table',
+    )
     if route['deploy']:
         from .core.modules import TaskModules
         module = TaskModules(route['canonical_task']).import_module(route['deploy'])
-        environment = DecodedEnvironment(env, public_only=route['driver'] == 'generator')
+        environment = DecodedEnvironment(env, public_only=public_only)
         return (module.eval_one_episode_batch if route['eval_batch'] else module.eval_one_episode)(environment, client)
     if route['driver'] == 'equation':
         return _batch_loop(env, client)
+
+    def send_observation():
+        obs = env.get_obs()
+        if public_only:
+            obs = restrict_public_observation(obs)
+        client.call(func_name='update_obs', obs=obs)
+
     client.call(func_name='reset')
     while not env.is_episode_end():
-        client.call(func_name='update_obs', obs=env.get_obs())
+        send_observation()
         for action in client.call(func_name='get_action'):
             env.take_action(action)
             if env.is_episode_end():
                 break
     if route['driver'] == 'model':
-        client.call(func_name='update_obs', obs=env.get_obs())
+        send_observation()
         client.call(func_name='finish_episode')
 
 

@@ -92,7 +92,7 @@ def detect_frame(ctx):
     return min(candidates, key=lambda entry: entry[0])[1] if candidates else None
 
 
-def detect_cushion(ctx):
+def detect_cushion(ctx, reference=None, previous_outline=None, return_outline=False):
     rgb = image(ctx)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     workspace = region_mask(ctx, [-.30, -.015, -.06, .235], z=ctx.table_z+.0001) > 0
@@ -115,8 +115,19 @@ def detect_cushion(ctx):
         if len(polygon) < 4 or len(polygon) > 8:
             continue
         score = float(np.linalg.norm(size-.05))
-        candidates.append((score, np.r_[center, ctx.table_z+.0001]))
-    return min(candidates, key=lambda candidate: candidate[0])[1] if candidates else None
+        outline = cv2.boxPoints(rectangle)
+        if reference is not None:
+            prior_xy = tuple(map(float, reference[:2]))
+            if cv2.pointPolygonTest(outline, prior_xy, False) < 0:
+                continue
+            if previous_outline is not None and cv2.pointPolygonTest(previous_outline, center, False) < 0:
+                continue
+            score += float(np.linalg.norm(np.asarray(center) - reference[:2]))
+        candidates.append((score, np.r_[center, ctx.table_z+.0001], outline))
+    if not candidates:
+        return None
+    _, position, outline = min(candidates, key=lambda candidate: candidate[0])
+    return (position, outline) if return_outline else position
 
 
 @lru_cache(maxsize=8)
@@ -418,15 +429,9 @@ def _detect_garage_learned(ctx):
                 continue
             if any(np.linalg.norm(point-np.asarray(item['position'])[:2]) < .035 for item in excluded):
                 continue
-            fitted.update(perception_source='grounding_dino_sam_public_cad',
-                          detector_score=proposal['score'])
             candidates.append(fitted)
         if candidates:
-            result = min(candidates, key=lambda item: item['fit_error'])
-            ctx.memory['garage_learned_detection'] = dict(step=ctx.steps, prompt=prompt,
-                model_key=result['model_key'], fit_error=float(result['fit_error']),
-                detector_score=float(result['detector_score']))
-            return result
+            return min(candidates, key=lambda item: item['fit_error'])
     return None
 
 
@@ -865,19 +870,20 @@ def _clip_source_polygon(points, width, height):
 
 
 
-def _source_contour(ctx, camera, measured=None, hint=None):
+def _source_contour(ctx, camera, measured=None, hint=None, workspace=None):
     rgb = image(ctx, camera)
     height, width = rgb.shape[:2]
     hh, ss, vv = cv2.split(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
     rr, gg, bb = cv2.split(rgb.astype(float))
     masks = color_masks(rgb)
-    workspace = np.zeros(rgb.shape[:2], bool)
-    if camera == 'cam_head':
-        for z in (.015, .095, .175):
-            workspace |= region_mask(ctx, [-.55, -.34, .09, .235], z=ctx.table_z+z) > 0
-        workspace[:140] = False
-    else:
-        workspace[:] = True
+    if workspace is None:
+        workspace = np.zeros(rgb.shape[:2], bool)
+        if camera == 'cam_head':
+            for z in (.015, .095, .175):
+                workspace |= region_mask(ctx, [-.55, -.34, .09, .235], z=ctx.table_z+z) > 0
+            workspace[:140] = False
+        else:
+            workspace[:] = True
     excluded = np.zeros(rgb.shape[:2], bool)
     if camera == 'cam_head' and measured is not None:
         for key in ('alarm', 'keyboard', 'drawer'):
@@ -925,7 +931,7 @@ def _source_public_hull(key):
 
 
 def _fit_source_rows(ctx, cameras=('cam_head','cam_left_wrist'), measured=None,
-                     seeds=None, keys=None):
+                     seeds=None, keys=None, captured_views=()):
     info, data = models()
     views, diagnostics = [], {}
     for camera in cameras:
@@ -938,6 +944,11 @@ def _fit_source_rows(ctx, cameras=('cam_head','cam_left_wrist'), measured=None,
         diagnostics[camera] = dict(bbox=list(cv2.boundingRect(polygon)),
              area=float(cv2.contourArea(polygon)))
 
+    for view in captured_views:
+        camera, polygon = view[:2]
+        views.append(view)
+        diagnostics[camera] = dict(bbox=list(cv2.boundingRect(polygon)),
+                                   area=float(cv2.contourArea(polygon)))
     if not views: raise RuntimeError('No source silhouette')
     seed_camera, poly, _, _, _ = views[0]
     center_uv = poly.mean(0)
@@ -1057,9 +1068,7 @@ def _source_item(ctx, fitted, views):
     item=dict(kind='garage', model_key=key, object_root=root,
         world_rotation=rotation, position=root+rotation@[0.,0.,model['height']/2],
         height=model['height'], yaw=float(fitted['euler_xyz'][2]),
-        size=world.max(0)-world.min(0), fit_error=fitted['rms'],
-        source_views=views, source_view_rms=fitted['view_rms'],
-        source_visibility=fitted['visibility'])
+        size=world.max(0)-world.min(0), fit_error=fitted['rms'])
     if 'cam_head' in views:
         item['bbox']=views['cam_head']['bbox']; item['camera']='cam_head'
     return item
@@ -1091,3 +1100,190 @@ def measure_source_garage(ctx, measured, hint, hypotheses=(), required=True):
         return None,result
     item=_source_item(ctx,best,result['views']);item['source_pose_validated']=True
     return item,result
+
+
+def _material_codes(rgb):
+    hue, saturation, value = cv2.split(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
+    # Distinguish hue for chromatic surfaces and brightness for neutral surfaces.
+    return np.where(saturation > 50, ((hue.astype(int) + 3) // 6) % 30,
+                    30 + value.astype(int) // 32)
+
+
+def garage_source_material(ctx, item):
+    """Learn distinctive visible material from the currently observed source figurine."""
+    rgb = image(ctx)
+    contour = item.get('contour')
+    if contour is None:
+        root, rotation = object_frame(ctx, item)
+        _, data = models()
+        world = np.asarray(data[item['model_key'] + '_points']) @ rotation.T + root
+        contour = cv2.convexHull(project_points(ctx, world).astype(np.float32))
+    polygon = np.asarray(contour, np.int32).reshape(-1, 2)
+    if len(polygon) < 3:
+        return None
+    mask = np.zeros(rgb.shape[:2], np.uint8)
+    cv2.fillPoly(mask, [polygon], 1)
+    extent = min(cv2.boundingRect(polygon)[2:])
+    if extent < 4:
+        return None
+    ring_width = max(3, extent // 4)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*ring_width+1, 2*ring_width+1))
+    inside = cv2.erode(mask, np.ones((3, 3), np.uint8)) > 0
+    ring = (cv2.dilate(mask, kernel) > 0) & (mask == 0)
+    if inside.sum() < 12 or ring.sum() < 12:
+        return None
+    code = _material_codes(rgb)
+    fg = np.bincount(code[inside], minlength=38) / inside.sum()
+    bg = np.bincount(code[ring], minlength=38) / ring.sum()
+    distinctive = (fg > .01) & (fg > 2*bg)
+    # Favor chromatic markings when available. Brightness remains useful on plain models.
+    if fg[:30][distinctive[:30]].sum() > .05:
+        distinctive[30:] = False
+    if not distinctive.any():
+        return None
+    return distinctive
+
+
+def _released_material_outline(rgb, workspace, reference, material):
+    color = material[_material_codes(rgb)] & workspace
+    count, labels, stats, centers = cv2.connectedComponentsWithStats(color.astype(np.uint8), 8)
+    maximum_area = np.count_nonzero(workspace)*.6
+    candidates = [i for i in range(1, count)
+                  if 10 <= stats[i, 4] < maximum_area]
+    if not candidates:
+        return None
+    main = min(candidates, key=lambda i: np.linalg.norm(centers[i] - reference) / np.sqrt(stats[i, 4]))
+    _, _, width, height, area = stats[main]
+    extent = max(width, height)
+    outside = np.maximum(np.abs(centers - centers[main]) - [width/2, height/2], 0.)
+    nearby = np.linalg.norm(outside, axis=1) < extent/2
+    members = [i for i in candidates if nearby[i] and stats[i, 4] < 2*area]
+    seed = np.isin(labels, members) & workspace
+    points = np.column_stack(np.where(seed)[::-1]).astype(np.int32)
+    hull_mask = np.zeros(workspace.shape, np.uint8)
+    cv2.fillConvexPoly(hull_mask, cv2.convexHull(points), 1)
+    radius = max(2, extent // 8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*radius+1, 2*radius+1))
+    neighborhood = (cv2.dilate(hull_mask, kernel) > 0) & workspace
+    mask = np.full(workspace.shape, cv2.GC_BGD, np.uint8)
+    mask[neighborhood] = cv2.GC_PR_BGD
+    mask[(hull_mask > 0) & workspace] = cv2.GC_PR_FGD
+    mask[seed] = cv2.GC_FGD
+    cv2.setRNGSeed(0)
+    cv2.grabCut(rgb, mask, None, np.zeros((1, 65)), np.zeros((1, 65)), 4, cv2.GC_INIT_WITH_MASK)
+    foreground = (mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD)
+    count, components = cv2.connectedComponents(foreground.astype(np.uint8), connectivity=8)
+    overlap = np.bincount(components[seed], minlength=count)
+    overlap[0] = 0
+    if not np.any(overlap):
+        return None
+    chosen = (components == np.argmax(overlap)).astype(np.uint8)
+    contours, _ = cv2.findContours(chosen, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    return max(contours, key=cv2.contourArea).reshape(-1, 2) if contours else None
+
+
+def released_garage_view(ctx, cushion, item, camera, occluded=None):
+    """Capture the observed silhouette around the cushion with its own camera transform."""
+    if camera not in ctx.vision:
+        return None
+    rgb = image(ctx, camera)
+    origin, rotation, fx, fy = ctx.perception.camera_geometry(camera, ctx.state, rgb.shape)
+    target = np.asarray(cushion, float)
+    height = item['height']
+    if ((target + [0., 0., height/2] - origin) @ rotation)[2] >= 0.:
+        return None
+    # Search around the independently observed cushion, including a misplaced figure.
+    radius = .08 + max(item['size'][:2])/2
+    corners = [target + [x, y, z] for x in (-radius, radius)
+               for y in (-radius, radius) for z in (0., height)]
+    local = (corners - origin) @ rotation
+    in_front = local[:, 2] < -.005
+    if not np.any(in_front):
+        return None
+    if np.all(in_front):
+        uv = project_points(ctx, corners, camera)
+        mask = np.zeros(rgb.shape[:2], np.uint8)
+        hull = cv2.convexHull(np.clip(uv, -10000, 10000).astype(np.int32))
+        cv2.fillConvexPoly(mask, hull, 1)
+        if not mask.any():
+            return None
+    else:
+        mask = np.ones(rgb.shape[:2], np.uint8)
+    if occluded is not None:
+        mask[occluded] = 0
+    try:
+        material = ctx.memory.get('garage_source_material')
+        if material is None:
+            contour = _source_contour(ctx, camera, workspace=mask.astype(bool))
+        else:
+            reference = project_points(ctx, [target + [0., 0., height/2]], camera)[0]
+            contour = _released_material_outline(rgb, mask.astype(bool), reference, material)
+    except cv2.error:
+        return None
+    if contour is None:
+        return None
+    polygon = cv2.convexHull(np.asarray(contour, np.float32)).reshape(-1, 2)
+    if len(polygon) < 3:
+        return None
+    geometry = (np.array(origin, copy=True), np.array(rotation, copy=True), fx, fy)
+    return camera, polygon, boundary_samples(polygon, 80), geometry, rgb.shape
+
+
+def measure_released_garage(ctx, head_item, wrist_views, cushion, target_spread):
+    """Fit released RGB silhouettes and bound the current root-to-cushion error."""
+    if head_item is None or head_item.get('contour') is None or not wrist_views:
+        return None
+    rgb = image(ctx)
+    geometry = ctx.perception.camera_geometry('cam_head', ctx.state, rgb.shape)
+    polygon = cv2.convexHull(np.asarray(head_item['contour'], np.float32)).reshape(-1, 2)
+    if len(polygon) < 3:
+        return None
+    head = ('cam_head', polygon, boundary_samples(polygon, 80), geometry, rgb.shape)
+    key = head_item['model_key']
+    for wrist in reversed(wrist_views):
+        views = (head, wrist)
+        try:
+            result = _fit_source_rows(ctx, cameras=(), keys=(key,), captured_views=views)
+        except (cv2.error, ValueError, RuntimeError, np.linalg.LinAlgError):
+            continue
+        fit = result['best']
+        if max(fit['view_rms'].values()) > 3. or min(fit['visibility'].values()) < .55:
+            continue
+        root = np.asarray(fit['root'])
+        rotation = np.asarray(fit['rotation'])
+        cloud = _source_public_hull(key) @ rotation.T + root
+        centers, image_errors = [], []
+        for camera, boundary, samples, geometry, shape in views:
+            origin, axes, fx, fy = geometry
+            def project(points):
+                local = (points-origin) @ axes
+                return np.column_stack((shape[1]/2-fx*local[:, 0]/local[:, 2],
+                                        shape[0]/2+fy*local[:, 1]/local[:, 2]))
+            def residual(xy):
+                projected = cv2.convexHull(project(cloud + [*xy, 0.]).astype(np.float32))
+                clipped = _clip_source_polygon(projected.reshape(-1, 2), shape[1], shape[0])
+                if clipped is None:
+                    return np.full(160, 1000.)
+                return np.r_[line_distance(samples, clipped),
+                             line_distance(boundary_samples(clipped, 80), boundary)]
+            independent = least_squares(residual, [0., 0.], jac='3-point', loss='soft_l1',
+                                        bounds=(-.08, .08), max_nfev=24)
+            centers.append(root[:2] + independent.x)
+            # The least observable table direction converts pixel residual to metres.
+            offsets = np.array([[0., 0., 0.], [.001, 0., 0.], [0., .001, 0.]])
+            pixels = project(root + offsets)
+            slope = np.linalg.svd((pixels[1:] - pixels[0]) / .001, compute_uv=False)[-1]
+            image_errors.append((1. + fit['view_rms'][camera]) / max(slope, 1e-9))
+        # Near-equivalent silhouette fits can imply different physical base positions.
+        alternatives = [row for row in result['fits'] if row['rms'] <= fit['rms'] + .5]
+        spread = max(np.linalg.norm(root[:2] - np.asarray(row['root'])[:2]) for row in alternatives)
+        uncertainty = (target_spread + spread + max(image_errors) +
+                       max(np.linalg.norm(root[:2] - center) for center in centers))
+        if not np.isfinite(uncertainty):
+            continue
+        item = _source_item(ctx, fit, result['views'])
+        offset = float(np.linalg.norm(root[:2] - np.asarray(cushion)[:2]))
+        tilts = [math.acos(np.clip(np.asarray(row['rotation'])[2, 2], -1., 1.))
+                 for row in alternatives]
+        return item, offset, float(uncertainty), min(tilts), max(tilts)
+    return None

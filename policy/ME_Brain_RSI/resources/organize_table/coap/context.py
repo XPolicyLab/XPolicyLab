@@ -14,9 +14,7 @@ class Context:
         self.table_z = TABLE_Z
         arm_keys = {f'{arm}_{suffix}' for arm in ARMS
                     for suffix in ('arm_joint_state', 'ee_pose', 'ee_joint_state')}
-        # Optional state.mobile is a structured dictionary in the standard
-        # debug client. Only arm proprioception initializes this fixed-base
-        # controller; preserve the original observation for other readers.
+        # Initialize the fixed-base controller from measured arm proprioception.
         self.initial_state = {key: np.asarray(value, float).copy()
                               for key, value in obs['state'].items() if key in arm_keys}
         self.perception = Perception(table_z=self.table_z)
@@ -106,7 +104,7 @@ class Context:
             target["grip"] = float(grip)
             self.gripper_targets[arm] = float(np.clip(grip,0,1))
         if self.numeric_ik:
-            yield from self.emit_numeric(numeric_move_actions(lambda:self.state,self.kinematics,{arm:target},duration,self.gripper_targets,lambda report:setattr(self,"motion_plan",report),contact_floor=self.table_z),(arm,))
+            yield from self.emit_numeric(numeric_move_actions(lambda:self.state,self.kinematics,{arm:target},duration,self.gripper_targets,contact_floor=self.table_z),(arm,))
         else:
             yield from move_actions(start, {arm: target}, duration)
 
@@ -124,7 +122,7 @@ class Context:
                 targets[arm]["grip"] = grip
                 self.gripper_targets[arm] = float(np.clip(grip,0,1))
         if self.numeric_ik:
-            yield from self.emit_numeric(numeric_move_actions(lambda:self.state,self.kinematics,targets,duration,self.gripper_targets,lambda report:setattr(self,"motion_plan",report),contact_floor=self.table_z),tuple(targets))
+            yield from self.emit_numeric(numeric_move_actions(lambda:self.state,self.kinematics,targets,duration,self.gripper_targets,contact_floor=self.table_z),tuple(targets))
         else:
             yield from move_actions(start, targets, duration)
 

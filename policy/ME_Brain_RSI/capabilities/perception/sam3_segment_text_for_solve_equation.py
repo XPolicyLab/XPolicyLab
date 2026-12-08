@@ -17,14 +17,7 @@ from PIL import Image
 
 
 SCHEMA_VERSION = "robodojo.perception.segment_text.sam3.v1"
-SAM3_ROOT = Path("dependencies/sam3")
-SAM3_CHECKPOINT = Path("assets/sam3.pt")
-PERCEPTION_SITE_PACKAGES = Path("dependencies")
-
-
-def package_root() -> Path:
-    """The submitted bundle root is explicit and independent of wheel location."""
-    return Path(os.environ["RDJ_EQUATION_PACKAGE_ROOT"]).resolve()
+CHECKPOINT_ENV = "ME_BRAIN_EQUATION_SAM3_CHECKPOINT"
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,11 +85,18 @@ class Sam3TextSegmenter:
     def __init__(
         self,
         *,
-        checkpoint_path: Path = SAM3_CHECKPOINT,
+        checkpoint_path: Path | None = None,
         device: str | None = None,
     ) -> None:
+        if checkpoint_path is None:
+            configured_path = os.environ.get(CHECKPOINT_ENV)
+            if not configured_path:
+                raise ValueError(f"Set {CHECKPOINT_ENV} to the local sam3.pt file")
+            checkpoint_path = Path(configured_path)
+        checkpoint_path = checkpoint_path.expanduser().resolve()
+        if not checkpoint_path.is_file():
+            raise FileNotFoundError(f"SAM3 checkpoint not found: {checkpoint_path}")
         torch, processor_type, model_builder = _load_backend()
-        checkpoint_path = package_root() / checkpoint_path
         self._torch = torch
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.checkpoint_path = checkpoint_path
@@ -195,8 +195,10 @@ class Sam3TextSegmenter:
 
 
 def _load_backend() -> tuple[Any, Any, Any]:
-    root = package_root()
-    sys.path.extend([str(root / SAM3_ROOT), str(root / PERCEPTION_SITE_PACKAGES)])
+    legacy_package = os.environ.get("RDJ_EQUATION_PACKAGE_ROOT")
+    if legacy_package:
+        dependencies = Path(legacy_package) / "dependencies"
+        sys.path.extend(str(path) for path in (dependencies / "sam3", dependencies) if path.is_dir())
     import torch
     from sam3.model.sam3_image_processor import Sam3Processor
     from sam3.model_builder import build_sam3_image_model

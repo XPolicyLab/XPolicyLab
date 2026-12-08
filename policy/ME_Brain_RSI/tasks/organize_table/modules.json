@@ -10,14 +10,7 @@
     "file": "capabilities/control/organize_table_coap_context.py",
     "resource": "resources/organize_table/coap/context.py",
     "package": false,
-    "sha256": "cf9925285991dc5962711a0b439525f66a032bfd2ec61bc3edc0ec39ef011297",
-    "resource_identity": true
-  },
-  "coap.evidence": {
-    "file": "capabilities/observation/evidence.py",
-    "resource": "resources/organize_table/coap/evidence.py",
-    "package": false,
-    "sha256": "c7ffd03aeec0986c62469e5823493a4fb2ed12ff759ee718f1914469c2039da7",
+    "sha256": "da43d74436c83e3c67fdc35b02ccfecd32b705c0ae4d04a97b3fb773e4dafd46",
     "resource_identity": true
   },
   "coap.kinematics": {
@@ -31,7 +24,7 @@
     "file": "capabilities/motion/organize_table_coap_motion.py",
     "resource": "resources/organize_table/coap/motion.py",
     "package": false,
-    "sha256": "02ee891557e4f2fd5c4f43ed1d5fca99b30aae4b9666d2ab401ad6e0b31635c5",
+    "sha256": "e17ebe8a08d74af13708279682a64b7b0c1ceef65031c4c7f069eaa0043b70e3",
     "resource_identity": true
   },
   "coap.perception": {
@@ -59,14 +52,14 @@
     "file": "capabilities/control/organize_table_coap_tasks_organize.py",
     "resource": "resources/organize_table/coap/tasks/organize.py",
     "package": false,
-    "sha256": "1a10d6565f998f4434483df74d05a1ee32d7df5e22e9ab4146683567d42daf5e",
+    "sha256": "d45190cb790fa541821054e72e612ff96f0c487da9a9a77de828838176c3dea4",
     "resource_identity": true
   },
   "coap.tasks.organize_vision": {
     "file": "capabilities/perception/organize_table_coap_tasks_organize_vision.py",
     "resource": "resources/organize_table/coap/tasks/organize_vision.py",
     "package": false,
-    "sha256": "3bbfd4feff2a6de22bdd5f8b6cb87c610402637ea8b28b2f4ee82146b7c62b8d",
+    "sha256": "1d5ccd22d308d71ef82a81151d835a7a0ff5ceda4da68648501ac5ab0424c7a0",
     "resource_identity": true
   },
   "coap.tasks.containers_vision": {
@@ -80,14 +73,14 @@
     "file": "capabilities/control/organize_table_model.py",
     "resource": "resources/organize_table/model.py",
     "package": false,
-    "sha256": "091aeb7c0ad168f26bb8dcdfa023689012162014f816b15a3a777b2aa3ebb6d3",
+    "sha256": "da291486fca825e7ad9290ceecf6e6104e7982ec6f5a2ae226d611a2a8bd5370",
     "resource_identity": true
   },
   "deploy": {
     "file": "capabilities/control/organize_table_deploy.py",
     "resource": "resources/organize_table/deploy.py",
     "package": false,
-    "sha256": "da78a1dc600413732791b1f6cca4450893b6e3be4bd61d489623d1cd59978565",
+    "sha256": "61d4d3876b6b116e5be803196dd8fca4ec0952dfa60cbe02cb3092e58189b919",
     "resource_identity": true
   },
   "coap.policy": {

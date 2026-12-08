@@ -220,7 +220,7 @@
     "file": "capabilities/control/store_laptop_and_headphones_random_coap_tasks_laptop_r14_merge14.py",
     "resource": "resources/store_laptop_and_headphones_random/coap/tasks/laptop_r14_merge14.py",
     "package": false,
-    "sha256": "25c58fb49330bfa86449b0a2ab751b9740c84f6d7ba296db9ca64e82d14ee69c",
+    "sha256": "4b772e3cc489b3412f80d78639a75edb9e6859f2f314408cdb8fe01b99e7a66c",
     "resource_identity": true
   },
   "coap.tasks.long_horizon": {
@@ -472,7 +472,7 @@
     "file": "capabilities/control/deploy_for_imitate_sorting_sequence.py",
     "resource": "resources/store_laptop_and_headphones_random/deploy.py",
     "package": false,
-    "sha256": "fc406ba88b4201502a41b1eb3c7e829122b720235dd767ba22f098163ec47000",
+    "sha256": "0f19edc293bdb7470d813680bb0e227d06a733c5b10598e4ca87344fea78079d",
     "resource_identity": true
   },
   "coap.policy": {
@@ -496,6 +496,20 @@
     "resource": "resources/store_laptop_and_headphones_random/vendor/physicalrsi_open/toolbox/box_registration.py",
     "package": false,
     "sha256": "f5281a5e666f63f408158f8791d5d66844186bcd70e0eff6372396ea50fa83cf",
+    "resource_identity": true
+  },
+  "coap.tasks.headphone_stand_rgb": {
+    "file": "capabilities/perception/headphone_stand_rgb.py",
+    "resource": "resources/store_laptop_and_headphones_random/coap/tasks/headphone_stand_rgb.py",
+    "package": false,
+    "sha256": "b6c4414b803f594c8e4414e45913fb9b7a86a41abf347d0b4e7b0831919fdab2",
+    "resource_identity": true
+  },
+  "coap.tasks.headphone_stand_survey": {
+    "file": "capabilities/control/headphone_stand_survey.py",
+    "resource": "resources/store_laptop_and_headphones_random/coap/tasks/headphone_stand_survey.py",
+    "package": false,
+    "sha256": "59d0608775334ad585ed792094faddb61b249d3d55100edbdc947b1840e41042",
     "resource_identity": true
   }
 }

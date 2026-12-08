@@ -27,7 +27,7 @@ TARGET_CONTACT_Z = TABLE_Z + .010
 BROOM_CONTACT_Z = TABLE_Z + .013
 ABOVE = .10             # Vertical clearance for approach/lift above a contact.
 DROP_Z_LEVELS = ((TABLE_Z + .05, (0., 20.)), (TABLE_Z + .07, (35.,)))
-BROOM_ABOVE = .26         # the broom hangs head-down from a handle grasp: carry it high enough to clear the dustpan (S07: 2 pans knocked)
+BROOM_ABOVE = .26         # Clearance for the broom head when carried by the handle.
 BROOM_REFINE_ACCEPT = .12 # the only broom in view may be this far from the head estimate (head sees it clipped at the image edge)
 PAN_MOVED_SHIFT = .03     # a fresh silhouette this far from the locked estimate means the pan was pushed: re-lock on it
 DROP_Z = TABLE_Z + .065
@@ -38,16 +38,15 @@ PAN_BIAS_ALONG = .006
 PAN_BIAS_ACROSS = .011
 PAN_AXIS_BIAS_DEG = 8.3
 REAR_OFFSETS = (.015, 0., .03)
-                                 # across + hang shift put objects against the side wall and out of the tray in 4 layouts)
-DONE_RADIUS = SUPPORT_RADIUS - .003   # S05 re-picked objects already inside the circle (DONE_RADIUS .066) and burnt the budget
-MERGE_RADIUS = .045       # candidates for merging; they are parts of one object only if their silhouettes touch (dilated masks intersect):
+DONE_RADIUS = SUPPORT_RADIUS - .003   # Ignore targets already within this radius of the tray support.
+MERGE_RADIUS = .045       # Nearby detections merge only if their dilated masks overlap.
 MERGE_DILATE = 3
 ARM_BLOCK_ERROR = .05
 TRAY_FRONT_LIMIT = SUPPORT_RADIUS - .02
 TRAY_BACK_LIMIT = SUPPORT_RADIUS + .01
 BROOM_RELATION_MIN = .15
-ON_TRAY_MARGIN = .02      # an object whose silhouette lies inside the dustpan silhouette and within r + this of the estimated centre is on
-HANG = .03                # a grasped object slides to the fingertips when the gripper is tilted; its centre lands HANG*sin(tilt) beyond
+ON_TRAY_MARGIN = .02      # Extra radius for targets inside the tray silhouette.
+HANG = .03                # Shift the release aim by the horizontal projection of the hanging length.
 HANG_MAX = .015
 ON_PAN_RADIUS = .13
 SMALL_EXTENT = .035       # earbud-sized targets: refine the contact from the wrist camera before descending
@@ -55,15 +54,15 @@ ROUND_EXTENT = .035
 ROUND_CONTACT_Z = TABLE_Z + .024
 REFINE_HEIGHT = .16       # wrist-camera look height above a target
 BROOM_REFINE_HEIGHT = .22
-SCAN_POSES = (((.26, -.07), .24, 30.), ((.09, -.09), .25, 35.))   # right-wrist survey: right half, then left half of the spawn zone (both reachable,
-SCAN_TARGET_THRESHOLD = .06      # SAM3 score for 'earbud'-class prompts in the close wrist view (white earbud #2 scored below .18 in 7 of 11 misses)
+SCAN_POSES = (((.26, -.07), .24, 30.), ((.09, -.09), .25, 35.))   # Survey the right half of the spawn zone, then the left.
+SCAN_TARGET_THRESHOLD = .06      # Minimum SAM3 score for earbud prompts in the wrist view.
 SCAN_EXTRA_PROMPTS = ('white earphone', 'wireless earbud')
 APERTURE_SLOPE = 8.63
 APERTURE_OFFSET = .018
 GRIP_SQUEEZE_SMALL = .008        # metres of width below the measured object width (earbuds / small balls)
 GRIP_SQUEEZE_LARGE = .010        # bricks / large balls
 GRIP_MIN = .03
-HOLD_MARGIN = .03                # with a full close, fingers below this hold nothing (fully closed reads .00-.02)
+HOLD_MARGIN = .03                # Add to the requested aperture when checking for a held object.
 SMALL_CONTACT_Z = TABLE_Z + .010
 ROUND_FRACTION = .42
 LIFT_SPEED = .015
@@ -71,22 +70,22 @@ SCAN_ZONE = ((.02, -.17), (.37, .07))
 SCAN_MIN_CONFIDENCE = .10
 SCAN_MAX_NEW = 2
 SCAN_BUDGET = 720
-HEAD_ZONE = ((-.40, -.27), (.39, .12))   # S05 phantoms sat at the table edge next to the robot (x > .40, y < -.27)
+HEAD_ZONE = ((-.40, -.27), (.39, .12))   # Bounds for head-camera target detections.
 NEAR_ZONE = ((-.30, -.33), (.30, -.27))
 BROOM_ZONE = ((-.42, -.28), (.34, .30))  # broom spawn/relocation region (a pushed broom may reach the far edge)
 BROOM_GAP = .24
-EMPTY_APERTURE = .03    # fully closed jaws read ~.00-.02; an earbud stem gives ~.05
-BUDGET_TARGETS = 800    # Last step at which a new pick may start (an operation takes <= 120 steps, the home move ~30).
+EMPTY_APERTURE = .03    # Default aperture threshold for detecting an empty grasp.
+BUDGET_TARGETS = 800    # Last step at which a new pick may start.
 BUDGET_BROOM = 860
 BUDGET_HOME = 950
 BASES = {'left': np.array([-.3, -.45]), 'right': np.array([.3, -.45])}
 TILTS = (0., 20., 35., 45.)
 STAGING_CANDIDATES = ((0., -.2), (-.05, -.2), (.05, -.2), (0., -.15), (-.05, -.25), (.05, -.25), (-.1, -.2), (.1, -.2), (-.15, -.2), (.15, -.2), (0., -.25), (-.1, -.15), (.1, -.15))
 JOINT_STEP = .17            # drive limit is .2 rad per action; carries stay slow
-CARRY_JOINT_STEP = .10   # slower swings while holding: a paper ball slipped out in S02
+CARRY_JOINT_STEP = .10   # Limit joint motion while carrying an object.
 SAFE_PATH_Z = TABLE_Z + .09
 PICK_PATH_Z = SAFE_PATH_Z
-VIA_HEIGHT = .26                 # joint-space via point above the contact when the direct joint path dips (replaces outright rejection)
+VIA_HEIGHT = .26                 # Height for an intermediate waypoint when the direct joint path dips.
 
 
 @dataclass
@@ -126,9 +125,7 @@ def perp_closing(arm, contact):
 
 
 def grip_for_width(width):
-    """Full close: the two fingers are driven independently, so a bounded symmetric command only grips an object centred to within the
-    squeeze margin (S12: 64 empty closes); a full close drags an off-centre object to the middle first. Pop-outs are addressed by the
-    contact height instead (pads below the equator of round objects)."""
+    """Close the fingers fully so an off-centre object can settle between them."""
     return 0.
 
 
@@ -612,7 +609,7 @@ class Controller:
                 picks[arm] = (pick, seeds)
         chosen = None
         # Direct delivery by any arm beats staging; among arms prefer the gentlest drop
-        # (least tilt over the pan), then the gentlest pick. Steep far reaches pushed the pan in S02.
+        # (least tilt over the pan), then the gentlest pick.
         direct = []
         z_extra = max(0., float(contact[2]) - TARGET_CONTACT_Z)
         for arm, (pick, seeds) in picks.items():
@@ -877,7 +874,7 @@ class Controller:
                 if move.name in ('approach', 'approach_via', 'descend') and pe > ARM_BLOCK_ERROR and self.op and self.op.get('kind') == 'target':
                     self.arm_blocked.add((self.op['key'], move.arm))
                     self._record(obs, 'arm_blocked_for_target', arm=move.arm, key=list(self.op['key']), error=pe)
-                    # Do not descend/close 5+ cm away from the object: finish this attempt now (saves ~75 steps per stall).
+                    # End a stalled approach before descending or closing away from the object.
                     self.moves.clear()
                     self.moves.append(_Move('open_after_loss', move.arm, 1., joints=self._joints(obs, move.arm), limit=4, dwell=2))
                     self.op = dict(self.op, aborted='approach_stalled')

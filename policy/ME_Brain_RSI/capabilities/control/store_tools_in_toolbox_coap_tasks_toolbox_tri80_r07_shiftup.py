@@ -6,14 +6,15 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from coap.tasks.toolbox_support import _lift
+from coap.tasks.toolbox_hammer_release import HammerRelease
 from coap.tasks import toolbox_tri80_r01_plierfirst as pf
 from coap.tasks import toolbox_tri80_r02_dualham as dh
 from coap.tasks import toolbox_tri80_r03_hamseat as hs
 from coap.tasks import toolbox_tri80_r04_homefix as hf
 from coap.tasks import toolbox_tri80_r05_hfreach as rr
 
-CANDIDATE = 'candidate-tri80-r07-toolbox-shiftup'
-CONFIG = rr.CONFIG
+CONFIG = copy.deepcopy(rr.CONFIG)
+CONFIG['target_shift'].pop('hammer', None)
 LOWREL = {'release_dz': 0.016, 'arc_step_deg': 9.5, 'settle': 4, 'open': 12, 'wiggle': (), 'wiggle_frames': 0, 'shift': 0.012, 'raise': 0.004}
 
 
@@ -85,7 +86,7 @@ def pliers_place(px, sched, item, arm):
     yield from px.hold(3)
     yield from px.move(arm, _lift(grasp, 0.185), quat, 0.0, 26)
     route = low_route(ctx, item, grasp)
-    ctx.memory.setdefault('toolbox_tri80', {})['pliers_release'] = dict(route['record'], params=LOWREL)
+    ctx.memory.setdefault('toolbox_tri80', {})['pliers_release'] = dict(route['record'])
     yield from sched.lock.acquire(arm, sched.counter)
     px.stage = 'toolbox_carry_pliers'
     yield from px.move(arm, route['carry'], quat, 0.0, 36)
@@ -116,7 +117,7 @@ def pliers_place(px, sched, item, arm):
 
 
 def tool_program(px, sched, item, arm, remeasure_first):
-    """rr.tool_program with this candidate's pliers_place."""
+    """Remeasure and place a tool using the assigned arm."""
     ctx = px._ctx
     memory = ctx.memory.setdefault('toolbox_tri80', {})
     if remeasure_first:
@@ -130,17 +131,15 @@ def tool_program(px, sched, item, arm, remeasure_first):
     target = target + np.asarray(CONFIG['target_shift'].get(name, (0.0, 0.0, 0.0)), float)
     if name in CONFIG['high_lift']:
         target = target + np.array([0.0, 0.0, -rr.RELEASE['target_drop']])
-    memory.setdefault('frames', {})[name] = dict(local_x=rr.local_x(name), grasp=grasp.tolist(),
+    memory.setdefault('frames', {})[name] = dict(grasp=grasp.tolist(),
         target=target.tolist(), quat=np.asarray(quat).tolist(), high_lift=CONFIG['high_lift'].get(name))
     if name in CONFIG['high_lift']:
-        yield from rr.high_place(px, sched, item, arm, grasp, target, quat)
+        release = HammerRelease() if name == 'hammer' else None
+        yield from rr.high_place(px, sched, item, arm, grasp, target, quat, release)
     else:
         yield from hs.standard_place(px, sched, item, arm, grasp, target, quat)
 
 
 def run(ctx):
     config = copy.deepcopy(CONFIG)
-    config['reach'] = rr.REACH
-    config['release'] = rr.RELEASE
-    config['pliers_lowrel'] = LOWREL
-    yield from hf.run_with(ctx, tool_program, CANDIDATE, config)
+    yield from hf.run_with(ctx, tool_program, config)

@@ -46,7 +46,7 @@
     "file": "capabilities/control/plug_in_charger_model.py",
     "resource": "resources/plug_in_charger/coap/adapter/model.py",
     "package": false,
-    "sha256": "12f9a81cb339566f18e25433ff7ebe81d6218ab0d631f7808f60d615a879b424"
+    "sha256": "3853e0010e34621c6cb3b714298ba40f5a5ed20ceb7a0d78035946c6166dca33"
   },
   "adapter.deploy": {
     "file": "capabilities/control/plug_in_charger_deploy.py",

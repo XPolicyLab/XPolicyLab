@@ -45,7 +45,7 @@
     "file": "capabilities/control/sort_nesting_dolls_by_size_random_model.py",
     "resource": "resources/sort_nesting_dolls_by_size_random/coap/adapter/model.py",
     "package": false,
-    "sha256": "222cfee5d57efd135e21a5bd53f9f004b8b23fd563bb48af0951fa73e91384b5"
+    "sha256": "a6e261f30fc7b3b932a4467b99ce9864911fc0b545357a5e18d63f0d2aa686b8"
   },
   "adapter.deploy": {
     "file": "capabilities/control/sort_nesting_dolls_by_size_random_deploy.py",

@@ -444,7 +444,7 @@
     "file": "capabilities/control/store_tools_in_toolbox_coap_tasks_toolbox_r11_seeded_a.py",
     "resource": "resources/store_tools_in_toolbox/coap/tasks/toolbox_r11_seeded_a.py",
     "package": false,
-    "sha256": "81c13cc3c2d2fbe57c313e28d74e6f8455e36a163ec616a32742c1c0275bf863",
+    "sha256": "2437adc0e88e302b63ef5a3d6d2496707542327f560a13a53653da9c2477e9b7",
     "resource_identity": true
   },
   "coap.tasks.toolbox_support": {
@@ -458,42 +458,42 @@
     "file": "capabilities/control/store_tools_in_toolbox_coap_tasks_toolbox_tri80_r01_plierfirst.py",
     "resource": "resources/store_tools_in_toolbox/coap/tasks/toolbox_tri80_r01_plierfirst.py",
     "package": false,
-    "sha256": "639d0c4c76268c84a95e658e1ffb44f9080baea26aac4943506a267cb6eac823",
+    "sha256": "e2821ce8b4885a44ce22c2b0bd0271bdfc786b301d9aecc482c9cc3e890f03d9",
     "resource_identity": true
   },
   "coap.tasks.toolbox_tri80_r02_dualham": {
     "file": "capabilities/control/store_tools_in_toolbox_coap_tasks_toolbox_tri80_r02_dualham.py",
     "resource": "resources/store_tools_in_toolbox/coap/tasks/toolbox_tri80_r02_dualham.py",
     "package": false,
-    "sha256": "00fd8a72d23ca58d3d65877c11e0671d471cb0333b44c829173dc26fa5944377",
+    "sha256": "77eaac5dc07f7eca9d2fdf818adaadd547b535c932480cd681cdb7039abaac2d",
     "resource_identity": true
   },
   "coap.tasks.toolbox_tri80_r03_hamseat": {
     "file": "capabilities/control/store_tools_in_toolbox_coap_tasks_toolbox_tri80_r03_hamseat.py",
     "resource": "resources/store_tools_in_toolbox/coap/tasks/toolbox_tri80_r03_hamseat.py",
     "package": false,
-    "sha256": "6b7317dda0f38dc2bfdc9221c1cd13722e167d9c500cab1747c5c6502d354049",
+    "sha256": "8ea5ecbf78c4f427dc8f7500b75b93c92e87404aa611e07bd6fa217ad371e3e3",
     "resource_identity": true
   },
   "coap.tasks.toolbox_tri80_r04_homefix": {
     "file": "capabilities/control/store_tools_in_toolbox_coap_tasks_toolbox_tri80_r04_homefix.py",
     "resource": "resources/store_tools_in_toolbox/coap/tasks/toolbox_tri80_r04_homefix.py",
     "package": false,
-    "sha256": "6cbf9a6f846ca2dd6e4b35c21b9c92240dc558d1587241ae5dd5089d9ff345ce",
+    "sha256": "e2937f7bf6789cb8e0daa38860781ec71341bef366b63e66b067930ad75df660",
     "resource_identity": true
   },
   "coap.tasks.toolbox_tri80_r05_hfreach": {
     "file": "capabilities/control/store_tools_in_toolbox_coap_tasks_toolbox_tri80_r05_hfreach.py",
     "resource": "resources/store_tools_in_toolbox/coap/tasks/toolbox_tri80_r05_hfreach.py",
     "package": false,
-    "sha256": "9ca7d8d3ea1c926bbb15102343abd4a9b10cea521488682e59292909ecfa4ca4",
+    "sha256": "b975c9117b24cd31bdc7bdeba3e88c378884dba70371de61b75101c120771dc5",
     "resource_identity": true
   },
   "coap.tasks.toolbox_tri80_r07_shiftup": {
     "file": "capabilities/control/store_tools_in_toolbox_coap_tasks_toolbox_tri80_r07_shiftup.py",
     "resource": "resources/store_tools_in_toolbox/coap/tasks/toolbox_tri80_r07_shiftup.py",
     "package": false,
-    "sha256": "9fd23734bd4758c7fc84f4a8bdf385f8373cd7544394728a06dd3ab96eecb0f8",
+    "sha256": "2d701eb223bdf762aff30bfe50264d51671e9d968e1a8a0117e4bf6236ee50ab",
     "resource_identity": true
   },
   "coap.visibility": {
@@ -518,10 +518,10 @@
     "resource_identity": true
   },
   "deploy": {
-    "file": "capabilities/control/deploy_for_imitate_sorting_sequence.py",
+    "file": "capabilities/control/deploy_for_store_tools_in_toolbox.py",
     "resource": "resources/store_tools_in_toolbox/deploy.py",
     "package": false,
-    "sha256": "fc406ba88b4201502a41b1eb3c7e829122b720235dd767ba22f098163ec47000",
+    "sha256": "4a4ff604133f0691640f9236895a43ce55a590443b215f80bfafd02faa4df611",
     "resource_identity": true
   },
   "coap.policy": {
@@ -545,6 +545,13 @@
     "resource": "resources/store_tools_in_toolbox/vendor/physicalrsi_open/toolbox/box_registration.py",
     "package": false,
     "sha256": "f5281a5e666f63f408158f8791d5d66844186bcd70e0eff6372396ea50fa83cf",
+    "resource_identity": true
+  },
+  "coap.tasks.toolbox_hammer_release": {
+    "file": "capabilities/control/store_tools_in_toolbox_coap_tasks_toolbox_hammer_release.py",
+    "resource": "resources/store_tools_in_toolbox/coap/tasks/toolbox_hammer_release.py",
+    "package": false,
+    "sha256": "028bc4c5db5906fb3ccd66cf382de7c75d66938c7f9d36dbc75a3f7a737572a9",
     "resource_identity": true
   }
 }

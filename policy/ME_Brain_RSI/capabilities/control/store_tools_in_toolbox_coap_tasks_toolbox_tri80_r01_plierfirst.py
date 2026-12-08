@@ -9,7 +9,6 @@ from coap.tasks.toolbox_support import measure, _lift, _fit_source, _pixels
 from coap.tasks.toolbox_f import ToolboxCurveContext
 from coap.tasks import toolbox_r11_seeded_a as r11
 
-CANDIDATE = 'candidate-tri80-r01-toolbox-plierfirst'
 CONFIG = {'mode': {'tape_measure': 'pinch65', 'wrench': 'pinch65', 'pliers': 'r11', 'hammer': 'pinch65'},
  'order': ('pliers', 'tape_measure', 'wrench', 'hammer'),
  'remeasure': ('tape_measure', 'wrench', 'hammer'),
@@ -190,7 +189,7 @@ def place_tool(ctx, item):
     local_x = CONFIG.get('local_x', {}).get(name, LOCAL_X[name])
     grasp, target, quat = pinch_frame(ctx, item, local_x, GRASP_Z[name], tilt)
     ctx.memory.setdefault('toolbox_tri80', {}).setdefault('frames', {})[name] = dict(
-        mode=mode, tilt_degrees=tilt, local_x=local_x, grasp=grasp.tolist(), target=target.tolist(),
+        mode=mode, tilt_degrees=tilt, grasp=grasp.tolist(), target=target.tolist(),
         quat=np.asarray(quat).tolist())
     yield from pinch_place(ctx, item, arm, grasp, target, quat, heavy=name in ('hammer', 'wrench'))
 
@@ -201,10 +200,9 @@ def run(ctx):
     moves = measure(ctx)
     enable(ctx)
     ctx.__class__ = ToolboxCurveContext
-    ctx.memory['toolbox_strategy'] = dict(candidate=CANDIDATE, planned_tools=len(moves),
+    ctx.memory['toolbox_strategy'] = dict(planned_tools=len(moves),
         safety_checks_enabled=False, runtime_gates=False, motion_abort=False,
-        execution='fixed_duration_cartesian_numeric_ik', config=CONFIG)
-    ctx.memory['toolbox_r11'] = dict(candidate=CANDIDATE, parent='dev-20261030-v324')
+        execution='fixed_duration_cartesian_numeric_ik')
     memory = ctx.memory.setdefault('toolbox_tri80', {})
     memory['remeasure'] = []
     order = {name: index for index, name in enumerate(CONFIG['order'])}

@@ -29,6 +29,7 @@ class Model(ModelTemplate):
         for obs in obs_list:self.observations[int(obs.get('env_idx',0))]=restrict_observation(obs)
 
     def _save(self,obs,policy,tag):
+        obs = restrict_observation(obs)
         directory=self.trace.parent/'charger_rgb';directory.mkdir(exist_ok=True)
         for camera,frame in obs['vision'].items():
             Image.fromarray(np.asarray(frame['color'],dtype=np.uint8)).save(directory/f'{self.token}-s{policy.step:04d}-{tag}-{camera}.png')

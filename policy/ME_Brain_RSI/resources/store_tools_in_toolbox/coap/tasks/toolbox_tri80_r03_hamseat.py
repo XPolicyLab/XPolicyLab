@@ -9,7 +9,6 @@ from coap.tasks.toolbox_f import ToolboxCurveContext
 from coap.tasks import toolbox_tri80_r01_plierfirst as pf
 from coap.tasks import toolbox_tri80_r02_dualham as dh
 
-CANDIDATE = 'candidate-tri80-r03-toolbox-hamseat'
 CONFIG = copy.deepcopy(dh.CONFIG)
 CONFIG.update({
     'local_x': {'hammer': 0.002},
@@ -118,7 +117,7 @@ def tool_program(px, sched, item, arm, remeasure_first):
         return
     grasp, target, quat = pf.pinch_frame(ctx, item, local_x(name), pf.GRASP_Z[name], 65.0)
     target = target + np.asarray(CONFIG['target_shift'].get(name, (0.0, 0.0, 0.0)), float)
-    memory.setdefault('frames', {})[name] = dict(local_x=local_x(name), grasp=grasp.tolist(),
+    memory.setdefault('frames', {})[name] = dict(grasp=grasp.tolist(),
         target=target.tolist(), quat=np.asarray(quat).tolist(), high_lift=CONFIG['high_lift'].get(name))
     if name in CONFIG['high_lift']:
         yield from high_place(px, sched, item, arm, grasp, target, quat)
@@ -142,10 +141,9 @@ def run(ctx):
     moves = measure(ctx)
     enable(ctx)
     ctx.__class__ = ToolboxCurveContext
-    ctx.memory['toolbox_strategy'] = dict(candidate=CANDIDATE, planned_tools=len(moves),
+    ctx.memory['toolbox_strategy'] = dict(planned_tools=len(moves),
         safety_checks_enabled=False, runtime_gates=False, motion_abort=False,
-        execution='fixed_duration_cartesian_numeric_ik', config=CONFIG)
-    ctx.memory['toolbox_r11'] = dict(candidate=CANDIDATE, parent='dev-20261031-v326')
+        execution='fixed_duration_cartesian_numeric_ik')
     memory = ctx.memory.setdefault('toolbox_tri80', {})
     memory['remeasure'] = []
     order = {name: index for index, name in enumerate(CONFIG['order'])}

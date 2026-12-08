@@ -1,6 +1,6 @@
 """RGB-only, two-arm scripted cleaning programme for ARX X5.
 
-This is an unscored R01 candidate.  Tool geometry is inferred from silhouettes
+Tool geometry is inferred from silhouettes
 and a public support-plane calibration, not scene objects or layout files.
 The programme attempts the instructed left-to-right brush handover, then uses
 an RGB-localised dustpan and repeated closed-loop brush strokes.  Its trace
@@ -85,10 +85,7 @@ def tool_geometry(detection, camera, height=TABLE_Z+.015):
     direction = _unit(work[:2]-grip[:2])
     longitudinal = (xyz[:, :2]-grip[:2]) @ direction
     if detection.label == 'dustpan':
-        # Use the visible outer handle segment rather than the neck next to the
-        # tray.  That segment is nearer the robot and avoids the far-reach IK
-        # compromise observed with the original handle centroid.  Selection is
-        # proportional to this silhouette's handle extent, not a layout index.
+        # Choose the outer handle segment in proportion to its visible extent.
         outer = float(np.quantile(longitudinal, .02))
         if outer < -.025:
             segment = ((longitudinal > outer*.84) & (longitudinal < outer*.54))

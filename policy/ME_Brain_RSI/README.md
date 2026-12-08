@@ -34,7 +34,7 @@ bash install.sh inference
 
 插管、投币和拧螺丝共用独立的 CUDA 策略环境。详见 [CuRobo 安装与验证](tasks/insert_tubes/README.md)、[投币任务说明](tasks/deposit_coin/README.md) 和 [拧螺丝任务说明](tasks/fasten_screws/README.md)。
 
-`solve_equation` 属于 Open 维度，本轮 agent track 不评测该任务。仓库尚未提供外部方程资源包的下载或构建流程。运行该任务仍需通过 `equation_assets_root` 或 `ME_BRAIN_EQUATION_ASSETS` 提供与 [任务注册表](tasks/registry.json) 匹配的目录，其中包括方程资源包及 SAM3 权重。
+`solve_equation` 属于 Open 维度，本轮 agent track 不评测该任务。方程任务需要安装 Meta SAM3 和 Pinocchio，并通过 `ME_BRAIN_EQUATION_SAM3_CHECKPOINT` 指定本地 `sam3.pt`。仓库已包含机器人模型和字形模板。见 [方程任务依赖及权重下载说明](tasks/solve_equation/README.md)。
 
 通过 `ME_BRAIN_POLICY_PYTHON` 指定策略解释器，通过 `ME_BRAIN_RUNTIME_CONFIG` 配置外部资源。权重、虚拟环境和机器配置不包含在源码中。
 
@@ -102,7 +102,8 @@ VLA 检查点通过 XPolicyLab 公共解析器定位。可以指定 `model_path`
 | `strategy_evidence_dir`                                | 运行输出根目录                            |
 | `robot_static_path`                                    | 机器人静态配置                            |
 | `stack_assets_root`                                  | 堆叠任务资源                              |
-| `equation_assets_root`                                 | 方程任务资源                              |
+| `ME_BRAIN_EQUATION_SAM3_CHECKPOINT`（环境变量）          | 方程任务的 Meta SAM3 权重文件 `sam3.pt`    |
+| `equation_assets_root`                                 | 方程任务旧资源包的可选兼容路径             |
 | `perception_assets_root`                               | 图像匹配任务的感知权重                    |
 | `HANG_SAM3_PATH`（环境变量） | 挂杯任务的外部固定 SAM3 资源目录 |
 | `LAPTOP_SAM3_PATH`（环境变量） | 笔记本与耳机收纳任务的外部固定 SAM3 资源目录 |

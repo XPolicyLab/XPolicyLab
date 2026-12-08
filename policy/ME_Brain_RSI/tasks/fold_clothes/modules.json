@@ -315,7 +315,7 @@
     "file": "capabilities/control/deploy_for_imitate_sorting_sequence.py",
     "resource": "resources/fold_clothes/deploy.py",
     "package": false,
-    "sha256": "fc406ba88b4201502a41b1eb3c7e829122b720235dd767ba22f098163ec47000"
+    "sha256": "0f19edc293bdb7470d813680bb0e227d06a733c5b10598e4ca87344fea78079d"
   },
   "coap.report": {
     "file": "capabilities/observation/report_for_imitate_sorting_sequence.py",

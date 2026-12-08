@@ -102,8 +102,7 @@ def fixture_features(rgb, mask, image_up=None):
         two_ends=np.clip(broad/max(height*.25,1.),0,1)
         alignment=float(abs(direction@up))
         score=float(neck_score*(.5+.5*extent_score)*two_ends*upright_score*alignment**2)
-        # Use the complete broad end, not only the extreme corner of a tilted
-        # silhouette. Extreme-corner medians biased the inferred fixture center.
+        # Estimate the fixture centre from the full width of its broad end.
         top=points[(points-mid)@direction >= edges[-6]]
         bottom=points[(points-mid)@direction <= edges[5]]
         _,_,top_vh=np.linalg.svd(top-np.median(top,axis=0),full_matrices=False)

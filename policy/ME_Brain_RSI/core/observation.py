@@ -14,12 +14,16 @@ STATE_FIELDS = frozenset(
 
 def restrict_public_observation(observation):
     """Copy the allowed mappings without changing RGB or robot state values."""
-    vision = {
-        name: {key: value for key, value in frame.items() if key in CAMERA_FIELDS}
-        for name, frame in observation.get("vision", {}).items()
-        if name in CAMERAS and isinstance(frame, Mapping) and "color" in frame
-    }
-    state = {key: value for key, value in observation.get("state", {}).items() if key in STATE_FIELDS}
+    cameras = observation.get("vision", {})
+    vision = {}
+    for name in cameras:
+        if name not in CAMERAS:
+            continue
+        frame = cameras[name]
+        if isinstance(frame, Mapping) and "color" in frame:
+            vision[name] = {key: frame[key] for key in frame if key in CAMERA_FIELDS}
+    robot = observation.get("state", {})
+    state = {key: robot[key] for key in robot if key in STATE_FIELDS}
     result = {"vision": vision, "state": state}
     for key in ("instruction", "instructions"):
         text = observation.get(key)

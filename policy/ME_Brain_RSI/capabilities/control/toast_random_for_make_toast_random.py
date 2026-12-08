@@ -22,23 +22,19 @@ HANDOFF_Z = 1.00
 HANDOFF_Y = -0.20
 HANDOFF_X = -0.045
 RECEIVER_OPEN = 0.65
-DONOR_MAX_READING = 0.12       # one crust edge reads ~0.07-0.10; more means two slices or a cocked one
+DONOR_MAX_READING = 0.12       # Maximum gripper reading for a single crust edge.
 RECEIVER_MAX_READING = 0.125
 RECEIVER_DZ = (0.0, -0.015, 0.015)
-# Apertures of 0.22/0.30 get blocked on the slice tops (the finger collision shape is wider
-# than the pad); 0.45 pinches reliably but nudges the neighbour, so the second slice is
-# taken from the other, undisturbed end of the row.
 DONOR_OPEN = 0.45
 PICK_FREE_SHIFT = 0.0
-RECEIVER_EDGE_DEPTH = 0.0585   # pads at the slice centre: the domed slice is thickest there, so
-                               # hanging it does not wedge it out of the pads (edge grips slid out)
+RECEIVER_EDGE_DEPTH = 0.0585   # Place the pads at the thick centre of the domed slice.
 
 TOASTER_ASSETS = {
     2: dict(footprint=(-0.127079, 0.119925, -0.082755, 0.078748), roof=0.081116,
             slots=[(-0.074713, 0.058699, -0.043804, -0.009604), (-0.074713, 0.058699, 0.005596, 0.039797)],
             floor=-0.061386,
             lever=dict(kind="knob", x0=0.115175, x1=0.142982, y0=-0.016254, y1=0.012247,
-                       top_at_rest=0.0293, travel=0.085, tcp_x=0.139)),   # full range 0.0864: 0.078 left the ratio at 0.83-0.86 (>=0.85 required)
+                       top_at_rest=0.0293, travel=0.085, tcp_x=0.139)),   # full range 0.0864
     4: dict(footprint=(-0.120400, 0.106340, -0.062489, 0.062445), roof=0.078564,
             slots=[(-0.068653, 0.054593, -0.026707, -0.007348), (-0.068653, 0.054593, 0.007304, 0.026663)],
             floor=-0.030893,
@@ -195,8 +191,6 @@ class ToastExecutor(ZoneExecutor):
 
         Both antipodal yaws pinch alike; the one whose lift configuration can also travel
         to the handoff point on one IK branch (no wrist wrap) with the smaller roll wins.
-        Shelves right in front of the base put the upright lift near the wrist limit, where
-        the carry used to fail at its first step.
         """
         model = self.models[arm]
         home = self.home[arm]
@@ -255,8 +249,7 @@ class ToastExecutor(ZoneExecutor):
         held = reading > 0.035
         _log(ctx, "donor_grasp", reading=reading, held=held, bread=bread["label"])
         if held and reading > DONOR_MAX_READING:
-            # Too thick for one crust edge: the inner pad caught the neighbour as well. Let go
-            # and pinch again with the pads shifted away from the row.
+            # Retry a wide pinch with both pads shifted away from the row.
             yield from grip_steps(ctx, arm, DONOR_OPEN, 4)
             yield from self.linear_move(arm, hover, rotation, step_m=0.02, allow_partial=True)
             shifted = g["tcp"] + 0.008 * g["out"]
@@ -363,10 +356,7 @@ class ToastExecutor(ZoneExecutor):
         tool_y = donor[:3, 1]
         far_edge = donor[:3, 3] + tool_x * (2 * BREAD_HALF - PICK_EDGE_DEPTH)
         receiver_tcp = far_edge - tool_x * RECEIVER_EDGE_DEPTH + tool_x * TIP_BELOW_TCP
-        # The two fingers are not alike: with the closing axis pointing down the pinch read a
-        # clean 0.084 in 12/12 diagnostic handoffs, pointing up it stalled at 0.17 in 7/7 and
-        # those slices went in cocked (blocked inserts, slices flung by the tamp). Take the
-        # down-pointing frame whenever it is reachable, and never let the approach flip it.
+        # Prefer the downward closing axis and keep that frame through the approach.
         up = np.array([0.0, 0.0, 1.0])
         receiver_rot = None
         for candidate in (self.frame(-tool_x, -up), self.frame(-tool_x, up)):
@@ -399,8 +389,7 @@ class ToastExecutor(ZoneExecutor):
             if fraction < 0.9:
                 yield from self.free_move(arm, pre, receiver_rot, min_tcp_z=self.table + 0.11, max_step=0.08, holding=False, allow_flip=False)
                 receiver_rot = self.last_rotation[arm]
-            # The short straight approach occasionally starts on an IK branch edge (a wrist
-            # discontinuity at its first step): fall back to a checked joint interpolation.
+            # If the Cartesian approach is cut short, try a checked joint interpolation.
             fraction = yield from self.linear_move(arm, target, receiver_rot, step_m=0.012, max_joint_step=0.05, allow_partial=True)
             if fraction < 0.9:
                 goal = self.models[arm].solve(target, receiver_rot, ctx.joint_targets[arm])
@@ -415,8 +404,7 @@ class ToastExecutor(ZoneExecutor):
             yield from self.settle(arm, 4)
             reading = float(ctx.state[f"{arm}_ee_joint_state"][0])
             held = 0.035 < reading < RECEIVER_MAX_READING
-            # A wider reading is the cocked slice caught diagonally; it flattens into a proper
-            # pinch as soon as the donor lets go, and shifted retries never read better.
+            # Accept a diagonal grip so the donor can release the slice.
             diagonal = RECEIVER_MAX_READING <= reading < 0.25
             _log(ctx, "receiver_grasp", reading=reading, held=held or diagonal, diagonal=diagonal, attempt=attempt)
             if held or diagonal:
@@ -525,13 +513,12 @@ class ToastExecutor(ZoneExecutor):
         if status != "done" or fraction < 0.99 or cocked:
             _log(ctx, "insert_tamp", slot=slot_index, status="skipped", cocked=cocked)
             yield from grip_steps(ctx, arm, RECEIVER_OPEN, 3)
-            # Rise as far as the arm allows before retreating: the open pads straddled a slice
-            # that had not dropped and dragged it off the roof when they left sideways (L6).
+            # Lift the open pads clear of the slice before retreating sideways.
             yield from self.linear_move(arm, up + np.array([0.0, 0.0, 0.05]), vertical, step_m=0.02, allow_partial=True)
             current = self.models[arm].tcp_matrix(ctx.joint_targets[arm])[:3, 3]
             yield from self.linear_move(arm, current + np.array([0.0, -0.12, 0.0]), vertical, step_m=0.03, allow_partial=True)
             return
-        tamp_rotation = vertical   # the pure tool-down frame sits on the wrist singularity and its lift failed
+        tamp_rotation = vertical   # Keep the wrist away from the tool-down singularity.
         tamp_xy = centre[:2]
         tamp_start = np.r_[tamp_xy, self.roof + 0.10 + TIP_BELOW_TCP]
         tamp_end = np.r_[tamp_xy, self.roof + TIP_BELOW_TCP + 0.003]
@@ -612,9 +599,7 @@ class ToastExecutor(ZoneExecutor):
             bread = self.end_slice(breads, slot_index)
             g = self.pick_geometry(bread, breads)
             try:
-                # The receiver returns home while the donor picks: approaching the offered slice
-                # from the tool-down pose left at the toaster took a wild joint blend that swept
-                # the open pads through the slice (second handoffs of L5/L16).
+                # Park the receiver during the next pick to clear the handoff path.
                 parked = self.go_home(self.receiver, 14) if slot_index else None
                 ok = yield from self.run_pair(self.donor_pick_and_offer(bread, breads), parked)
             except Exception as error:

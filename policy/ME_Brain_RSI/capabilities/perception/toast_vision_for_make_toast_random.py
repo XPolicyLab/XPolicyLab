@@ -86,9 +86,7 @@ def fit_toaster_body(ctx, image, camera):
             if best is None or score < best[0]:
                 best = (score, variant, fit.x)
     score, variant, (x, y, yaw) = best
-    # This fallback only runs when the slot detector failed, which so far happened only on
-    # the knob toaster (variant 2); its body box is barely distinguishable from the plate
-    # toaster's at oblique views, so prefer variant 2 unless the plate fit is clearly better.
+    # At oblique angles, prefer the knob model when both body silhouettes fit similarly.
     if variant == 4 and 2 in per_variant and per_variant[2][0] < 1.15 * score:
         variant = 2
         score, (x, y, yaw) = per_variant[2]

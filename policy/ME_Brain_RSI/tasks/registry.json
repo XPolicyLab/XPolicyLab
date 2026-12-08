@@ -405,13 +405,6 @@
       "model": "rdj_equation.model:Model",
       "deploy": null,
       "service": "rdj_equation.perception_services.perception.sam3_server",
-      "dependency_paths": [
-        "{equation_assets_root}/dependencies/sam3/aabc0fda2f22118a/sam3",
-        "{equation_assets_root}/dependencies/curobo/9077c9afff1c3fda/curobo",
-        "{equation_assets_root}/dependencies/curobo/9077c9afff1c3fda",
-        "{equation_assets_root}/dependencies/sam3/aabc0fda2f22118a"
-      ],
-      "package_resource": "{equation_assets_root}/resources/68f08b08211ab2e3",
       "modules": "tasks/solve_equation/modules.json"
     },
     "stack_blocks_by_language": {
