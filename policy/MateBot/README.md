@@ -17,3 +17,9 @@ export EVAL_ENV_TYPE=debug MATEBOT_DRIVER=astra MATEBOT_DEBUG_EPISODES=1
 export DEBUG_OBS_ENCODED=1
 bash eval.sh RoboDojo stack_bowls none arx_x5 joint 0 0 0 "$POLICY_ENV" "$POLICY_ENV"
 ```
+
+## Local transport and episode budget
+
+The same adapter supports `MATEBOT_ASTRA_TRANSPORT=codex` for local tests with an existing Codex login. Set `MATEBOT_CODEX_BIN` to a compatible Codex App Server executable if the default `codex` executable does not list GPT-6.2 Astra. Tool selection and motion execution use the same frame Action with either transport. Codex login is read by the installed Codex CLI. No account files are needed in this repository.
+
+Set `MATEBOT_EPISODE_STEPS` from the evaluation configuration when a step budget is available. The adapter reports that total and its remaining control steps. The generic Pick uses a grasp center and wrist pose from the current images. It checks the combined budget for approach, descent, closure and lift before sending any controls. Contact segments retain the strict wrist bounds.

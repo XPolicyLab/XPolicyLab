@@ -6,7 +6,13 @@ import os
 from pathlib import Path
 
 
-def validate_nodes(nodes):
+SEGMENT_LIMIT = 32
+PICK_LIMIT = 96
+PICK_STEP_MINIMUMS = (8, 8, 8, 10)
+PICK_STEP_DEFAULTS = (20, 16, 14, 24)
+
+
+def validate_nodes(nodes, max_steps=SEGMENT_LIMIT):
     if not isinstance(nodes, list) or not nodes or len(nodes) > 32:
         raise ValueError("Provide 1 to 32 nodes")
     for node in nodes:
@@ -30,8 +36,8 @@ def validate_nodes(nodes):
             raise ValueError("Line mode requires at least two steps")
         if not all(math.isfinite(node.get(key, 0)) for key in ("yaw", "tilt")):
             raise ValueError("Invalid wrist angle")
-    if sum(node["steps"] for node in nodes) > 32:
-        raise ValueError("A segment can use at most 32 control steps")
+    if sum(node["steps"] for node in nodes) > max_steps:
+        raise ValueError(f"A segment can use at most {max_steps} control steps")
 
 
 def project(camera, points):
@@ -58,23 +64,61 @@ def project(camera, points):
     return output
 
 
+def prepare_pick(spec, obs):
+    """Expand one RGB-grounded grasp while preserving its contact orientation."""
+    arm = spec["arm"]
+    if arm not in {"left", "right"}:
+        raise ValueError("Select the left or right arm")
+    goal = spec["xyz"]
+    if len(goal) != 3 or not all(math.isfinite(v) for v in goal):
+        raise ValueError("Provide a finite grasp center")
+    clearance = spec.get("clearance_m", 0.10)
+    lift = spec.get("lift_m", 0.13)
+    if not 0.025 <= clearance <= 0.25 or not 0.04 <= lift <= 0.25:
+        raise ValueError("Use clearance 0.025–0.25 m and lift 0.04–0.25 m")
+    durations = spec.get("phase_steps", PICK_STEP_DEFAULTS)
+    if len(durations) != 4 or any(type(n) is not int or not lower <= n <= SEGMENT_LIMIT
+                                  for n, lower in zip(durations, PICK_STEP_MINIMUMS)):
+        raise ValueError(f"Provide approach, lower, close and lift durations ≥ {PICK_STEP_MINIMUMS}")
+    pose = {"arm": arm, "yaw": spec["yaw"], "tilt": spec.get("tilt", 0)}
+    nodes = []
+    if obs["state"][f"{arm}_ee_joint_state"][0] < 0.9:
+        nodes.append({"arm": arm, "grip": 1, "steps": 8})
+    nodes.extend([
+        {**pose, "xyz": [*goal[:2], goal[2] + clearance], "steps": durations[0], "mode": "transit"},
+        {**pose, "xyz": goal, "steps": durations[1], "mode": "line", "grip": 1},
+        {"arm": arm, "grip": 0, "steps": durations[2]},
+        {**pose, "xyz": [*goal[:2], goal[2] + lift], "steps": durations[3], "mode": "line", "grip": 0},
+    ])
+    return nodes
+
+
 def run(args):
     root = Path(os.environ["MATEBOT_ACTION_INPUT"])
     obs = json.loads((root / "obs.json").read_text())
     if args["op"] == "observe":
-        return {key: obs[key] for key in ("step", "cameras", "state", "last_motion")}
+        return {key: obs[key] for key in ("step", "total_steps", "remaining_steps", "cameras", "state", "last_motion")}
     if args["op"] == "project":
         camera = obs["cameras"][args.get("camera", "cam_head")]
         return {"step": obs["step"], "xyz": project(camera, json.loads(args["points"]))}
-    if args["op"] != "submit":
-        raise ValueError("Choose observe, project, or submit")
-    nodes = json.loads(args["nodes"])
-    validate_nodes(nodes)
+    if args["op"] == "pick":
+        nodes = prepare_pick(json.loads(args["pick"]), obs)
+        max_steps = PICK_LIMIT
+    elif args["op"] == "submit":
+        nodes = json.loads(args["nodes"])
+        max_steps = SEGMENT_LIMIT
+    else:
+        raise ValueError("Choose observe, project, pick, or submit")
+    validate_nodes(nodes, max_steps)
+    controls = sum(node["steps"] for node in nodes)
+    remaining = obs.get("remaining_steps")
+    if remaining is not None and controls > remaining:
+        raise ValueError(f"Plan needs {controls} steps, current budget is {remaining}")
     path = root / "submitted.json"
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"step": obs["step"], "nodes": nodes}, allow_nan=False))
+    tmp.write_text(json.dumps({"step": obs["step"], "nodes": nodes, "operation": args["op"]}, allow_nan=False))
     tmp.replace(path)
-    return {"step": obs["step"], "controls": sum(node["steps"] for node in nodes)}
+    return {"step": obs["step"], "controls": controls}
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ from XPolicyLab.policy.Opencc_Agent.controller.collision import RobotGeometry
 from XPolicyLab.policy.Opencc_Agent.controller.joint_limits import JointLimits
 from XPolicyLab.policy.Opencc_Agent.controller.robot_geometry import GRASP_POINT_OFFSET_M
 
-from .frame_action import validate_nodes
+from .frame_action import PICK_LIMIT, SEGMENT_LIMIT, validate_nodes
 
 # Residual weight on orientation error, in "metres of equivalent position error"
 # per radian. 0.09 (the original) left ~1.6e-3 rad of wrist error after
@@ -227,7 +227,7 @@ def _compile_line_node(geometry, limits, collision, base, state, arm, target_nod
 def compile_graph(graph, obs):
     if graph["step"] != obs["step"]:
         raise ValueError("Stale motion graph")
-    validate_nodes(graph["nodes"])
+    validate_nodes(graph["nodes"], PICK_LIMIT if graph.get("operation") == "pick" else SEGMENT_LIMIT)
     geometry, limits, collision = _robot()
     state = {k: np.asarray(v, dtype=float) for k, v in obs["state"].items()}
     bases = {}
