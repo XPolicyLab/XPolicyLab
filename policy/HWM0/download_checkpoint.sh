@@ -6,6 +6,5 @@ if [[ $# != 3 || ! "$2" =~ ^[0-9a-f]{40}$ ]]; then
     exit 2
 fi
 if [[ -e "$3" ]]; then echo "Destination must be new: $3" >&2; exit 2; fi
-hf download "$1" --revision "$2" --local-dir "$3" \
-    --include config.json model.safetensors SHA256SUMS 'vae/*' 'planner/*' 'text_encoder/*'
+hf download "$1" --revision "$2" --local-dir "$3"
 (cd "$3" && sha256sum --strict -c SHA256SUMS)
