@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from .frame_action import PICK_LIMIT, SEGMENT_LIMIT, validate_nodes
+from .frame_action import PICK_LIMIT, SEGMENT_LIMIT, run as run_frame_action, validate_nodes
 from .opencc_mcp import measure_with_codeact, native_action, opencc_session, validate_vauto
 
 MODEL = "gpt-6.2-astra"
@@ -32,7 +32,7 @@ INSTRUCTIONS = (
 )
 TOOL = {
     "type": "function", "name": "frame_action", "strict": False,
-    "description": "Call OpenCC CodeRun and the registered frame-action on this frame.",
+    "description": "Use calibrated vision, episode memory, or the motion Action on this frame.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -88,9 +88,14 @@ class AstraPlanner:
         self.total_steps = int(limit) if limit else None
         if self.total_steps is not None and self.total_steps <= 0:
             raise ValueError("The episode step budget must be positive")
-        self.opencc_cli = shutil.which(os.environ.get("OPENCC_BIN", "opencc"))
-        if not self.opencc_cli:
-            raise ValueError("Install OpenCC or set OPENCC_BIN to the CLI binary")
+        backend = os.environ.get("MATEBOT_TOOL_BACKEND", "opencc" if os.environ.get("OPENCC_BIN") else "framework")
+        if backend not in {"framework", "opencc"}:
+            raise ValueError("Choose the framework or opencc tool backend")
+        self.opencc_cli = None
+        if backend == "opencc":
+            self.opencc_cli = shutil.which(os.environ.get("OPENCC_BIN", "opencc"))
+            if not self.opencc_cli:
+                raise ValueError("Install OpenCC or point OPENCC_BIN to the CLI binary")
         self.episode = None
         self.motion_compiler = None
         if os.environ.get("EVAL_ENV_TYPE") != "debug":
@@ -103,16 +108,18 @@ class AstraPlanner:
     def _start(self, episode, state):
         self.episode = episode
         self.work = Path(tempfile.mkdtemp(prefix=f"astra-{episode}-", dir=self.root))
-        registry = self.work / ".claude" / "action"
-        registry.mkdir(parents=True)
-        source = (HERE / "frame_action.py").read_text()
-        (registry / "frame-action.py").write_text(
-            "---\nname: frame-action\nlanguage: python\n"
-            "description: Read the frame and submit a motion graph.\n---\n" + source
-        )
-        (self.work / "visual_grounding.py").write_text((HERE / "visual_grounding.py").read_text())
+        if self.opencc_cli:
+            registry = self.work / ".claude" / "action"
+            registry.mkdir(parents=True)
+            source = (HERE / "frame_action.py").read_text()
+            (registry / "frame-action.py").write_text(
+                "---\nname: frame-action\nlanguage: python\n"
+                "description: Read the frame and submit a motion graph.\n---\n" + source
+            )
+            (self.work / "visual_grounding.py").write_text((HERE / "visual_grounding.py").read_text())
         self.start_state = state
         self.last_motion = None
+        self.episode_note = ""
 
     def _response(self, items, episode, step, timeout):
         if self.transport == "codex":
@@ -180,27 +187,38 @@ class AstraPlanner:
         op = args.get("op")
         if op not in {"observe", "project", "locate", "pick", "submit", "remember", "recall"}:
             raise ValueError("Choose a supported frame operation")
+        feedback = self._feedback(args.get("feedback")) if op in {"pick", "submit"} else None
+        if feedback and feedback["finding"] == "unclear":
+            raise ValueError("Visual evidence is unclear. Reinspect the frame before executing motion")
+        if op == "remember":
+            note = args.get("note")
+            if not isinstance(note, str) or not 0 < len(note.strip()) <= 1500:
+                raise ValueError("Use a short episode-local memory note")
+        if op in {"remember", "recall"}:
+            return self._memory(args, timeout)
+        encoded = {key: value if isinstance(value, str) else json.dumps(value, allow_nan=False)
+                   for key, value in args.items() if key != "feedback"}
+        if not self.opencc_cli:
+            tools = ["FrameAction"]
+            if op in {"locate", "project"}:
+                tools.append("VisualGrounding")
+            if feedback:
+                tools.append("FeedbackGate")
+            result = run_frame_action(encoded, root=self.work)
+            return {"tools": tools, "result": result, "feedback": feedback}
         with opencc_session(self.opencc_cli, self.work, timeout) as call:
-            if op in {"remember", "recall"}:
-                return self._memory(call, args)
-            encoded = {key: value if isinstance(value, str) else json.dumps(value, allow_nan=False)
-                       for key, value in args.items() if key != "feedback"}
             tools = []
             if op in {"project", "locate"}:
                 measured = measure_with_codeact(call, self.work, encoded)
                 tools.append("CodeAct")
             run_id, result = native_action(call, encoded)
             tools.extend(["CodeRun", "Action"])
-            if op in {"project", "locate"} and result != measured:
+            if tools[0] == "CodeAct" and result != measured:
                 raise RuntimeError("CodeAct and the reusable Action disagree")
-            feedback = None
-            if op in {"pick", "submit"} and "error" not in result:
-                feedback = self._feedback(args.get("feedback"))
+            if feedback and "error" not in result:
                 graph = json.loads((self.work / "submitted.json").read_text())
                 validate_vauto(call, graph, feedback)
                 tools.append("Vauto")
-                if feedback["finding"] == "unclear":
-                    raise ValueError("Visual evidence is unclear. Reinspect the frame before executing motion")
             return {"run_id": run_id, "tools": tools, "result": result, "feedback": feedback}
 
     def _feedback(self, value):
@@ -213,21 +231,25 @@ class AstraPlanner:
             raise ValueError("Provide short visual evidence from the current frame")
         return {"finding": value["finding"], "evidence": evidence}
 
-    def _memory(self, call, args):
-        if args["op"] == "remember":
-            note = args.get("note")
-            if not isinstance(note, str) or not 0 < len(note.strip()) <= 1500:
-                raise ValueError("Use a short episode-local memory note")
-            result = call("MemoryTool", {"action": "temp_save", "content": note})
-            result = {"saved": result["length"]}
-        else:
-            result = call("MemoryTool", {"action": "temp_read"})
-            result = {"content": result.get("content", "")}
-        return {"tools": ["MemoryTool"], "result": result}
+    def _memory(self, args, timeout):
+        write = args["op"] == "remember"
+        if not self.opencc_cli:
+            if write:
+                self.episode_note = args["note"]
+            result = {"saved": len(self.episode_note)} if write else {"content": self.episode_note}
+            return {"tools": ["EpisodeMemory"], "result": result}
+        with opencc_session(self.opencc_cli, self.work, timeout) as call:
+            if write:
+                saved = call("MemoryTool", {"action": "temp_save", "content": args["note"]})
+                result = {"saved": saved["length"]}
+            else:
+                read = call("MemoryTool", {"action": "temp_read"})
+                result = {"content": read.get("content", "")}
+            return {"tools": ["MemoryTool"], "result": result}
 
     def _compile(self, graph, obs):
         if graph["step"] != obs["step"]:
-            raise ValueError("OpenCC returned a stale motion graph")
+            raise ValueError("The tool backend returned a stale motion graph")
         nodes = graph["nodes"]
         max_steps = PICK_LIMIT if graph.get("operation") == "pick" else SEGMENT_LIMIT
         validate_nodes(nodes, max_steps)

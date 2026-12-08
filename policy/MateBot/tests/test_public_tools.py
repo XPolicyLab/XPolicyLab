@@ -60,18 +60,29 @@ class PublicToolsTests(unittest.TestCase):
                 return response
 
             with patch.dict(os.environ, {"MATEBOT_ASTRA_TRANSPORT": "responses", "OPENAI_API_KEY": "test",
-                                         "EVAL_ENV_TYPE": "debug", "OPENCC_BIN": "/bin/true",
+                                         "EVAL_ENV_TYPE": "debug", "OPENCC_BIN": "/nonexistent/opencc",
+                                         "MATEBOT_TOOL_BACKEND": "framework",
                                          "MATEBOT_CODEX_BIN": "/nonexistent/codex"}), patch(
                 "XPolicyLab.policy.MateBot.astra.urlopen", side_effect=reply
             ) as request:
                 planner = AstraPlanner(root)
                 self.assertIsNone(planner.codex)
-
-                def action(args, timeout):
-                    (planner.work / "submitted.json").write_text(json.dumps({
-                        "step": 1, "operation": "submit", "nodes": args["nodes"]}))
-                    return {"result": {"step": 1}, "tools": ["CodeRun", "Action", "Vauto"]}
-
-                with patch.object(planner, "_action", side_effect=action):
-                    self.assertEqual(planner.plan(1, 1, 10), {"steps": [state]})
+                self.assertIsNone(planner.opencc_cli)
+                self.assertEqual(planner.plan(1, 1, 10), {"steps": [state]})
                 request.assert_called_once()
+
+    def test_framework_memory_and_unclear_feedback_are_episode_local(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            "EVAL_ENV_TYPE": "debug", "MATEBOT_ASTRA_TRANSPORT": "responses",
+            "MATEBOT_TOOL_BACKEND": "framework", "OPENAI_API_KEY": "test",
+        }):
+            planner = AstraPlanner(Path(directory))
+            planner._start(1, {})
+            planner._action({"op": "remember", "note": "one item verified"}, 10)
+            self.assertEqual(planner._action({"op": "recall"}, 10)["result"]["content"], "one item verified")
+            planner.last_motion = {"step": 1}
+            with self.assertRaisesRegex(ValueError, "unclear"):
+                planner._action({"op": "submit", "feedback": {"finding": "unclear", "evidence": "occluded"}}, 10)
+            self.assertFalse((planner.work / "submitted.json").exists())
+            planner._start(2, {})
+            self.assertEqual(planner._action({"op": "recall"}, 10)["result"]["content"], "")

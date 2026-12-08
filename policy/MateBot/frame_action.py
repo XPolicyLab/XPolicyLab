@@ -94,13 +94,16 @@ def prepare_pick(spec, obs):
     return nodes
 
 
-def run(args):
-    root = Path(os.environ["MATEBOT_ACTION_INPUT"])
+def run(args, root=None):
+    root = Path(root if root is not None else os.environ["MATEBOT_ACTION_INPUT"])
     obs = json.loads((root / "obs.json").read_text())
     if args["op"] == "observe":
         return {key: obs[key] for key in ("step", "total_steps", "remaining_steps", "cameras", "state", "last_motion")}
     if args["op"] == "locate":
-        triangulate = run_path(str(root / "visual_grounding.py"))["triangulate"]
+        if __package__:
+            from .visual_grounding import triangulate
+        else:
+            triangulate = run_path(str(root / "visual_grounding.py"))["triangulate"]
         return {"step": obs["step"], **triangulate(obs["cameras"], json.loads(args["matches"]))}
     if args["op"] == "project":
         camera = obs["cameras"][args.get("camera", "cam_head")]

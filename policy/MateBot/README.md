@@ -4,15 +4,22 @@ MateBot receives the official task description, current RGB cameras, calibration
 
 ## Installation
 
-Install the XPolicyLab environment and OpenCC 2.1.888 for Linux with local MCP support for CodeAct, CodeRun, Action, MemoryTool, and Vauto. Set `OPENCC_BIN` if needed, then run `bash install.sh /path/to/python`.
+Install the XPolicyLab environment and run `bash install.sh /path/to/python`. In the policy server environment, choose the framework backend and set `OPENAI_API_KEY` to a project credential with GPT-6.2 Astra access. The default Responses transport runs without either Codex or OpenCC. It sends the head and wrist JPEGs directly as `input_image` items with the official instruction, calibration and proprioception, and records the model and request IDs returned by the provider.
 
-The default transport is OpenAI Responses. Set `OPENAI_API_KEY` to a project credential with GPT-6.2 Astra access. The adapter sends the available head and wrist JPEGs directly as `input_image` items along with the official instruction, calibration and proprioception. This path runs without Codex installed and records the model and request IDs returned by the provider. The optional Codex transport uses the same public tools.
+```bash
+export MATEBOT_TOOL_BACKEND=framework MATEBOT_ASTRA_TRANSPORT=responses
+# Provide OPENAI_API_KEY through the host's secret environment.
+```
+
+For native OpenCC execution, download the Linux x86-64 executable and checksum from the [OpenCC 2.1.888 release](https://github.com/aresbit/XPolicyLab/releases/tag/opencc-2.1.888-robodojo), verify with `sha256sum -c SHA256SUMS`, decompress, make it executable, and set `MATEBOT_TOOL_BACKEND=opencc` and `OPENCC_BIN`. This mode starts only local MCP and needs no OpenCC account or model token. An explicit `OPENCC_BIN` also selects the OpenCC backend by default.
 
 ## Online tools
 
-- `project` intersects a current RGB pixel ray with a supplied world-height plane. `locate` triangulates two current image correspondences, rejects low parallax and checks each view's reprojection error. The first execution runs through CodeAct; CodeRun invokes the published frame Action and cross-checks the result.
-- `pick` and `submit` run through CodeRun and Action, then native Vauto validates the actual phase graph. The adapter compiles and submits approved joint controls through RoboDojo's policy interface. Vauto 2.1.888's standalone RoboDojo executor is not used. After a motion, Astra must report what it sees in the fresh images before issuing another motion. Unclear evidence blocks a subsequent submit until Astra makes a positive or recovery judgement.
-- `remember` and `recall` use the native MemoryTool temporary scratchpad in an episode-specific workspace. The adapter injects the current episode's note at each feedback checkpoint.
+- `project` intersects a current RGB pixel ray with a supplied world-height plane. `locate` triangulates two current image correspondences, rejects low parallax and checks each view's reprojection error. Both backends use the same public kernel. The OpenCC path executes it through CodeAct and cross-checks the registered Action through CodeRun.
+- `pick` and `submit` reuse the same public action templates. The host validates feedback, step budget, IK and joint controls. The OpenCC path also validates the phase graph with native Vauto. A fresh-frame decision with unclear visual evidence blocks motion. The actual simulator loop belongs to the adapter.
+- `remember` and `recall` use per-episode notes. The OpenCC path calls the native MemoryTool temporary scratchpad. The adapter injects the current episode's note at each feedback checkpoint.
+
+The framework backend implements these bounded operations in Python. General-purpose CodeAct programs, arbitrary CodeRun scripts and the standalone Vauto execution engine are outside its interface.
 
 On RoboDojo hosts that disable calibration by default, enable the standard `observation.vision.intrinsic_matrix` and `observation.vision.extrinsic_matrix` settings in the ARX X5 evaluation configuration. RGB and camera calibration are sufficient for the documented tool path.
 
