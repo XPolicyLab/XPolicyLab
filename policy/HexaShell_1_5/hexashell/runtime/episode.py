@@ -4,7 +4,7 @@ The model works through two tools: ``python`` runs a cell in the sandboxed worke
 ``robot.*`` calls come back here and are answered by the session, which drives the robot) and
 ``finish`` stops the episode.  After every reply its cells run in order; the pictures they asked
 for with ``robot.look`` follow in one ``user`` message.  The loop ends when the benchmark ends the
-episode (success or the step budget), when the model calls ``finish``, or at a limit (replies,
+episode (on success or at its step limit), when the model calls ``finish``, or at a limit (replies,
 time, the gateway giving up); the scene is then judged as it stands.
 
 What depends on the benchmark (observations, the ``robot`` calls, the task card, the verdict) is
@@ -52,9 +52,9 @@ TOOLS = [
                         "the task is complete, so only call this when nothing you can still do would raise the "
                         "score."),
         "parameters": {"type": "object", "properties": {
-            "status": {"type": "string", "enum": ["no_budget", "stuck", "keep_partial"],
-                       "description": ("no_budget: what is left cannot cover another attempt; stuck: no way "
-                                       "forward; keep_partial: more attempts would risk the partial result.")},
+            "status": {"type": "string", "enum": ["stuck", "keep_partial"],
+                       "description": ("stuck: no way forward; keep_partial: more attempts would risk the "
+                                       "partial result.")},
             "summary": {"type": "string", "description": "What was achieved and what is missing."}},
             "required": ["status", "summary"]}}},
 ]

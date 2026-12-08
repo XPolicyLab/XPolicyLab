@@ -90,8 +90,6 @@ REFIND_COVER = 0.6
 REFIND_HIDDEN = 0.5
 #: A re-measured object this far (m) from where it was has moved.
 MOVED = 0.015
-#: An object read as hanging from its rim gets the note on how its top errs only from this height (m).
-HANG_NOTE_MIN = 0.025
 #: An outline whose footprint is longer than this (m) is a surface, not an object; one seen by one camera
 #: and narrower than THIN is an edge or a line.
 MAX_OBJECT = 0.5
@@ -767,11 +765,6 @@ class Scene:
             warnings += hidden
             notes += more
         warning = "; ".join(warnings) or None
-        if shape.kind == "hangs":
-            hull_notes = [n for n in hull_notes if not n.startswith("widest at the top")]
-            if shape.size[2] >= HANG_NOTE_MIN:
-                notes.append("widest at the top (a bowl or cup, or a tall can or bottle): top is its rim, size the "
-                             "rim's; the top can read high, not low - of several alike, the lowest top is closest")
         notes.extend(hull_notes)
         if prior is not None and prior.thing.found and prior.thing.center_xyz is not None:
             moved = math.dist(center[:2], prior.thing.center_xyz[:2])

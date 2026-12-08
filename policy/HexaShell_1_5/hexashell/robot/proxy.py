@@ -37,7 +37,7 @@ class Robot:
     def __init__(self, call: Callable[[str, tuple, dict], Any]):
         self._call = call
 
-    # -- motion (uses the step budget) -----------------------------------------------------------
+    # -- motion (uses steps) ---------------------------------------------------------------------
     def goto(self, arm, xyz=None, *, by=None, pitch=None, yaw=None, roll=None, grip=None,
              path="auto", dry_run=False, contact=False, gentle=False):
         """Move an arm's grasp point (between the finger pads) to ``xyz`` with the given angles.
@@ -118,12 +118,12 @@ class Robot:
     # -- reading ---------------------------------------------------------------------------------
     @property
     def task(self):
-        """The task: instruction, step budget (used / left), start pose of each arm."""
+        """The task: instruction, steps used, start pose of each arm."""
         return self._call("task", (), {})
 
     def state(self):
         """Both arms now: grasp point, angles, gripper opening and holding, distance from home;
-        the step budget."""
+        the steps used."""
         return self._call("state", (), {})
 
     def image(self, cam="head"):

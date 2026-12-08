@@ -20,7 +20,7 @@ How motions run:
 - Only one arm moves at a time; the other holds its pose, and a closed gripper keeps squeezing.
 - Rough costs: a 10 cm straight move 5-7 steps (long moves speed up in their middle), from the
   start pose to above an object 10-15, across the table 11-15, a gripper change 6-8, `home`
-  15-20. Every Move, Grip and Homing prints what it used and what is left.
+  15-20. Every Move, Grip and Homing prints the steps used so far.
 
 The gripper:
 - An opening g (0..1) leaves a gap of about 10.8·g - 1.9 cm between the pads: 1 → 8.9 cm,
