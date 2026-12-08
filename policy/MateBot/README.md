@@ -4,11 +4,11 @@ MateBot receives the official task description, current RGB cameras, calibration
 
 ## Installation
 
-Install the XPolicyLab environment, Bun and a pinned OpenCC distribution. Set `OPENCC_SRC` to its source directory and run `bash install.sh /path/to/python`. The runtime can load an external JavaScript dependency tree through `NODE_PATH`. Configure `OPENAI_API_KEY` in the policy environment for the Responses adapter.
+Install the XPolicyLab environment and an OpenCC binary with local MCP support for CodeRun and Action. Set `OPENCC_BIN` if the binary is not in PATH, then run `bash install.sh /path/to/python`. Configure `OPENAI_API_KEY` in the policy environment for the Responses adapter.
 
 ## Evaluation
 
-This evaluation-only framework uses ARX X5 joint control and checkpoint `none`. A live simulation needs a `MATEBOT_MOTION_PLUGIN` module exposing `compile_graph(graph, observation)`. The plugin returns a dictionary with `steps`, containing one joint-control object per requested control step. Configure the motion plugin, model version and fixed inference parameters before a live evaluation.
+This evaluation-only framework uses ARX X5 joint control and checkpoint `none`. The bundled ARX X5 motion plugin uses kinematics and self-collision geometry. Set `MATEBOT_MOTION_PLUGIN` to replace it with a module exposing `compile_graph(graph, observation)`. The bundled plugin limits position residuals to 5 mm and uses robot geometry only. Scene obstacle avoidance remains a planning responsibility. The plugin returns a dictionary with `steps`, containing one joint-control object per requested control step. Configure the motion plugin, model version and fixed inference parameters before a live evaluation.
 
 For a single stationary protocol check, run inside the MateBot adapter directory:
 

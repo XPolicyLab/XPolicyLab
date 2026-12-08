@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from .frame_action import validate_nodes
+from .opencc_mcp import dispatch
 
 MODEL = "gpt-6.2-astra"
 HERE = Path(__file__).resolve().parent
@@ -56,20 +56,13 @@ class AstraPlanner:
         self.api_key = os.environ.get("OPENAI_API_KEY")
         if not self.api_key:
             raise ValueError("MateBot Astra requires OPENAI_API_KEY in the policy server environment")
-        self.bun = shutil.which(os.environ.get("MATEBOT_BUN", "bun"))
-        src = os.environ.get("OPENCC_SRC")
-        if not self.bun or not src:
-            raise ValueError("MateBot Astra requires Bun and OPENCC_SRC pointing at OpenCC's source")
-        self.opencc = Path(src).resolve()
-        for tool in ("ActionTool", "CodeRunTool"):
-            if not (self.opencc / "tools" / tool / f"{tool}.ts").is_file():
-                raise ValueError(f"OpenCC source does not contain {tool}")
+        self.opencc_cli = shutil.which(os.environ.get("OPENCC_BIN", "opencc"))
+        if not self.opencc_cli:
+            raise ValueError("Install OpenCC or set OPENCC_BIN to the CLI binary")
         self.episode = None
         self.motion_compiler = None
         if os.environ.get("EVAL_ENV_TYPE") != "debug":
-            module = os.environ.get("MATEBOT_MOTION_PLUGIN")
-            if not module:
-                raise ValueError("Set MATEBOT_MOTION_PLUGIN to a module exposing compile_graph")
+            module = os.environ.get("MATEBOT_MOTION_PLUGIN", "XPolicyLab.policy.MateBot.arx_motion")
             self.motion_compiler = import_module(module).compile_graph
         self.effort = os.environ.get("MATEBOT_ASTRA_REASONING", "medium")
         if self.effort not in {"low", "medium", "high", "xhigh", "max"}:
@@ -141,23 +134,9 @@ class AstraPlanner:
     def _action(self, args, timeout):
         if not isinstance(args, dict) or args.get("op") not in ("observe", "submit"):
             raise ValueError("Choose a supported vauto operation")
-        env = {
-            "HOME": str(self.work), "PATH": os.environ.get("PATH", os.defpath),
-            "NODE_PATH": os.environ.get("NODE_PATH", ""),
-            "OPENCC_SRC": str(self.opencc), "MATEBOT_ACTION_INPUT": str(self.work),
-            "OPENCC_CODERUN_TRACE_DIR": str(self.work / "coderun"),
-        }
         encoded = {key: value if isinstance(value, str) else json.dumps(value, allow_nan=False)
                    for key, value in args.items()}
-        # OpenCC receives only the fixed action name and arguments. It does not
-        # receive the API credential or any model-generated program text.
-        result = subprocess.run(
-            [self.bun, str(HERE / "opencc_action.ts")], cwd=self.work, env=env,
-            input=json.dumps(encoded), capture_output=True, text=True, timeout=timeout,
-        )
-        if result.returncode:
-            raise RuntimeError(f"OpenCC action worker exited {result.returncode}: {result.stderr[-350:]}")
-        return json.loads(result.stdout)
+        return dispatch(self.opencc_cli, self.work, encoded, timeout)
 
     def _compile(self, graph, obs):
         if graph["step"] != obs["step"]:

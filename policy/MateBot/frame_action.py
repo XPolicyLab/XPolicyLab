@@ -23,8 +23,8 @@ def validate_nodes(nodes):
         for key, width in (("xyz", 3), ("q", 6)):
             if key in node and (len(node[key]) != width or not all(math.isfinite(v) for v in node[key])):
                 raise ValueError(f"Invalid {key} vector")
-        if "mode" in node and (node["mode"] != "line" or "xyz" not in node):
-            raise ValueError("Line mode requires a world-space target")
+        if "mode" in node and (node["mode"] != "line" or "xyz" not in node or node["steps"] < 2):
+            raise ValueError("Line mode requires a world-space target and at least two steps")
         if not all(math.isfinite(node.get(key, 0)) for key in ("yaw", "tilt")):
             raise ValueError("Invalid wrist angle")
     if sum(node["steps"] for node in nodes) > 32:
