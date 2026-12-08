@@ -1,0 +1,9 @@
+accelerate==1.5.2
+diffusers==0.39.0
+transformers==5.14.1
+flash-linear-attention==0.5.1
+einops==0.8.1
+omegaconf==2.3.1
+scipy>=1.14
+opencv-python-headless
+safetensors>=0.4.3
