@@ -21,6 +21,9 @@ from .frame_action import validate_nodes
 # displacement). Orientation matters for blade-like inserts, so take the
 # accuracy that costs nothing.
 ROTATION_WEIGHT = 0.3
+POSITION_TOL_M = 0.002
+CONTACT_ANGLE_TOL_RAD = np.deg2rad(0.6)
+TRANSIT_ANGLE_TOL_RAD = np.deg2rad(2.0)
 
 
 class _SelfCollision:
@@ -154,6 +157,31 @@ def _solve_pose(objective, q0, limits, collision):
     return best
 
 
+def _solve_waypoint(geometry, base, desired, xyz, q0, limits, collision, *, transit=False):
+    """Keep the strict wrist solution unless an explicit transit needs position recovery."""
+    strict = _PoseResidual(geometry, base, desired, xyz, q0)
+    target = _solve_pose(strict, q0, limits, collision)
+    position_error = float(np.linalg.norm(strict(target)[:3]))
+    angle_error = float(np.linalg.norm(strict.angle))
+    angle_limit = TRANSIT_ANGLE_TOL_RAD if transit else CONTACT_ANGLE_TOL_RAD
+
+    if transit and position_error > POSITION_TOL_M:
+        # Re-solve only the free-space waypoint. Contact always uses the
+        # original wrist weighting and its own angular bound.
+        relaxed = _PoseResidual(geometry, base, desired, xyz, q0, rotation_weight=0.09)
+        target = _solve_pose(relaxed, q0, limits, collision)
+        position_error = float(np.linalg.norm(relaxed(target)[:3]))
+        angle_error = float(np.linalg.norm(relaxed.angle))
+
+    if position_error > POSITION_TOL_M or angle_error > angle_limit:
+        raise ValueError(
+            f"IK limits exceeded: position {position_error * 1000:.2f} mm "
+            f"(limit {POSITION_TOL_M * 1000:.1f} mm), wrist {np.rad2deg(angle_error):.2f} deg "
+            f"(limit {np.rad2deg(angle_limit):.1f} deg). Replan the waypoint."
+        )
+    return target
+
+
 def tool_rotation(yaw=0.0, tilt=0.0):
     """World orientation with a downward tool and a horizontal closing axis at yaw."""
     desired = np.column_stack(([0, 0, -1], [np.cos(yaw), np.sin(yaw), 0], [np.sin(yaw), -np.cos(yaw), 0]))
@@ -186,16 +214,14 @@ def _compile_line_node(geometry, limits, collision, base, state, arm, target_nod
 
     setpoints = compile_cartesian((start_xyz, start_rot), (target_xyz, target_rot),
                                  steps, vmax=0.03)
-    out, worst, q = [], 0.0, q0
+    out, q = [], q0
     for i, (xyz, rot) in enumerate(setpoints):
-        objective = _PoseResidual(geometry, base, rot, xyz, q)
-        q = _solve_pose(objective, q, limits, collision)
-        worst = max(worst, float(np.linalg.norm(objective(q)[:3])))
+        q = _solve_waypoint(geometry, base, rot, xyz, q, limits, collision)
         f = (i + 1) / len(setpoints)
         state[joints] = q
         state[jaw] = np.array([jaw0 + (jaw_target - jaw0) * f])
         out.append({k: v.tolist() for k, v in state.items()})
-    return {"steps": out, "max_residual_m": worst}
+    return out
 
 
 def compile_graph(graph, obs):
@@ -215,10 +241,7 @@ def compile_graph(graph, obs):
     for node in graph["nodes"]:
         arm = node["arm"]
         if node.get("mode") == "line":
-            block = _compile_line_node(geometry, limits, collision, bases[arm], state, arm, node, node["steps"])
-            if block["max_residual_m"] > 0.005:
-                raise ValueError(f"Cartesian line residual {block['max_residual_m']:.4f} m exceeds 5 mm")
-            steps.extend(block["steps"])
+            steps.extend(_compile_line_node(geometry, limits, collision, bases[arm], state, arm, node, node["steps"]))
             continue
 
         joints, jaw = arm + "_arm_joint_state", arm + "_ee_joint_state"
@@ -227,11 +250,10 @@ def compile_graph(graph, obs):
         if "xyz" in node:
             xyz = np.asarray(node["xyz"], dtype=float)
             desired = tool_rotation(node.get("yaw", 0), node.get("tilt", 0))
-            objective = _PoseResidual(geometry, bases[arm], desired, xyz, q0)
-            target = _solve_pose(objective, q0, limits, collision)
-            error = float(np.linalg.norm(objective(target)[:3]))
-            if error > 0.005:
-                raise ValueError(f"Cartesian target residual {error:.4f} m exceeds 5 mm")
+            transit = node.get("mode") == "transit"
+            if transit and "grip" in node and not np.isclose(node["grip"], grip0[0], atol=1e-6):
+                raise ValueError("A transit waypoint must preserve the current gripper command")
+            target = _solve_waypoint(geometry, bases[arm], desired, xyz, q0, limits, collision, transit=transit)
         elif "q" in node:
             target = limits.validate(node["q"])
             blocking = collision.blocking_pair(q0, target)

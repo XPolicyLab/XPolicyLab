@@ -8,7 +8,7 @@ Install the XPolicyLab environment and an OpenCC binary with local MCP support f
 
 ## Evaluation
 
-This evaluation-only framework uses ARX X5 joint control and checkpoint `none`. The bundled ARX X5 motion plugin uses kinematics and self-collision geometry. Set `MATEBOT_MOTION_PLUGIN` to replace it with a module exposing `compile_graph(graph, observation)`. The bundled plugin limits position residuals to 5 mm and uses robot geometry only. Scene obstacle avoidance remains a planning responsibility. The plugin returns a dictionary with `steps`, containing one joint-control object per requested control step. Configure the motion plugin, model version and fixed inference parameters before a live evaluation.
+This evaluation-only framework uses ARX X5 joint control and checkpoint `none`. The bundled ARX X5 motion plugin uses kinematics and self-collision geometry. Set `MATEBOT_MOTION_PLUGIN` to replace it with a module exposing `compile_graph(graph, observation)`. The bundled plugin limits position residuals to 2 mm and uses robot geometry only. Contact and line moves keep the strict wrist orientation with a 0.6° error bound. Explicit free-space `transit` moves may use up to 2° if needed to meet the position bound and keep the current gripper command. Scene obstacle avoidance remains a planning responsibility. The plugin returns a dictionary with `steps`, containing one joint-control object per requested control step. Configure the motion plugin, model version and fixed inference parameters before a live evaluation.
 
 For a single stationary protocol check, run inside the MateBot adapter directory:
 

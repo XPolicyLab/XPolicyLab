@@ -23,12 +23,39 @@ def validate_nodes(nodes):
         for key, width in (("xyz", 3), ("q", 6)):
             if key in node and (len(node[key]) != width or not all(math.isfinite(v) for v in node[key])):
                 raise ValueError(f"Invalid {key} vector")
-        if "mode" in node and (node["mode"] != "line" or "xyz" not in node or node["steps"] < 2):
-            raise ValueError("Line mode requires a world-space target and at least two steps")
+        mode = node.get("mode")
+        if "mode" in node and (mode not in {"line", "transit"} or "xyz" not in node):
+            raise ValueError("Line and transit modes require a world-space target")
+        if mode == "line" and node["steps"] < 2:
+            raise ValueError("Line mode requires at least two steps")
         if not all(math.isfinite(node.get(key, 0)) for key in ("yaw", "tilt")):
             raise ValueError("Invalid wrist angle")
     if sum(node["steps"] for node in nodes) > 32:
         raise ValueError("A segment can use at most 32 control steps")
+
+
+def project(camera, points):
+    if not isinstance(points, list) or not 1 <= len(points) <= 8:
+        raise ValueError("Provide 1 to 8 pixel and world-height triples")
+    intrinsics, transform = camera.get("intrinsic_matrix"), camera.get("extrinsic_matrix")
+    if intrinsics is None or transform is None:
+        raise ValueError("The selected camera has no calibration")
+    output = []
+    for u, v, height in points:
+        if not all(math.isfinite(x) for x in (u, v, height)):
+            raise ValueError("Projection inputs must be finite")
+        if not 0 <= u < camera["width"] or not 0 <= v < camera["height"]:
+            raise ValueError("Pixel lies outside the current image")
+        ray = [(u - intrinsics[0][2]) / intrinsics[0][0],
+               -(v - intrinsics[1][2]) / intrinsics[1][1], -1]
+        direction = [sum(row[i] * ray[i] for i in range(3)) for row in transform[:3]]
+        if abs(direction[2]) < 1e-7:
+            raise ValueError("Camera ray is parallel to the requested world plane")
+        distance = (height - transform[2][3]) / direction[2]
+        if distance <= 0:
+            raise ValueError("Requested plane is behind the camera")
+        output.append([round(transform[i][3] + distance * direction[i], 5) for i in range(3)])
+    return output
 
 
 def run(args):
@@ -36,8 +63,11 @@ def run(args):
     obs = json.loads((root / "obs.json").read_text())
     if args["op"] == "observe":
         return {key: obs[key] for key in ("step", "cameras", "state", "last_motion")}
+    if args["op"] == "project":
+        camera = obs["cameras"][args.get("camera", "cam_head")]
+        return {"step": obs["step"], "xyz": project(camera, json.loads(args["points"]))}
     if args["op"] != "submit":
-        raise ValueError("Choose observe or submit")
+        raise ValueError("Choose observe, project, or submit")
     nodes = json.loads(args["nodes"])
     validate_nodes(nodes)
     path = root / "submitted.json"

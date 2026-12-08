@@ -137,7 +137,7 @@ class Model(ModelTemplate):
 
     # --------------------------------------------------------------- action
     def get_action(self, options=None):
-        if options is not None and (not self.skill_driver or options != {"native_chunks": True}):
+        if options is not None and (not (self.skill_driver or self.astra) or options != {"native_chunks": True}):
             raise ValueError("Unsupported action transport")
         if self._hold is None:
             raise RuntimeError("update_obs is required before get_action")
@@ -197,7 +197,7 @@ class Model(ModelTemplate):
             json.dumps({"episode": self._episode, "time": time.time(), "root": str(self.root)}),
         )
         self._write_status("reset")
-        if self.skill_driver:
+        if self.skill_driver or self.astra:
             return {"native_chunks": True}
 
     def on_trial_end(self, result=None):

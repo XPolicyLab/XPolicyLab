@@ -31,7 +31,9 @@ TOOL = {
     "parameters": {
         "type": "object",
         "properties": {
-            "op": {"type": "string", "enum": ["observe", "submit"]},
+            "op": {"type": "string", "enum": ["observe", "project", "submit"]},
+            "camera": {"type": "string"},
+            "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
             "nodes": {"type": "array", "items": {
                 "type": "object", "properties": {
                     "arm": {"type": "string", "enum": ["left", "right"]},
@@ -40,7 +42,7 @@ TOOL = {
                     "steps": {"type": "integer", "minimum": 1, "maximum": 32},
                     "yaw": {"type": "number"}, "tilt": {"type": "number"},
                     "grip": {"type": "number", "minimum": 0, "maximum": 1},
-                    "mode": {"type": "string", "enum": ["line"]},
+                    "mode": {"type": "string", "enum": ["line", "transit"]},
                 }, "required": ["arm", "steps"], "additionalProperties": False,
             }},
         },
@@ -132,7 +134,7 @@ class AstraPlanner:
             stream.write(json.dumps(row, allow_nan=False) + "\n")
 
     def _action(self, args, timeout):
-        if not isinstance(args, dict) or args.get("op") not in ("observe", "submit"):
+        if not isinstance(args, dict) or args.get("op") not in ("observe", "project", "submit"):
             raise ValueError("Choose a supported vauto operation")
         encoded = {key: value if isinstance(value, str) else json.dumps(value, allow_nan=False)
                    for key, value in args.items()}
