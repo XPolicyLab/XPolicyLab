@@ -12,7 +12,7 @@ MODEL = "gpt-6.2-astra"
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["op", "arguments_json"],
     "properties": {
-        "op": {"type": "string", "enum": ["observe", "project", "pick", "submit"]},
+        "op": {"type": "string", "enum": ["observe", "project", "locate", "remember", "recall", "pick", "submit"]},
         "arguments_json": {"type": "string"},
     },
 }

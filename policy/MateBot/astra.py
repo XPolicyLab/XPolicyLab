@@ -15,13 +15,18 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from .frame_action import PICK_LIMIT, SEGMENT_LIMIT, validate_nodes
-from .opencc_mcp import dispatch
+from .opencc_mcp import measure_with_codeact, native_action, opencc_session, validate_vauto
 
 MODEL = "gpt-6.2-astra"
 HERE = Path(__file__).resolve().parent
 INSTRUCTIONS = (
     "Use the official instruction and current observations to select the next control segment. "
     "Use the available action interface and reobserve between segments. "
+    "Use project with a current RGB pixel and an estimated world height, or locate with the same visible "
+    "landmark marked in two RGB views. Coordinates are native image pixels. "
+    "After a motion, inspect the new images and include feedback with finding verified, recover, or unclear, "
+    "and evidence describing what changed. After a meaningful subgoal, remember its observed state and "
+    "remaining work before the next motion. Prioritize full Pick and release phases within the budget. "
     "World positions are in metres. Grip 0 is closed and 1 is open. "
     "For a stationary interface check, submit a segment that preserves the current gripper value."
 )
@@ -31,7 +36,14 @@ TOOL = {
     "parameters": {
         "type": "object",
         "properties": {
-            "op": {"type": "string", "enum": ["observe", "project", "pick", "submit"]},
+            "op": {"type": "string", "enum": ["observe", "project", "locate", "remember", "recall", "pick", "submit"]},
+            "matches": {"type": "object", "additionalProperties": {
+                "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
+            "note": {"type": "string", "maxLength": 1500},
+            "feedback": {"type": "object", "additionalProperties": False,
+                         "required": ["finding", "evidence"], "properties": {
+                            "finding": {"enum": ["verified", "recover", "unclear"]},
+                            "evidence": {"type": "string", "maxLength": 600}}},
             "camera": {"type": "string"},
             "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
             "pick": {"type": "object", "additionalProperties": False, "required": ["arm", "xyz", "yaw"],
@@ -98,6 +110,7 @@ class AstraPlanner:
             "---\nname: frame-action\nlanguage: python\n"
             "description: Read the frame and submit a motion graph.\n---\n" + source
         )
+        (self.work / "visual_grounding.py").write_text((HERE / "visual_grounding.py").read_text())
         self.start_state = state
         self.last_motion = None
 
@@ -162,11 +175,55 @@ class AstraPlanner:
             stream.write(json.dumps(row, allow_nan=False) + "\n")
 
     def _action(self, args, timeout):
-        if not isinstance(args, dict) or args.get("op") not in ("observe", "project", "pick", "submit"):
-            raise ValueError("Choose a supported vauto operation")
-        encoded = {key: value if isinstance(value, str) else json.dumps(value, allow_nan=False)
-                   for key, value in args.items()}
-        return dispatch(self.opencc_cli, self.work, encoded, timeout)
+        if not isinstance(args, dict):
+            raise ValueError("Tool arguments must be an object")
+        op = args.get("op")
+        if op not in {"observe", "project", "locate", "pick", "submit", "remember", "recall"}:
+            raise ValueError("Choose a supported frame operation")
+        with opencc_session(self.opencc_cli, self.work, timeout) as call:
+            if op in {"remember", "recall"}:
+                return self._memory(call, args)
+            encoded = {key: value if isinstance(value, str) else json.dumps(value, allow_nan=False)
+                       for key, value in args.items() if key != "feedback"}
+            tools = []
+            if op in {"project", "locate"}:
+                measured = measure_with_codeact(call, self.work, encoded)
+                tools.append("CodeAct")
+            run_id, result = native_action(call, encoded)
+            tools.extend(["CodeRun", "Action"])
+            if op in {"project", "locate"} and result != measured:
+                raise RuntimeError("CodeAct and the reusable Action disagree")
+            feedback = None
+            if op in {"pick", "submit"} and "error" not in result:
+                feedback = self._feedback(args.get("feedback"))
+                graph = json.loads((self.work / "submitted.json").read_text())
+                validate_vauto(call, graph, feedback)
+                tools.append("Vauto")
+                if feedback["finding"] == "unclear":
+                    raise ValueError("Visual evidence is unclear. Reinspect the frame before executing motion")
+            return {"run_id": run_id, "tools": tools, "result": result, "feedback": feedback}
+
+    def _feedback(self, value):
+        if self.last_motion is None:
+            return {"finding": "initial", "evidence": "First motion from the current RGB packet"}
+        if not isinstance(value, dict) or value.get("finding") not in {"verified", "recover", "unclear"}:
+            raise ValueError("Report the preceding motion outcome using feedback.finding and feedback.evidence")
+        evidence = value.get("evidence")
+        if not isinstance(evidence, str) or not 0 < len(evidence.strip()) <= 600:
+            raise ValueError("Provide short visual evidence from the current frame")
+        return {"finding": value["finding"], "evidence": evidence}
+
+    def _memory(self, call, args):
+        if args["op"] == "remember":
+            note = args.get("note")
+            if not isinstance(note, str) or not 0 < len(note.strip()) <= 1500:
+                raise ValueError("Use a short episode-local memory note")
+            result = call("MemoryTool", {"action": "temp_save", "content": note})
+            result = {"saved": result["length"]}
+        else:
+            result = call("MemoryTool", {"action": "temp_read"})
+            result = {"content": result.get("content", "")}
+        return {"tools": ["MemoryTool"], "result": result}
 
     def _compile(self, graph, obs):
         if graph["step"] != obs["step"]:
@@ -226,6 +283,11 @@ class AstraPlanner:
                 {"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.b64encode(image).decode()},
             ])
         (self.work / "obs.json").write_text(json.dumps(public))
+        if self.last_motion is not None:
+            memory = self._action({"op": "recall"}, min(15, timeout))
+            public["memory"] = memory["result"]["content"]
+            self._log("opencc-actions.jsonl", {
+                "episode": episode, "step": step, "operation": "recall", "tools": memory["tools"]})
         items = [{"role": "user", "content": [{"type": "input_text", "text": json.dumps(public)}] + images}]
         deadline = time.monotonic() + timeout
         for _ in range(8):
@@ -243,7 +305,8 @@ class AstraPlanner:
                 receipt = self._action(args, max(0.1, min(30, deadline - time.monotonic())))
                 self._log("opencc-actions.jsonl", {
                     "episode": episode, "step": step, "call_id": call["call_id"],
-                    "operation": args["op"], "run_id": receipt["run_id"], "action": receipt["action"],
+                    "operation": args["op"], "run_id": receipt.get("run_id"), "tools": receipt["tools"],
+                    "feedback": receipt.get("feedback"),
                 })
                 answer = receipt["result"]
                 if args["op"] in {"pick", "submit"} and not (isinstance(answer, dict) and "error" in answer):

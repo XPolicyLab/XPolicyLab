@@ -4,7 +4,17 @@ MateBot receives the official task description, current RGB cameras, calibration
 
 ## Installation
 
-Install the XPolicyLab environment and an OpenCC binary with local MCP support for CodeRun and Action. Set `OPENCC_BIN` if the binary is not in PATH, then run `bash install.sh /path/to/python`. Configure `OPENAI_API_KEY` in the policy environment for the Responses adapter.
+Install the XPolicyLab environment and OpenCC 2.1.888 for Linux with local MCP support for CodeAct, CodeRun, Action, MemoryTool, and Vauto. Set `OPENCC_BIN` if needed, then run `bash install.sh /path/to/python`.
+
+The default transport is OpenAI Responses. Set `OPENAI_API_KEY` to a project credential with GPT-6.2 Astra access. The adapter sends the available head and wrist JPEGs directly as `input_image` items along with the official instruction, calibration and proprioception. This path runs without Codex installed and records the model and request IDs returned by the provider. The optional Codex transport uses the same public tools.
+
+## Online tools
+
+- `project` intersects a current RGB pixel ray with a supplied world-height plane. `locate` triangulates two current image correspondences, rejects low parallax and checks each view's reprojection error. The first execution runs through CodeAct; CodeRun invokes the published frame Action and cross-checks the result.
+- `pick` and `submit` run through CodeRun and Action, then native Vauto validates the actual phase graph. The adapter compiles and submits approved joint controls through RoboDojo's policy interface. Vauto 2.1.888's standalone RoboDojo executor is not used. After a motion, Astra must report what it sees in the fresh images before issuing another motion. Unclear evidence blocks a subsequent submit until Astra makes a positive or recovery judgement.
+- `remember` and `recall` use the native MemoryTool temporary scratchpad in an episode-specific workspace. The adapter injects the current episode's note at each feedback checkpoint.
+
+On RoboDojo hosts that disable calibration by default, enable the standard `observation.vision.intrinsic_matrix` and `observation.vision.extrinsic_matrix` settings in the ARX X5 evaluation configuration. RGB and camera calibration are sufficient for the documented tool path.
 
 ## Evaluation
 

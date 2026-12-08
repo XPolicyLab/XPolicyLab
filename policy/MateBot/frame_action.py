@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+from runpy import run_path
 
 
 SEGMENT_LIMIT = 32
@@ -98,6 +99,9 @@ def run(args):
     obs = json.loads((root / "obs.json").read_text())
     if args["op"] == "observe":
         return {key: obs[key] for key in ("step", "total_steps", "remaining_steps", "cameras", "state", "last_motion")}
+    if args["op"] == "locate":
+        triangulate = run_path(str(root / "visual_grounding.py"))["triangulate"]
+        return {"step": obs["step"], **triangulate(obs["cameras"], json.loads(args["matches"]))}
     if args["op"] == "project":
         camera = obs["cameras"][args.get("camera", "cam_head")]
         return {"step": obs["step"], "xyz": project(camera, json.loads(args["points"]))}
