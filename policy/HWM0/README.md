@@ -11,19 +11,28 @@ Shared conventions — argument meanings, checkpoint naming, split-machine deplo
 
 ## Installation
 
-Use Linux, Python 3.10, a CUDA 12.8 policy environment, the CUDA toolkit
-(`nvcc`), and a C++ compiler. From this policy directory:
+Use Linux, Python 3.10, the CUDA 12.8 toolkit (`nvcc`), and a C++ compiler for
+the policy environment. For simulation, follow the [RoboDojo SDK setup](https://github.com/RoboDojo-Benchmark/RoboDojo)
+in a separate environment. We tested the Verified v1.1 release (`c614365b`)
+with asset revision `7289160159f99f9a65d3dc56921b053e14676326`. Place this
+XPolicyLab checkout beside the SDK's `env_cfg/` and `scripts/` directories.
+
+From the RoboDojo workspace root, download the public bundle into a **new**
+directory, then install the policy in the same virtual environment:
 
 ```bash
+cd XPolicyLab/policy/HWM0
 python3.10 -m venv .venv
 source .venv/bin/activate
+python -m pip install huggingface_hub
+bash download_checkpoint.sh HorizonRobotics/HWM-0-RoboDojo \
+  ab252e359fdbf0e3aba46398e8d9e263b4d6fcea ./HWM-0-RoboDojo
 bash install.sh
 ```
 
-[install.sh](install.sh) installs PyTorch and the inference dependencies and
-checks the compiled extensions. Set up RoboDojo v4.6 in a separate simulator
-environment, with this checkout at `XPolicyLab/` beside the SDK's `env_cfg/`
-and `scripts/` directories.
+[download_checkpoint.sh](download_checkpoint.sh) verifies the bundle against
+its SHA-256 manifest. [install.sh](install.sh) installs PyTorch and the inference
+dependencies and checks the compiled extensions.
 
 ## Data Processing
 
@@ -57,18 +66,29 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <
   <policy_gpu_id> <env_gpu_id> <policy_env> <sim_env>
 ```
 
-For example, set `BUNDLE` to the absolute path of a complete local bundle:
+From the same policy directory, use the downloaded bundle for both checks.
+Set `SIM_ENV` to your installed RoboDojo Conda environment name or its absolute
+Python executable path. The simulation example uses GPU 0 for the policy and
+GPU 1 for the simulator; adjust these IDs to your hardware.
 
 ```bash
-EVAL_ENV_TYPE=debug bash eval.sh \
-  RoboDojo stack_bowls "$BUNDLE" arx_x5 ee 0 \
-  0 0 "$PWD/.venv/bin/python" sim_env
+BUNDLE="$PWD/HWM-0-RoboDojo"
+POLICY_PY="$PWD/.venv/bin/python"
+SIM_ENV=sim_env
+
+# Check the interface without starting a simulator or running IK.
+EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls "$BUNDLE" arx_x5 ee 0 \
+  0 0 "$POLICY_PY" "$SIM_ENV"
+
+# Run the same task and seed in the simulator with the default IK guard.
+EVAL_ENV_TYPE=sim bash eval.sh RoboDojo stack_bowls "$BUNDLE" arx_x5 ee 0 \
+  0 1 "$POLICY_PY" "$SIM_ENV"
 ```
 
-`debug` checks the interface without running a simulator or IK. Add
-`DEBUG_OBS_ENCODED=1` to exercise encoded RGB observations. For task evaluation,
-use `EVAL_ENV_TYPE=sim`, the installed RoboDojo environment, and the desired GPU
-IDs. The server runs inference on synthetic observations before it opens the
+Add `DEBUG_OBS_ENCODED=1` to the debug command to exercise encoded RGB
+observations. After simulation, check the episode details in `_result.json`
+under the RoboDojo workspace's `eval_result/RoboDojo/stack_bowls/HWM0/`.
+The server runs inference on synthetic observations before it opens the
 WebSocket port. First startup can take several minutes while GPU kernels compile;
 `eval.sh` waits for the server automatically.
 
@@ -101,19 +121,13 @@ cross-node GPU collectives are required.
 
 ## Model Assets
 
-Pass a complete local bundle as `ckpt_name`. To download a published bundle,
-supply its Hugging Face model repository, full 40-character commit SHA, and a
-**new** destination to [download_checkpoint.sh](download_checkpoint.sh):
-
-```bash
-bash download_checkpoint.sh "$HF_MODEL_REPO" "$FULL_COMMIT_SHA" ./HWM0-RoboDojo
-```
-
-The script uses the `hf` CLI and verifies the payload against `SHA256SUMS`.
-To check an existing bundle, run `(cd "$BUNDLE" && sha256sum -c SHA256SUMS)`.
+The [HWM0 RoboDojo release](https://huggingface.co/HorizonRobotics/HWM-0-RoboDojo/tree/ab252e359fdbf0e3aba46398e8d9e263b4d6fcea)
+is part of the [HWM collection](https://huggingface.co/collections/HorizonRobotics/hwm).
+All seeds use the same bundle. To verify an existing download from the policy
+directory, run `(cd HWM-0-RoboDojo && sha256sum --strict -c SHA256SUMS)`.
 
 ```text
-HWM0-RoboDojo/
+HWM-0-RoboDojo/
 ├── config.json         # Architecture, conditioning mode, normalization and history
 ├── model.safetensors   # Video/action DiT and planner cross-attention
 ├── planner/            # Planner weights, projections, config and processor
