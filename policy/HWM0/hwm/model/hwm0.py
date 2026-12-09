@@ -12,7 +12,7 @@ from .dit.network import HWM0LayerAttention, build_action_dit, build_video_dit
 from .dit.attention import DecoupledCrossAttention
 from ..processing.images import compose_mosaic, current_images_to_pil
 from ..processing.history import VisualMemoryConfig
-from ..processing.normalizer import EEF20Normalizer
+from ..processing.normalizer import EEF20Normalizer, Joint12Normalizer
 from ..processing.prompts import text_encoder_roles
 from .vlm.qwen35 import Qwen35
 from .denoising import WanContinuousFlowMatchScheduler, sample_actions
@@ -55,10 +55,22 @@ class HWM0(nn.Module):
         self.action_schedule = WanContinuousFlowMatchScheduler(1000, action_flow_shift)
         root = Path(bundle)
         cfg = OmegaConf.create(json.loads((root / "config.json").read_text()))
+        self.robotwin_config = cfg.get("robotwin")
+        if self.robotwin_config and self.robotwin_config.get("fit_views", False):
+            raise ValueError("Unsupported camera preprocessing in the RoboTwin checkpoint")
         with_subtask = uses_history_vlm(cfg)
         self.text = cfg.text
         self.defaults = dict(cfg.sample_defaults)
         self.normalizer = EEF20Normalizer(**cfg.eef20)
+        self.joint_normalizer = None
+        if self.robotwin_config and any(float(value) != 1.0 for value in cfg.get("guidance", {}).values()):
+            raise ValueError("RoboTwin requires video/action guidance=1")
+        if int(cfg.action.get("specified_action_dim", 0)):
+            if self.robotwin_config is None or int(cfg.action.specified_action_dim) != 12:
+                raise ValueError("Joint12 weights require RoboTwin bundle metadata")
+            self.joint_normalizer = Joint12Normalizer(
+                self.robotwin_config.joint_statistics, self.robotwin_config.joint_modes
+            )
         self.memory_config = VisualMemoryConfig.from_mapping(cfg.memory)
         dtype = torch.bfloat16
         self.backbone = nn.Module()
@@ -145,6 +157,9 @@ class HWM0(nn.Module):
         )
         state = np.stack([r["state"] for r in rows])
         state = self.normalizer.normalize(state, np.ones_like(state, bool))
+        if self.joint_normalizer is not None:
+            joints = np.stack([r["joint_state"] for r in rows])
+            state = np.concatenate((state, self.joint_normalizer.normalize(joints)), axis=-1)
         state = torch.from_numpy(state).to(device, dtype)
         actions = sample_actions(
             first,
@@ -160,7 +175,10 @@ class HWM0(nn.Module):
             video_schedule=self.video_schedule,
             action_schedule=self.action_schedule,
         )
-        physical = self.normalizer.denormalize(actions, np.ones_like(actions, bool))
+        eef = actions[..., :20]
+        physical = self.normalizer.denormalize(eef, np.ones_like(eef, bool))
+        if self.joint_normalizer is not None:
+            physical = np.concatenate((physical, self.joint_normalizer.denormalize(actions[..., 20:])), axis=-1)
         if not np.isfinite(physical).all():
             raise ValueError("Nonfinite action target")
         return texts, physical

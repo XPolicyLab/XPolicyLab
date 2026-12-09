@@ -53,13 +53,13 @@ class WanContinuousFlowMatchScheduler:
         return sample + model_output * delta
 
 
-def initial_latents(first):
+def initial_latents(first, action_dim=20):
     """Repeat one seed-zero video/action draw, keeping each row's observed frame."""
     n = first.shape[0]
     generator = torch.Generator(device=first.device).manual_seed(0)
     options = dict(device=first.device, dtype=first.dtype, generator=generator)
     video = torch.randn((1, first.shape[1], 3, *first.shape[-2:]), **options)
-    action = torch.randn((1, 48, 20), **options)
+    action = torch.randn((1, 48, action_dim), **options)
     if n > 1:
         video = video.repeat(n, 1, 1, 1, 1)
         action = action.repeat(n, 1, 1)
@@ -83,7 +83,7 @@ def sample_actions(
     num_inference_steps,
 ):
     device, dtype, n = first.device, first.dtype, first.shape[0]
-    video, action = initial_latents(first)
+    video, action = initial_latents(first, anet.action_dim)
     valid, ids = vnet.build_token_layout(video)
     clock = torch.tensor([0.0, 0.8, 1.6], device=device, dtype=torch.float64).expand(n, -1)
     vc = vnet.prepare_conditioning(
