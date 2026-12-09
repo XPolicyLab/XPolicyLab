@@ -1,0 +1,20 @@
+# GigaBrain-0.8-WAM inference requirements.
+# Install CUDA-compatible PyTorch wheels for your host before this file.
+torch==2.7.1
+torchvision==0.22.1
+numpy>=1.24,<3
+Pillow>=10,<13
+diffusers==0.36.0
+transformers==4.54.1
+peft==0.17.1
+PyYAML>=6,<7
+safetensors>=0.4,<1
+einops>=0.7,<1
+ftfy>=6.1,<7
+regex
+sentencepiece>=0.1.99
+protobuf>=5
+huggingface-hub>=0.34,<1
+tqdm>=4.66
+typing_extensions>=4.10
+scipy>=1.10,<2

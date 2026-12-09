@@ -1,0 +1,32 @@
+policy_name: GigaBrain_08_WAM
+protocol: ws
+# The first call (prompt encoding + one chunk per env) can exceed the 120 s default.
+request_timeout_s: 600
+# The simulator runs its parallel envs (10 by default); the adapter keeps independent history, action buffer,
+# contact latch and IK state per env_idx and returns one native action per env per control step.
+eval_batch: true
+
+# Server transport: overridden by setup_eval_policy_server.sh per launch.
+port: null
+host: localhost
+
+# Identifiers + per-launch wiring (set via --overrides from the eval scripts).
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+action_type: joint
+action_dim: null
+seed: 0
+gpu_id: null
+
+# --- GigaBrain-0.8-WAM keys (resolved in setup_eval_policy_server.sh) ---
+# Inference code root. null -> policy/GigaBrain_08_WAM/source (vendored).
+gwp_root: null
+# Checkpoint dir: config.yaml + diffusion_pytorch_model-*.safetensors (+ index) + normalization_stats.npy + tokenizer/.
+# null -> XPolicyLab checkpoints/ resolution (explicit path, 5-tuple run dir, or checkpoints/<ckpt_name>).
+ckpt_dir: null
+# Serving profile. null -> <gwp_root>/configs/robodojo_eval.yaml (4 samples per replan, at most 16 steps executed,
+# contact latch, policy-side IK, text encoder on CPU).
+deploy_config: null
+device: cuda:0

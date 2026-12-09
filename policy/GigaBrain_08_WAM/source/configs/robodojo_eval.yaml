@@ -1,0 +1,49 @@
+# RoboDojo serving configuration: 4 action chunks sampled per replan, the one most consistent with the previous chunk
+# executed for at most 16 steps; contact latch on the grippers, policy-side IK (joint actions) with self- and
+# table-collision checks, text encoder on CPU. Noise seed: configs/gigabrain08_wam.json.
+inference:
+  denoise_steps: 10
+  denoise_mode: sync
+  lead_modality: video
+  variance_shift_alpha: 1.0
+  linear_offset: 0.0
+  inference_mode: sync
+  inference_horizon: null          # full predicted chunk (32 steps)
+  inference_delay_steps: null
+  horizon_policy: fixed
+  max_executed_steps: 16           # replan after at most 16 steps (earlier when the gripper truncation fires)
+  sample_selection:
+    mode: coherence                # first chunk of an episode: medoid of the samples
+    num_samples: 4                 # noise seeds seed + i * 7919
+    seed_stride: 7919
+    coherence_decay: 0.9
+  contact_latch:
+    enabled: true
+    grip_horizon: 0.3              # truncate a chunk at the first predicted gripper change > 0.3 (>= 8 steps)
+    params: {gap: 0.025, thin: 0.15, thin_exit: 0.2}   # other parameters at their defaults
+robodojo:
+  policy_ik:
+    enabled: true
+    mode: range                    # joint-range-limited IK, <= max_step rad per control step
+    max_step: 0.2
+    collision: true                # self-collision spheres + table top at table_top_z (environment frame)
+    table_top_z: 0.74
+    urdf: null                     # null -> configs/robots/x5/X5A.urdf
+    collision_yml: null            # null -> configs/robots/x5/curobo.yml
+optimization:
+  decode_video: false
+  save_video:
+    enabled: false
+  dit_cache:
+    enabled: false
+    cosine_threshold: 0.99
+    max_skips: 3
+  compile:
+    enabled: false
+    self_attn:
+      torch_mode: default
+      dynamic: false
+  prompt_embed_cache:
+    enabled: true
+    maxsize: 32
+  text_encoder_device: cpu
