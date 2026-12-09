@@ -1,0 +1,20 @@
+policy_name: AlphaBrain2_0_RoboDojo
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: null
+gpu_id: null
+eval_batch: true
+request_timeout_s: 300
+
+# Model-specific runtime defaults
+checkpoint_path: null
+execution_horizon: 16
+num_inference_steps: 10
+attn_implementation: auto
+device: cuda
