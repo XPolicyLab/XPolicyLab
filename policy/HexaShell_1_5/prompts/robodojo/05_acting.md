@@ -109,7 +109,8 @@ Pushing, pressing, turning:
   few centimetres at a time, with `contact=True`; check after each push. Pushing high tips tall,
   narrow objects over; squat or wide ones slide.
 - Press (buttons, keys): close the gripper, point down above the centre, go straight down with
-  `contact=True`, then straight back up.
+  `contact=True`, then straight back up. Aim only a little past where the fingertips first touch:
+  pushing much deeper can pry the closed fingers apart and jerk the arm.
 - To turn a held object, change yaw (or roll) with the arm high above everything. The wrist turns
   only about 178 degrees either way from its middle; `dry_run=True` shows whether a turn is
   possible before you commit.
