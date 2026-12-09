@@ -98,7 +98,7 @@ def preencode(args, windows, profile, settings):
     from motubrain2.model import ModelConfig
 
     from .distributed import setup
-    from .encoders import FeatureCache, FrozenEncoders, encode_text, load_text
+    from .encoders import FeatureCache, FrozenEncoders, load_text
 
     run = setup("auto", args.device)
     try:
@@ -115,7 +115,7 @@ def preencode(args, windows, profile, settings):
             for prompt in prompts[run.rank::run.size]:
                 key = cache.text_key(prompt)
                 if not cache.path(key).is_file():
-                    cache.save(key, encode_text(text, prompt, settings.get("text_precision", "bf16_fp32_autocast")))
+                    cache.save(key, text.encode(prompt))
             run.barrier()
             if run.rank == 0:
                 print(f"Cached {len(prompts):,} prompts in {args.text_cache}")

@@ -269,9 +269,8 @@ def test_merge_keeps_original_linear_keys():
 
 def test_frozen_outputs_are_regular_autograd_inputs_and_cache_complete_clips(tmp_path, monkeypatch):
     import numpy as np
-    from motubrain2.model.encoders import T5GemmaTextEncoder
     from motubrain2.model.geometry import DA3Encoder
-    from motubrain_sft.encoders import FeatureCache, FrozenEncoders
+    from motubrain_sft.encoders import FeatureCache, FrozenEncoders, RecipeTextEncoder
 
     class Text(torch.nn.Module):
         def forward(self, input_ids, attention_mask):
@@ -307,8 +306,8 @@ def test_frozen_outputs_are_regular_autograd_inputs_and_cache_complete_clips(tmp
     profile = dict(latent_frames=3, views=[dict(name="head", size=[16, 16], geometry_crop=[0, 0, 0.5, 0.5])])
     enc = FrozenEncoders.__new__(FrozenEncoders)
     enc.profile, enc.video = profile, VAE()
-    enc.text = T5GemmaTextEncoder(tokenizer, Text(), device="cpu")
-    enc.text_precision = "bf16_fp32_autocast"
+    enc.text = RecipeTextEncoder(tokenizer, Text(), device="cpu")
+    enc.text.precision = "bf16_fp32_autocast"
     enc.geometry = DA3Encoder.__new__(DA3Encoder)
     enc.geometry.backbone, enc.geometry.image_size, enc.geometry.layers = Geometry(), (280, 504), (10,)
     pixels = {"head": np.zeros((9, 16, 16, 3), dtype=np.uint8)}
@@ -339,3 +338,37 @@ def test_frozen_outputs_are_regular_autograd_inputs_and_cache_complete_clips(tmp
     enc.text = None
     online = enc.encode(pixels, pixels, "hello", settings, text=text_cache.load(text_key))
     torch.testing.assert_close(online["text"], features["text"])
+
+@pytest.mark.parametrize("precision,expected_ids", [("bf16", [7, 0]), ("bf16_fp32_autocast", [7])])
+def test_loaded_text_encoder_honors_exported_precision(monkeypatch, precision, expected_ids):
+    from motubrain2.model.encoders import T5GemmaTextEncoder
+    from motubrain_sft.encoders import load_text
+    from motubrain_sft.native_eval import resolve_encoder_settings
+
+    mask = torch.tensor([[1, 0]])
+
+    class Model(torch.nn.Module):
+        def forward(self, input_ids, attention_mask):
+            if precision == "bf16":
+                assert attention_mask is None
+            else:
+                torch.testing.assert_close(attention_mask, mask)
+            return SimpleNamespace(last_hidden_state=input_ids.float().unsqueeze(-1))
+
+    def from_pretrained(cls, source, *, device, dtype, max_length):
+        def tokenizer(*args, **kwargs):
+            return {"input_ids": torch.tensor([[7, 0]]), "attention_mask": mask}
+
+        return cls(tokenizer, Model(), device=device, max_length=max_length)
+
+    monkeypatch.setattr(T5GemmaTextEncoder, "from_pretrained", classmethod(from_pretrained))
+    settings = resolve_encoder_settings({"text_precision": precision})
+    encoder = load_text(architecture(), {}, settings, "cpu")
+    # RawProcessor calls this same method when evaluating an exported bundle.
+    with torch.inference_mode():
+        native = encoder.encode("pick")
+    training = encoder.encode("pick")
+    torch.testing.assert_close(native["text"].flatten(), torch.tensor(expected_ids).float())
+    torch.testing.assert_close(native["text_valid"], torch.ones(len(expected_ids), dtype=torch.bool))
+    for key in ("text", "text_valid"):
+        assert torch.equal(native[key], training[key])

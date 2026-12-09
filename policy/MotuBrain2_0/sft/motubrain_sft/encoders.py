@@ -49,21 +49,30 @@ class WanEncoder(WanVideoEncoder):
         return z.float().cpu()
 
 
+class RecipeTextEncoder(T5GemmaTextEncoder):
+    """Apply the exported text precision in every consumer of encode()."""
+
+    @torch.no_grad()
+    def encode(self, prompt):
+        if self.precision == "bf16_fp32_autocast":
+            # Keep the upstream precision context, but return regular tensors for SFT.
+            return T5GemmaTextEncoder.encode.__wrapped__(self, prompt)
+        tokens = self.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=self.max_length)
+        ids = tokens["input_ids"].to(self.device)
+        text = self.model(input_ids=ids, attention_mask=None).last_hidden_state[0].cpu().contiguous()
+        return {"text": text, "text_valid": torch.ones(len(text), dtype=torch.bool)}
+
+
 def load_text(config, profile, settings, device):
+    precision = settings.get("text_precision", "bf16_fp32_autocast")
+    if precision not in ("bf16", "bf16_fp32_autocast"):
+        raise ValueError(f"Unsupported text precision: {precision}")
     limit = profile.get("max_text_tokens", settings.get("text_max_length", config.null_text_length or 4096))
     dtype = torch.bfloat16 if torch.device(device).type == "cuda" else torch.float32
-    return T5GemmaTextEncoder.from_pretrained(settings["text_encoder"], device=device, dtype=dtype,
-                                              max_length=limit)
-
-
-@torch.no_grad()
-def encode_text(encoder, prompt, precision):
-    if precision == "bf16_fp32_autocast":
-        return T5GemmaTextEncoder.encode.__wrapped__(encoder, prompt)
-    tokens = encoder.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=encoder.max_length)
-    ids = tokens["input_ids"].to(encoder.device)
-    text = encoder.model(input_ids=ids, attention_mask=None).last_hidden_state[0].cpu().contiguous()
-    return {"text": text, "text_valid": torch.ones(len(text), dtype=torch.bool)}
+    encoder = RecipeTextEncoder.from_pretrained(settings["text_encoder"], device=device, dtype=dtype,
+                                               max_length=limit)
+    encoder.precision = precision
+    return encoder
 
 
 @torch.no_grad()
@@ -86,7 +95,6 @@ class FrozenEncoders:
         self.profile = profile
         self.video = WanEncoder.from_settings(settings, device)
         dtype = torch.bfloat16 if torch.device(device).type == "cuda" else torch.float32
-        self.text_precision = settings.get("text_precision", "bf16_fp32_autocast")
         self.text = None if cached_text else load_text(config, profile, settings, device)
         self.geometry = None
         if config.feature_layers:
@@ -148,7 +156,7 @@ class FrozenEncoders:
                 col_offset += width
             latest.append(_crop(condition[0], view.get("geometry_crop")))
         result = {name: torch.cat(parts) for name, parts in result.items()}
-        result.update(text if text is not None else encode_text(self.text, prompt, self.text_precision))
+        result.update(text if text is not None else self.text.encode(prompt))
         if self.geometry is not None:
             result.update(encode_geometry(self.geometry, latest))
         return result
