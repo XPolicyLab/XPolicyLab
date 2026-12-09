@@ -8,7 +8,7 @@ and the simulator's separate Python environments.
 
 ## Supported policy
 
-- Benchmark: `RoboDojo`; robot: `arx_x5`; actions: `joint`.
+- Benchmark: `RoboDojo`; robot: `arx_x5`; actions: `joint` (legacy `RoboTwin / aloha_agilex / ee` bundles are also supported via the top-level adapter in [../README.md](../README.md)).
 - Three RGB inputs: head, left wrist, right wrist. The adapter never swaps channels.
 - Absolute joint14 output: left joints 6, left gripper 1, right joints 6, right gripper 1.
 - Execute all **32 actions** before the next query; capture an observation at every
@@ -66,7 +66,7 @@ Frozen encoders are downloaded separately under their upstream terms:
 hf auth login  # needed after accepting the gated T5Gemma model's terms
 hf download google/t5gemma-9b-9b-prefixlm-it --local-dir /path/to/t5gemma
 hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir /path/to/wan
-hf download depth-anything/DA3-LARGE --local-dir /path/to/da3
+hf download depth-anything/DA3-LARGE-1.1 --local-dir /path/to/da3
 
 export SOMA_TEXT_ENCODER_PATH=/path/to/t5gemma
 export SOMA_VAE_PATH=/path/to/wan/Wan2.2_VAE.pth
@@ -75,7 +75,7 @@ export DA3_CHECKPOINT_PATH=/path/to/da3/model.safetensors
 export SOMA_ARTIFACT_CACHE=0
 ```
 
-Use `prefixlm-it`, not `ul2`, and original `DA3-LARGE`, not `DA3-LARGE-1.1`.
+Use `prefixlm-it`, not `ul2`, and `DA3-LARGE-1.1`, not the deprecated original `DA3-LARGE`.
 Encoder downloads use upstream default revisions. Record the downloaded revision
 IDs alongside your evaluation configuration.
 
@@ -154,9 +154,10 @@ implementations remain outside this adapter's scope.
 
 ## Data processing and training
 
-This is **evaluation-only**. It does not include dataset conversion, training,
-optimizer state or a training-resume checkpoint. Training release date: not
-announced. No `process_data.sh` or `train.sh` is required for this contribution.
+This `source/` directory is the **legacy evaluation-only inference runtime**.
+It does not include dataset conversion or training. For standalone open-source
+SFT data preparation and training (`process_data.sh` and `train.sh`), see
+[../README.md](../README.md) and [../sft/README.md](../sft/README.md).
 
 ## Third-party components
 
