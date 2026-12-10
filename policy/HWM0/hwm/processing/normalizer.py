@@ -11,6 +11,25 @@ GRIPPER = (9, 19)
 NORMALIZED_DIMS = XYZ + GRIPPER
 
 
+class Joint12Normalizer:
+    """The saved RoboTwin left/right z-score contract, including its epsilon."""
+
+    def __init__(self, statistics, modes):
+        fields = ("action.left_joints", "action.right_joints")
+        if any(modes.get(key) != "zscore" for key in fields):
+            raise ValueError("RoboTwin Joint12 requires saved z-score statistics")
+        self.mean = np.concatenate([np.asarray(statistics[k]["mean"], np.float32) for k in fields])
+        self.std = np.concatenate([np.asarray(statistics[k]["std"], np.float32) for k in fields])
+        if self.mean.shape != (12,) or self.std.shape != (12,) or not np.isfinite([self.mean, self.std]).all() or (self.std < 0).any():
+            raise ValueError("Expected twelve finite joint statistics")
+
+    def normalize(self, values):
+        return (np.asarray(values, np.float32) - self.mean) / (self.std + np.float32(1e-8))
+
+    def denormalize(self, values):
+        return np.asarray(values, np.float32) * (self.std + np.float32(1e-8)) + self.mean
+
+
 class EEF20Normalizer:
     """Reuse Alpha affine statistics without claiming its TCP geometry contract."""
 

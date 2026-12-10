@@ -6,10 +6,13 @@ HWM0 combines a vision-language planner with joint video and action denoising.
 This evaluation adapter supports RoboDojo's dual ARX X5 arms in absolute
 end-effector (`ee`) control. It uses the task instruction, head and wrist RGB,
 measured end-effector state, and up to 20 seconds of head-camera history.
+For RoboTwin ALOHA joint control, use the `HWM-0-RoboTwin` checkpoint.
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
+
+For **RoboTwin**, use the [RoboTwin quick start](#robotwin-joint-control) below. The following example is for RoboDojo.
 
 Use Linux, Python 3.10, the CUDA 12.8 toolkit (`nvcc`), and a C++ compiler for
 the policy environment. For simulation, follow the [RoboDojo SDK setup](https://github.com/RoboDojo-Benchmark/RoboDojo)
@@ -104,6 +107,8 @@ Set these in [deploy.yml](deploy.yml) before launch.
 | `inference_batch_size` | 8 | Maximum environments per inference pass; reduce to lower GPU memory use. |
 | `replan_steps` | 32 | Controls executed at 25 Hz per prediction (1–40). The server sends this value to the client at reset. |
 | `ik_guard` | `true` | Enable the client's X5 solution filtering, equivalent-angle fallback, gripper compensation and closed-gripper Z bias. |
+| `robotwin_num_inference_steps` | 20 | RoboTwin denoising steps; overrides `num_inference_steps` for RoboTwin only. |
+| `robotwin_replan_steps` | 24 | RoboTwin controls at 15 Hz, selecting prediction indices 1, 3, ..., 47. |
 
 
 ### Sharing a server across simulator workers
@@ -118,6 +123,91 @@ rows at once (8 by default). It returns each client's chunks in request order;
 local environment indices may overlap. Legacy observation slots and WebSocket
 retry state are isolated by evaluation ID. No distributed model weights or
 cross-node GPU collectives are required.
+
+### RoboTwin Joint control
+
+RoboTwin uses the official WebSocket protocol. Each evaluation ID has independent
+observations, action history and retry state on the server. The adapter does not
+split tasks or select seeds. For one worker per task, set `num_workers: 1` in
+the official scheduler configuration.
+
+Install the pinned RoboTwin SDK (`11702113eb0ef07d57222e2de88770d020b925c5`)
+using its [official instructions](https://robotwin-platform.github.io/doc/usage/robotwin-install.html),
+with this checkout at `RoboTwin/XPolicyLab`. Keep the simulator and policy
+environments separate. Start in the RoboTwin SDK root with its simulator environment
+activated. The policy environment needs Linux, Python 3.10, the CUDA 12.8 toolkit
+(`nvcc`), and a C++ compiler. Download the public RoboTwin weights into a **new**
+directory; the download script checks the SHA-256 manifest before returning.
+
+```bash
+ROBOTWIN_PY="$(python -c 'import sys; print(sys.executable)')"
+cd XPolicyLab/policy/HWM0
+python3.10 -m venv .venv
+source .venv/bin/activate
+bash install.sh
+POLICY_PY="$PWD/.venv/bin/python"
+BUNDLE="$PWD/HWM-0-RoboTwin"
+bash download_checkpoint.sh HorizonRobotics/HWM-0-RoboTwin \
+  048ff8e5c46e958fca1e6d93554d0869bca75978 "$BUNDLE"
+```
+
+From the same shell, run the one-episode debug check first:
+
+```bash
+EVAL_ENV_TYPE=debug HWM0_TEST_EPISODES=1 bash eval.sh \
+  RoboTwin stack_blocks_two "$BUNDLE" aloha_agilex joint 0 \
+  0 1 "$POLICY_PY" "$ROBOTWIN_PY"
+```
+
+Simulator examples for the same task and checkpoint (100 episodes per setting).
+For a quick end-to-end check, set `HWM0_TEST_EPISODES=1` in each command.
+
+```bash
+# Clean scene, seen instructions
+EVAL_ENV_TYPE=sim HWM0_EVAL_BATCH=true HWM0_TASK_CONFIG=demo_clean HWM0_TEST_EPISODES=100 bash eval.sh \
+  RoboTwin stack_blocks_two "$BUNDLE" aloha_agilex joint 0 \
+  0 1 "$POLICY_PY" "$ROBOTWIN_PY"
+
+# Randomized scene, unseen instructions
+EVAL_ENV_TYPE=sim HWM0_EVAL_BATCH=true HWM0_TASK_CONFIG=demo_randomized HWM0_TEST_EPISODES=100 bash eval.sh \
+  RoboTwin stack_blocks_two "$BUNDLE" aloha_agilex joint 0 \
+  0 1 "$POLICY_PY" "$ROBOTWIN_PY"
+```
+
+Simulation calls the pinned SDK's `scripts/eval_policy.sh` directly. Without a task
+override the SDK defaults to `demo_clean` (`seen`); `demo_randomized` selects
+`unseen`. No instruction split, episode count, expert filter or worker count is
+forced by this adapter. The `HWM0_*` simulation shortcuts above apply only to
+standalone runs. With the official multitask scheduler, use its `--task-config`,
+`--test-num`, `--eval-batch` and `--num-workers` options: the SDK consumes its own
+`ROBOTWIN_EVAL_ARGS_FILE`. Keep the expert check enabled for comparable scores.
+
+For example, from the RoboTwin root, with an existing official task/GPU configuration:
+
+```bash
+bash scripts/eval_policy.sh multitask --config env_cfg/eval/all_tasks.yml \
+  --policy-name HWM0 --ckpt-name "$BUNDLE" --env-cfg-type aloha_agilex --action-type joint \
+  --policy-conda-env "$POLICY_PY" --eval-env-conda-env "$ROBOTWIN_PY" \
+  --task-config demo_randomized --test-num 100 --eval-batch --num-workers 1 --seed 0
+```
+
+`--seed` is the simulator seed argument, not an action-index selector.
+With seed 0, the SDK starts its expert eligibility checks at episode seed 100000.
+
+Both video and action guidance are **1**. Each prediction denoises 48 EEF20 +
+Joint12 targets in **20 steps**, then executes up to 24 odd-indexed targets as
+left six joints, left gripper, right six joints, right gripper. The adapter uses the bundle's joint
+statistics and ALOHA calibration. At 15 Hz, it samples up to eight head-camera
+history frames at one-second intervals.
+
+The [pinned RoboTwin bundle](https://huggingface.co/HorizonRobotics/HWM-0-RoboTwin/tree/048ff8e5c46e958fca1e6d93554d0869bca75978)
+contains `model.safetensors`, `config.json`, `robot/aloha.urdf`, `text_encoder/`,
+`vae/` and `SHA256SUMS`. To repeat the integrity check after downloading, run
+`(cd "$BUNDLE" && sha256sum --strict -c SHA256SUMS)`.
+
+The public baseline's seed-zero, batch-independent initial noise and server
+warmup are retained for both benchmarks, with action width taken from the model.
+RoboDojo keeps its original 10-step default and X5 client behavior.
 
 ## Model Assets
 

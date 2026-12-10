@@ -7,3 +7,4 @@ omegaconf==2.3.1
 scipy>=1.14
 opencv-python-headless
 safetensors>=0.4.3
+pytorch-kinematics==0.7.6

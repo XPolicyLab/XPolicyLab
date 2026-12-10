@@ -1,4 +1,4 @@
-"""One HWM0 GPU shared by independent RoboDojo WebSocket evaluations."""
+"""One HWM0 GPU shared by isolated XPolicyLab WebSocket evaluations."""
 import asyncio
 from collections import OrderedDict, deque
 from copy import copy
@@ -141,27 +141,36 @@ class SharedServer(PolicyServer):
         await self.sessions[key]._handle_connection(FirstFrame(websocket, raw))
 
 
-def warmup(model):
-    """Run the deployed predictor before the first client starts its RPC timer."""
+def warmup_row(model, offsets):
     memory = model.network.memory_config
     width, height = memory.image_size
     rgb = np.zeros((height, width, 3), dtype=np.uint8)
+    row = {
+        "image": [rgb] * 3,
+        "state": np.zeros((1, 20), np.float32),
+        "lang": "Stack the bowls.",
+        "memory_images": [rgb] * len(offsets),
+        "memory_frame_offsets": offsets,
+        "memory_time_offsets_seconds": [t / memory.source_fps for t in offsets],
+    }
+    if model.network.joint_normalizer is not None:
+        row["joint_state"] = np.zeros((1, 12), np.float32)
+    return row
+
+
+def warmup(model):
+    """Run the deployed predictor before the first client starts its RPC timer."""
+    memory = model.network.memory_config
+    action_dim = model.network.action_model.action_dim
     windows = ((), memory.offsets) if memory.enabled else ((),)
     for size in sorted({1, model.inference_batch_size}):
         for offsets in windows:
-            row = {
-                "image": [rgb] * 3,
-                "state": np.zeros((1, 20), np.float32),
-                "lang": "Stack the bowls.",
-                "memory_images": [rgb] * len(offsets),
-                "memory_frame_offsets": offsets,
-                "memory_time_offsets_seconds": [t / memory.source_fps for t in offsets],
-            }
+            row = warmup_row(model, offsets)
             logger.info("Warming up HWM0: batch=%d history=%d", size, len(offsets))
             start = time.monotonic()
             _, actions = model.network.predict([row] * size)
             torch.cuda.synchronize()
-            if actions.shape != (size, 48, 20) or not np.isfinite(actions).all():
+            if actions.shape != (size, 48, action_dim) or not np.isfinite(actions).all():
                 raise RuntimeError("HWM0 warmup returned invalid actions")
             logger.info("Warmup completed in %.1f s", time.monotonic() - start)
 
@@ -174,5 +183,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     model = Model(cfg)
     warmup(model)
+    # Official RoboTwin workers/tasks use distinct WS evaluation IDs. Keep their
+    # observations, history and replay caches separate even on a reused endpoint.
     server = SharedServer(model, PolicyServerConfig(host=cfg["host"], port=int(cfg["port"])))
     asyncio.run(server.serve_forever())
