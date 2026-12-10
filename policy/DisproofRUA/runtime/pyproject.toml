@@ -1,0 +1,34 @@
+[project]
+name = "disproof-rua"
+version = "0.1.0"
+description = "Unified programmatic skill learning for robot manipulation"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24,<2", "scipy>=1.10", "opencv-python>=4.11", "shapely>=2.1,<2.2", "Pillow>=10", "PyYAML>=6", "httpx>=0.27", "tomli-w>=1.0", "tomli>=2; python_version < '3.11'"]
+
+[project.optional-dependencies]
+dev = ["pyright>=1.1.411", "pytest>=8"]
+perception = ["torch==2.6.0", "torchvision==0.21.0", "SAM-2 @ git+https://github.com/facebookresearch/sam2.git@2b90b9f5ceec907a1c18123530e92e794ad901a4"]
+libero = ["mujoco==3.2.7", "robosuite==1.4.1", "torch==2.6.0", "gym==0.26.2", "gymnasium>=0.29,<2", "bddl==1.0.1", "easydict", "future", "h5py", "matplotlib", "imageio", "imageio-ffmpeg"]
+robosuite = ["robosuite==1.5.2", "mujoco==3.3.1", "h5py", "imageio", "imageio-ffmpeg"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"disproof_rua.codex" = ["template/*.toml", "template/*.json", "template/*.md", "template/examples/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+
+[tool.pyright]
+include = ["src/disproof_rua", "adapter", "tools/remote_runtime.py"]
+extraPaths = ["src", ".disproof_rua/vendor/robocasa"]
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv-libero"
+typeCheckingMode = "basic"
