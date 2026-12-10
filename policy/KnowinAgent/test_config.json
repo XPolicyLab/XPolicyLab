@@ -1,0 +1,54 @@
+{
+  "profile": "robodojo-zero",
+  "phase": "test",
+  "switches": {
+    "agent.model": "gpt-6.2-astra",
+    "agent.effort": "xhigh",
+    "agent.action_mode": "hybrid",
+    "agent.delegation": false,
+    "perception.calibration": "constant",
+    "perception.depth": "service",
+    "perception.locate": "stereo_first"
+  },
+  "backend": {
+    "kind": "official",
+    "task": null,
+    "depth": "none",
+    "calibration": "constant"
+  },
+  "perception": {
+    "segmenter": "service",
+    "depth": "service"
+  },
+  "brief": null,
+  "image_side": 640,
+  "limits": {
+    "max_task_decisions": 400,
+    "max_resumes": 8,
+    "wall_seconds": 10800.0,
+    "max_executions": 240
+  },
+  "agent": {
+    "binary": "codex",
+    "tool_timeout_sec": 12000,
+    "isolation": {
+      "kind": "docker",
+      "image": "knowin-agent-codex:local",
+      "internal_network": "knowin-agent-internal"
+    },
+    "extra_args": [
+      "-c",
+      "model_context_window=272000",
+      "-c",
+      "model_auto_compact_token_limit=210000",
+      "-c",
+      "tool_output_token_limit=16000",
+      "-c",
+      "check_for_update_on_startup=false"
+    ]
+  },
+  "video_stride": 0,
+  "critic": {
+    "timeout_sec": 300.0
+  }
+}
