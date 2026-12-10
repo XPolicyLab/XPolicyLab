@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68,<76"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "knowin-agent"
+version = "1.0.0"
+description = "Generalist bimanual embodied manipulation harness with calibrated multi-view geometry and online video-to-skill synthesis."
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26,<3.0",
+    "pillow>=10.0,<14.0",
+]
+
+[project.optional-dependencies]
+vision = ["opencv-python-headless>=4.9,<5.0"]
+dev = ["pytest>=8.0,<10.0"]
+
+[tool.setuptools.packages.find]
+include = ["knowin_agent*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
