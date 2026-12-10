@@ -55,6 +55,8 @@ TOP_OUTWARD_PX = 0.5
 BELOW = 0.008
 #: Objects are searched for this far around the table (m).
 MARGIN = 0.10
+#: How near a camera (m of depth) an object it shows can be.
+CLOSEST = 0.04
 
 OUT, IN, BLIND = 0, 1, 2
 
@@ -191,19 +193,27 @@ def _outward(mask: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
 
 def _box(sights: list[Sight], z_lo: float, z_hi: float) -> np.ndarray:
     """Search box [[x0, y0, z0], [x1, y1, z1]]: the table area cut down to every outline's cone
-    (and kept under any camera that looks down on the object)."""
-    for s in sights:
-        if s.camera.axis[2] < -0.5:
-            z_hi = min(z_hi, float(s.camera.position[2]) - 0.02)
-    lo = np.array([TABLE_X[0] - MARGIN, TABLE_Y[0] - MARGIN, z_lo])
-    hi = np.array([TABLE_X[1] + MARGIN, TABLE_Y[1] + MARGIN, max(z_hi, z_lo + 0.01)])
+    (and kept under any camera that looks down on the whole outline).
+
+    A camera that merely points downwards can still show things higher than itself: at the start pose
+    the wrist cameras look 30 degrees down with 31 degrees of picture above that.  Only when the
+    outline's highest ray goes down too must all it shows lie below the camera."""
+    cones = []
     for s in sights:
         ys, xs = np.nonzero(s.mask)
         if not len(xs):
             continue
         corners = np.array([[xs.min() - 2, ys.min() - 2], [xs.max() + 2, ys.min() - 2],
                             [xs.min() - 2, ys.max() + 2], [xs.max() + 2, ys.max() + 2]], float)
-        pts = np.concatenate([s.camera.on_plane(corners, lo[2]), s.camera.on_plane(corners, hi[2])])
+        cones.append((s.camera, corners))
+        rays = s.camera.rays(corners)
+        rise = float((rays[:, 2] / (rays @ s.camera.axis)).max())  # height gained per metre of depth
+        if rise < 0.0:
+            z_hi = min(z_hi, float(s.camera.position[2]) - min(0.02, CLOSEST * -rise))
+    lo = np.array([TABLE_X[0] - MARGIN, TABLE_Y[0] - MARGIN, z_lo])
+    hi = np.array([TABLE_X[1] + MARGIN, TABLE_Y[1] + MARGIN, max(z_hi, z_lo + 0.01)])
+    for camera, corners in cones:
+        pts = np.concatenate([camera.on_plane(corners, lo[2]), camera.on_plane(corners, hi[2])])
         if np.isnan(pts).any():
             continue
         lo[:2] = np.maximum(lo[:2], pts[:, :2].min(axis=0) - 0.01)
