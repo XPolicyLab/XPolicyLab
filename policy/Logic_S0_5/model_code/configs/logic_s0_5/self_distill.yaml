@@ -1,0 +1,235 @@
+# Logic-S0.5 recursive post-training on internally maintained Sandbox data.
+# Example schedule. Supply a checkpoint and either a Sandbox collector or recorded inputs.
+init_checkpoint: null  # Full joint .pt or paired checkpoint directory
+output_dir: ${oc.env:LOGIC_POLICY_DIR,.}/runs/self_distill
+num_rounds: 2
+seed: 100008           # Round n uses seed + n - 1 for collection and training.
+
+# Use an importable module:function or supply inputs_dir/round_NNN/rollouts.jsonl.
+inputs_dir: null
+rollout:
+  collector: ${oc.env:SANDBOX_COLLECTOR,''}
+
+vlm:
+  backend: vllm  # vllm, served, replay
+  model_path: ${oc.env:QWEN_WEIGHTS,''}
+  base_url: http://127.0.0.1:8000/v1
+  model: qwen3.8-27b
+  samples: 25
+  seed: 0
+  vllm:
+    tensor_parallel_size: 2
+    max_model_len: 16384
+    max_num_seqs: 2
+    gpu_memory_utilization: 0.83
+    enforce_eager: true
+    safetensors_load_strategy: prefetch
+
+dataset:
+  mix_previous_rounds: false
+  stats: null     # Paired checkpoint statistics or the adjacent normalization_ee16.json
+
+training:
+  # The coordinator fills these fields from the current round.
+  output_dir: null
+  seed: ${..seed}
+  init_bundle: null
+  resume_ckpt: null
+  resume_ckpt_load_video: true
+  resume: null
+  paths:
+    root: ${oc.env:LOGIC_POLICY_DIR,.}
+    weights: ${oc.env:LOGIC_PREVIEW_WEIGHTS_DIR,${.root}/weights}
+    wan: ${oc.env:LOGIC_S0_5_WAN_ROOT,${.weights}/Wan2.1-I2V-14B-480P}
+    data: null
+    media: null
+
+  # Joint Video + Action2B + proprioception. AdamW starts fresh each round.
+  train_mode: joint
+  mixed_precision: bf16
+  batch_size: 3
+  num_workers: 8
+  gradient_accumulation_steps: 12  # 8 GPUs x 3 samples x 12 microbatches
+  reference_global_batch_size: 288
+  max_steps: 1000
+  num_epochs: 10  # Used only when max_steps is unset in the native trainer.
+  learning_rate: 0.0001
+  joint_learning_rates:
+    video: 5.0e-06
+    action: 0.0001
+  optimizer_betas: [0.9, 0.95]
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  lr_scheduler_type: cosine
+  warmup_steps: 50
+  lr_min_ratio: 0.01
+  lr_tail: null
+
+  # Save joint weights and training state. No held-out split in Sandbox runs.
+  checkpoint_mode: full
+  save_every: 1000
+  save_final_checkpoint: true
+  log_every: 10
+  evaluation: null
+  eval_at_start: false
+  eval_every: 0
+  eval_num_inference_steps: 10
+  preflight:
+    enabled: false
+    stage: joint
+    expected_steps: 20
+    memory_headroom_fraction: 0.1
+  profiling:
+    enabled: false
+  wandb:
+    enabled: false
+    project: logic-s0-5
+    workspace: null
+    name: self-distill
+    group: null
+    mode: online
+
+  # Matched windows in composed 25 Hz video with synchronized absolute EE16.
+  data:
+    val: null
+    train:
+      _target_: vpp2.datasets.lerobot.video_event_dataset.VideoEventDataset
+      segment_sampling_mode: step_uniform
+      metadata_path: ${...paths.data}/train.csv
+      video_root: ${...paths.media}
+      pretrained_norm_stats: ${...paths.data}/dataset_stats.json
+      video_path_column: video_path
+      parquet_path_column: parquet_path
+      instruction_column: training_prompt
+      fallback_instruction_column: high_level_instruction
+      action_column: action
+      proprio_column: observation.state
+      trim_start_column: trim_start
+      trim_end_column: trim_end
+      video_trim_end_column: video_trim_end
+      allow_terminal_observation: true
+      text_embedding_path_column: text_embedding_path
+      text_embedding_cache_dir: null
+      text_embedding_cache_tag: wan21i2v14b480p
+      allow_missing_text_embeddings: false
+      context_len: 128
+      is_training_set: true
+      val_set_proportion: 0.0
+      seed: ${...seed}
+      balance_column: task_name
+      balance_weight_overrides: null
+      skip_padding_as_possible: false
+      max_padding_retry: 10
+      use_relative_action: false
+      num_frames: 65
+      action_horizon: 36
+      global_sample_stride: 1
+      action_video_freq_ratio: 4
+      video_size: [240, 416]
+      video_resize_mode: direct
+      decode_only_first_video_frame: false
+      decode_sampled_video_frames: true
+
+      # Episode anchor and history augmentation.
+      condition_include_episode_first: true
+      condition_history_target_prefix: true
+      condition_history_frames: 8
+      condition_history_stride: 25
+      condition_history_stride_choices: [21, 23, 25, 27, 29]
+      condition_history_stride_probs: [0.07, 0.07, 0.72, 0.07, 0.07]
+      condition_history_jitter_probability: 0.1
+      condition_history_jitter_max_native_steps: 1
+      condition_history_jitter_oldest_frame: true
+
+      shape_meta:
+        images:
+          - key: image
+            raw_shape: [3, 480, 880]
+            shape: [3, 480, 880]
+        action:
+          - {key: default, raw_shape: 16, shape: 16}
+        state:
+          - {key: default, raw_shape: 16, shape: 16}
+      processor:
+        _target_: vpp2.datasets.lerobot.processors.vpp2_processor.VPP2Processor
+        shape_meta: ${..shape_meta}
+        num_obs_steps: 65
+        num_image_obs_steps: 17
+        num_output_cameras: 1
+        action_output_dim: 16
+        proprio_output_dim: 16
+        action_state_transforms: null
+        use_stepwise_action_norm: false
+        norm_default_mode: z-score
+        norm_exception_mode: null
+        action_state_merger:
+          _target_: vpp2.datasets.lerobot.transforms.action_state_merger.ConcatLeftAlign
+        train_transforms:
+          - _target_: vpp2.datasets.lerobot.transforms.image.ToTensor
+        val_transforms:
+          - _target_: vpp2.datasets.lerobot.transforms.image.ToTensor
+
+  # The selected joint checkpoint supplies both experts and the state encoder.
+  model:
+    _target_: vpp2.runtime.create_vpp2_wan21_14b
+    model_id: ${..paths.wan}
+    dit_checkpoint_path: null
+    action_dit_pretrained_path: null
+    skip_dit_load_from_pretrain: false
+    tokenizer_model_id: ${..paths.wan}/google/umt5-xxl
+    tokenizer_max_len: 128
+    load_text_encoder: false
+    load_clip_encoder: true
+    mot_checkpoint_mixed_attn: true
+    action_chunk_size: 1
+    action_visible_video_frames: 5
+    action_only_first_frame_fast_path: false
+    video_lora:
+      enabled: false
+    proprio_dim: 16
+    video_dit_config:
+      model_type: i2v
+      patch_size: [1, 2, 2]
+      text_len: 128
+      in_dim: 36
+      dim: 5120
+      hidden_dim: 5120
+      ffn_dim: 13824
+      freq_dim: 256
+      text_dim: 4096
+      out_dim: 16
+      num_heads: 40
+      attn_head_dim: 128
+      num_layers: 40
+      eps: 1.0e-06
+      qk_norm: true
+      cross_attn_norm: true
+      use_gradient_checkpointing: true
+      video_attention_mask_mode: bidirectional
+    action_dit_config:
+      action_dim: 16
+      hidden_dim: 1024
+      ffn_dim: 4096
+      num_layers: 40
+      num_heads: 40
+      attn_head_dim: 128
+      text_dim: 4096
+      freq_dim: 256
+      eps: 1.0e-06
+      use_gradient_checkpointing: false
+    video_scheduler:
+      train_sampling_strategy: pure_noise
+      train_shift: 5.0
+      infer_shift: 3.0
+      num_train_timesteps: 1000
+      beta_alpha: 7.0
+      beta_beta: 1.0
+    action_scheduler:
+      train_shift: 3.0
+      infer_shift: 3.0
+      num_train_timesteps: 1000
+    loss:
+      lambda_video: 1.0
+      lambda_action: 1.0
+      action_prefix_steps: 24
+      action_prefix_weight: 2.0

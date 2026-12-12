@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "logic-preview-core"
+version = "0.1.0"
+requires-python = ">=3.10"
+description = "Logic-S0.5 joint training and evaluation with VPP2 on RoboDojo"
+license = {file = "LICENSE"}
+dependencies = [
+  "torch>=2.5", "torchvision>=0.20", "numpy>=1.26,<2", "Pillow>=10",
+  "hydra-core==1.3.2", "omegaconf==2.3.0", "transformers>=4.49,<5",
+  "safetensors>=0.5", "einops>=0.8", "ftfy>=6.3", "regex",
+  "rich>=13", "sentencepiece>=0.2", "protobuf>=4", "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+train = [
+  "huggingface-hub>=0.34,<1", "accelerate>=1.0,<2", "deepspeed==0.18.5", "pandas>=2.2,<3",
+  "pyarrow>=17,<24", "av>=14", "imageio>=2.36", "imageio-ffmpeg>=0.5", "PyYAML>=6",
+]
+
+[project.urls]
+"VPP2 upstream" = "https://github.com/roboterax/video-prediction-policy-2"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["vpp2", "vpp2.*", "logic_s0_5*"]
+
+[tool.setuptools.package-data]
+"logic_s0_5.self_distill" = ["prompts/*.md"]

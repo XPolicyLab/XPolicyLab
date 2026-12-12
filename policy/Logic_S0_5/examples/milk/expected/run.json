@@ -1,0 +1,223 @@
+{
+  "backend": "transformers",
+  "model": "Qwen3-VL-4B-Instruct",
+  "annotation_source": "Local Qwen checkpoint Qwen3-VL-4B-Instruct",
+  "task": "Seat the milk-bottle cap and release it after it is centered on the neck.",
+  "source_sha256": {
+    "failure": "60a42846b276a9a60110725297d54885b5940f87272bd24383d5279bb8bdd502",
+    "success": "0044daf72ed7a55c3b3772c3aa75de7784101e95c6afb3a254e2a32792722d45"
+  },
+  "samples": 25,
+  "seed": 0,
+  "sampled_frames": {
+    "failure": [
+      {
+        "frame": 0,
+        "time_s": 0.0
+      },
+      {
+        "frame": 6,
+        "time_s": 0.25
+      },
+      {
+        "frame": 12,
+        "time_s": 0.5
+      },
+      {
+        "frame": 18,
+        "time_s": 0.75
+      },
+      {
+        "frame": 24,
+        "time_s": 1.0
+      },
+      {
+        "frame": 30,
+        "time_s": 1.25
+      },
+      {
+        "frame": 36,
+        "time_s": 1.5
+      },
+      {
+        "frame": 42,
+        "time_s": 1.75
+      },
+      {
+        "frame": 48,
+        "time_s": 2.0
+      },
+      {
+        "frame": 54,
+        "time_s": 2.25
+      },
+      {
+        "frame": 60,
+        "time_s": 2.5
+      },
+      {
+        "frame": 66,
+        "time_s": 2.75
+      },
+      {
+        "frame": 72,
+        "time_s": 3.0
+      },
+      {
+        "frame": 77,
+        "time_s": 3.2083333333333335
+      },
+      {
+        "frame": 83,
+        "time_s": 3.4583333333333335
+      },
+      {
+        "frame": 89,
+        "time_s": 3.7083333333333335
+      },
+      {
+        "frame": 95,
+        "time_s": 3.9583333333333335
+      },
+      {
+        "frame": 101,
+        "time_s": 4.208333333333333
+      },
+      {
+        "frame": 107,
+        "time_s": 4.458333333333333
+      },
+      {
+        "frame": 113,
+        "time_s": 4.708333333333333
+      },
+      {
+        "frame": 119,
+        "time_s": 4.958333333333333
+      },
+      {
+        "frame": 125,
+        "time_s": 5.208333333333333
+      },
+      {
+        "frame": 131,
+        "time_s": 5.458333333333333
+      },
+      {
+        "frame": 137,
+        "time_s": 5.708333333333333
+      },
+      {
+        "frame": 143,
+        "time_s": 5.958333333333333
+      }
+    ],
+    "success": [
+      {
+        "frame": 0,
+        "time_s": 0.0
+      },
+      {
+        "frame": 6,
+        "time_s": 0.25
+      },
+      {
+        "frame": 12,
+        "time_s": 0.5
+      },
+      {
+        "frame": 18,
+        "time_s": 0.75
+      },
+      {
+        "frame": 24,
+        "time_s": 1.0
+      },
+      {
+        "frame": 30,
+        "time_s": 1.25
+      },
+      {
+        "frame": 36,
+        "time_s": 1.5
+      },
+      {
+        "frame": 42,
+        "time_s": 1.75
+      },
+      {
+        "frame": 48,
+        "time_s": 2.0
+      },
+      {
+        "frame": 54,
+        "time_s": 2.25
+      },
+      {
+        "frame": 60,
+        "time_s": 2.5
+      },
+      {
+        "frame": 66,
+        "time_s": 2.75
+      },
+      {
+        "frame": 72,
+        "time_s": 3.0
+      },
+      {
+        "frame": 77,
+        "time_s": 3.2083333333333335
+      },
+      {
+        "frame": 83,
+        "time_s": 3.4583333333333335
+      },
+      {
+        "frame": 89,
+        "time_s": 3.7083333333333335
+      },
+      {
+        "frame": 95,
+        "time_s": 3.9583333333333335
+      },
+      {
+        "frame": 101,
+        "time_s": 4.208333333333333
+      },
+      {
+        "frame": 107,
+        "time_s": 4.458333333333333
+      },
+      {
+        "frame": 113,
+        "time_s": 4.708333333333333
+      },
+      {
+        "frame": 119,
+        "time_s": 4.958333333333333
+      },
+      {
+        "frame": 125,
+        "time_s": 5.208333333333333
+      },
+      {
+        "frame": 131,
+        "time_s": 5.458333333333333
+      },
+      {
+        "frame": 137,
+        "time_s": 5.708333333333333
+      },
+      {
+        "frame": 143,
+        "time_s": 5.958333333333333
+      }
+    ]
+  },
+  "prompts_sha256": {
+    "failure": "2fd9db6020009df781d4a3bd1bc14d75fbc757b4ce51232f6f77f6d56f4c6bdc",
+    "success": "194cc75cd239f4b8669ba699ab91ac24d2d11ed99a2e53114e9876ddcde62f87"
+  },
+  "source_code_commit": "d7e64cb"
+}
