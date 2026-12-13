@@ -1,0 +1,27 @@
+policy_name: TVWLA_Harness
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+ws_ping_interval_s: 20.0
+ws_ping_timeout_s: 60.0
+
+# TVWLA-Harness v7.0 frozen runtime settings
+tvwla_root: null
+config_path: null
+checkpoint_path: null
+system_prompt_path: null
+use_vlm: true
+non_blocking_wait: true
+micro_chunk_steps: 2
+max_vlm_turns: 32
+enable_ppo_residual: true
+residual_pos_scale_m: 0.005
+save_debug_dir: null

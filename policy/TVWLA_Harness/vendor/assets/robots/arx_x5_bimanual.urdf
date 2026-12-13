@@ -1,0 +1,270 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Bimanual ARX X5A URDF for TVWLA-Harness v7.0 RoboDojo Competition Embodiment.
+  Joint origins, axes, and fixed wrist camera mounts match the official RoboDojo
+  Assets/Robots/x5/X5A.urdf and Assets/Robots/x5/robot_config.yml verbatim:
+    left  arm root: pos=[-0.3, -0.45, 0.765], rot=[0.7071, 0, 0, 0.7071] (+90 deg Z)
+    right arm root: pos=[+0.3, -0.45, 0.765], rot=[0.7071, 0, 0, 0.7071] (+90 deg Z)
+    joint1: xyz="0 0 0.0605"
+    joint2: xyz="0.02 0 0.04"
+    joint3: xyz="-0.264 0 0" rpy="3.141592653589793 0 0"
+    joint4: xyz="0.245 0 -0.056"
+    joint5: xyz="0.06775 0.0005 -0.0865"
+    joint6: xyz="0.02895 0 0.0865" rpy="-3.141592653589793 0 0"
+    grasp TCP (`*_tcp`): 0.145m along link6 +X (official gripper_bias=0.145),
+      rotated by rpy="1.5707963267948966 0 -1.5707963267948966" so TCP -Z
+      points along the gripper finger approach axis (+X of link6), matching
+      AtomicSkillLibrary's embodiment-agnostic SE(3) convention.
+    wrist camera mount (`*_camera`): exact hand_to_camera_mount + camera_joint chain.
+-->
+<robot name="robodojo_arx_x5_bimanual">
+  <link name="world"/>
+
+  <!-- ======================= LEFT ARX X5A ARM ======================= -->
+  <joint name="left_mount_fixed" type="fixed">
+    <parent link="world"/>
+    <child link="left_base_link"/>
+    <origin xyz="-0.3 -0.45 0.765" rpy="0 0 1.5707963267948966"/>
+  </joint>
+
+  <link name="left_base_link">
+    <collision>
+      <origin xyz="0 0 0.036" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.043" length="0.06"/></geometry>
+    </collision>
+  </link>
+
+  <link name="left_link1">
+    <collision>
+      <origin xyz="0.005 0 0.02" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.035" length="0.04"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_joint1" type="revolute">
+    <origin xyz="0 0 0.0605" rpy="0 0 0"/>
+    <parent link="left_base_link"/>
+    <child link="left_link1"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.1" upper="3.1" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="left_link2">
+    <collision>
+      <origin xyz="-0.132 0 0" rpy="0 1.5707963267948966 0"/>
+      <geometry><cylinder radius="0.028" length="0.24"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_joint2" type="revolute">
+    <origin xyz="0.02 0 0.04" rpy="0 0 0"/>
+    <parent link="left_link1"/>
+    <child link="left_link2"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.2" upper="3.1" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="left_link3">
+    <collision>
+      <origin xyz="0.125 0 -0.052" rpy="0 1.5707963267948966 0"/>
+      <geometry><cylinder radius="0.024" length="0.21"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_joint3" type="revolute">
+    <origin xyz="-0.264 0 0" rpy="3.141592653589793 0 0"/>
+    <parent link="left_link2"/>
+    <child link="left_link3"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0.0" upper="3.1" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="left_link4">
+    <collision>
+      <origin xyz="0.04 0 -0.035" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.022" length="0.055"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_joint4" type="revolute">
+    <origin xyz="0.245 0 -0.056" rpy="0 0 0"/>
+    <parent link="left_link3"/>
+    <child link="left_link4"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.75" upper="1.75" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="left_link5">
+    <collision>
+      <origin xyz="0.005 0 0.055" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.022" length="0.05"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_joint5" type="revolute">
+    <origin xyz="0.06775 0.0005 -0.0865" rpy="0 0 0"/>
+    <parent link="left_link4"/>
+    <child link="left_link5"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.52" upper="1.52" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="left_link6">
+    <collision>
+      <origin xyz="0.06 0 0" rpy="0 1.5707963267948966 0"/>
+      <geometry><cylinder radius="0.026" length="0.09"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_joint6" type="revolute">
+    <origin xyz="0.02895 0 0.0865" rpy="-3.141592653589793 0 0"/>
+    <parent link="left_link5"/>
+    <child link="left_link6"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-3.1" upper="3.1" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="left_camera_base"/>
+  <joint name="left_hand_to_camera_mount" type="fixed">
+    <parent link="left_link6"/>
+    <child link="left_camera_base"/>
+    <origin xyz="0.057 0 0" rpy="0 0 -3.141592653589793"/>
+  </joint>
+
+  <link name="left_camera"/>
+  <joint name="left_camera_joint" type="fixed">
+    <parent link="left_camera_base"/>
+    <child link="left_camera"/>
+    <origin xyz="-0.0275 0.0 0.05" rpy="0 0.3491 3.141592653589793"/>
+  </joint>
+
+  <link name="left_tcp">
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><sphere radius="0.018"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_tcp_fixed" type="fixed">
+    <parent link="left_link6"/>
+    <child link="left_tcp"/>
+    <origin xyz="0.145 0.0 0.0" rpy="1.5707963267948966 0 -1.5707963267948966"/>
+  </joint>
+
+  <!-- ======================= RIGHT ARX X5A ARM ======================= -->
+  <joint name="right_mount_fixed" type="fixed">
+    <parent link="world"/>
+    <child link="right_base_link"/>
+    <origin xyz="0.3 -0.45 0.765" rpy="0 0 1.5707963267948966"/>
+  </joint>
+
+  <link name="right_base_link">
+    <collision>
+      <origin xyz="0 0 0.036" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.043" length="0.06"/></geometry>
+    </collision>
+  </link>
+
+  <link name="right_link1">
+    <collision>
+      <origin xyz="0.005 0 0.02" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.035" length="0.04"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_joint1" type="revolute">
+    <origin xyz="0 0 0.0605" rpy="0 0 0"/>
+    <parent link="right_base_link"/>
+    <child link="right_link1"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.1" upper="3.1" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="right_link2">
+    <collision>
+      <origin xyz="-0.132 0 0" rpy="0 1.5707963267948966 0"/>
+      <geometry><cylinder radius="0.028" length="0.24"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_joint2" type="revolute">
+    <origin xyz="0.02 0 0.04" rpy="0 0 0"/>
+    <parent link="right_link1"/>
+    <child link="right_link2"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.2" upper="3.1" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="right_link3">
+    <collision>
+      <origin xyz="0.125 0 -0.052" rpy="0 1.5707963267948966 0"/>
+      <geometry><cylinder radius="0.024" length="0.21"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_joint3" type="revolute">
+    <origin xyz="-0.264 0 0" rpy="3.141592653589793 0 0"/>
+    <parent link="right_link2"/>
+    <child link="right_link3"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0.0" upper="3.1" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="right_link4">
+    <collision>
+      <origin xyz="0.04 0 -0.035" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.022" length="0.055"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_joint4" type="revolute">
+    <origin xyz="0.245 0 -0.056" rpy="0 0 0"/>
+    <parent link="right_link3"/>
+    <child link="right_link4"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.75" upper="1.75" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="right_link5">
+    <collision>
+      <origin xyz="0.005 0 0.055" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.022" length="0.05"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_joint5" type="revolute">
+    <origin xyz="0.06775 0.0005 -0.0865" rpy="0 0 0"/>
+    <parent link="right_link4"/>
+    <child link="right_link5"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.52" upper="1.52" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="right_link6">
+    <collision>
+      <origin xyz="0.06 0 0" rpy="0 1.5707963267948966 0"/>
+      <geometry><cylinder radius="0.026" length="0.09"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_joint6" type="revolute">
+    <origin xyz="0.02895 0 0.0865" rpy="-3.141592653589793 0 0"/>
+    <parent link="right_link5"/>
+    <child link="right_link6"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-3.1" upper="3.1" effort="100.0" velocity="5.0"/>
+  </joint>
+
+  <link name="right_camera_base"/>
+  <joint name="right_hand_to_camera_mount" type="fixed">
+    <parent link="right_link6"/>
+    <child link="right_camera_base"/>
+    <origin xyz="0.057 0 0" rpy="0 0 -3.141592653589793"/>
+  </joint>
+
+  <link name="right_camera"/>
+  <joint name="right_camera_joint" type="fixed">
+    <parent link="right_camera_base"/>
+    <child link="right_camera"/>
+    <origin xyz="-0.0275 0.0 0.05" rpy="0 0.3491 3.141592653589793"/>
+  </joint>
+
+  <link name="right_tcp">
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><sphere radius="0.018"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_tcp_fixed" type="fixed">
+    <parent link="right_link6"/>
+    <child link="right_tcp"/>
+    <origin xyz="0.145 0.0 0.0" rpy="1.5707963267948966 0 -1.5707963267948966"/>
+  </joint>
+</robot>
