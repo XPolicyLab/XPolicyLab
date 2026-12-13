@@ -19,8 +19,8 @@
   "weights/checkpoints/Wan2.1-I2V-14B-480P/Wan2.1_VAE.pth": "38071ab59bd94681c686fa51d75a1968f64e470262043be31f7a094e442fd981",
   "weights/checkpoints/Wan2.1-I2V-14B-480P/config.json": "f5a12b285ec9c2497cafc4a4443fc6ba61b1a30b",
   "weights/checkpoints/Wan2.1-I2V-14B-480P/models_clip_open-clip-xlm-roberta-large-vit-huge-14.pth": "628c9998b613391f193eb67ff68da9667d75f492911e4eb3decf23460a158c38",
-  "weights/robodojo_joint_xx_open_rynnbrain_20K_44nodes_261123_s020000/action_expert.pt": "a0450054b1719b8f187ec2550b3c41b638a99834edf9c0560d497ab78f04b084",
-  "weights/robodojo_joint_xx_open_rynnbrain_20K_44nodes_261123_s020000/action_grounding.pt": "e0c020bc964de5695634fd9f913813c52eaa1ff157d6507e9c7ce6f96ff8e0b6",
+  "weights/robodojo_joint_xx_open_rynnbrain_20K_44nodes_261123_s020000/action_expert.pt": "8a817bcb47c5a358709d0d460dcb18f514ed85b27187895715c9b1367fdb99d1",
+  "weights/robodojo_joint_xx_open_rynnbrain_20K_44nodes_261123_s020000/action_grounding.pt": "2efbd675182b8df6ac4d63b0105e8d782988b9991fecb3b27b8e664e389665bc",
   "weights/robodojo_joint_xx_open_rynnbrain_20K_44nodes_261123_s020000/dataset_stats.json": "53027727e6b22c1817fe861b6a91c434d8d8473d",
   "weights/robodojo_joint_xx_open_rynnbrain_20K_44nodes_261123_s020000/manifest.json": "0e8cb218b43b93385ec4c26fa94d79afd82d2224"
 }
