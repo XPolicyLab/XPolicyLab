@@ -1,5 +1,0 @@
-Timestamp: 2026-11-11_15-16-10_153222
-
-Instruction Type: unseen
-
-0.77
