@@ -1,0 +1,20 @@
+RoboActualizer (inference-only copy for XPolicyLab) includes code adapted from
+third-party projects:
+
+- Fast-WAM (https://github.com/yuantianyuan01/FastWAM), under the MIT License.
+  Adapted files:
+    experiments/robotwin/fastwam_policy/
+    src/Roboactualizer/datasets/dataset_utils.py
+    src/Roboactualizer/datasets/lerobot/ (processors, transforms, utils/normalizer.py)
+    src/Roboactualizer/models/wan22/ (Wan umT5 text encoder, Wan2.2 VAE and loading helpers)
+    src/Roboactualizer/utils/ (config_resolvers.py, fs.py, logging_config.py, misc.py, pytorch_utils.py)
+  Fast-WAM attribution is retained in LICENSES/FastWAM-LICENSE.
+- The Wan2.2 model code in src/Roboactualizer/models/wan22/ derives, through
+  Fast-WAM, from Wan2.2 (https://github.com/Wan-Video/Wan2.2) and DiffSynth-Studio
+  (https://github.com/modelscope/DiffSynth-Studio), both under the Apache License 2.0.
+- src/Roboactualizer/utils/misc.py retains its original NVIDIA copyright header
+  (Apache License 2.0).
+
+External models (V-JEPA 2.1, Wan umT5-XXL) and datasets retain their own licenses.
+Retaining source attribution does not grant additional redistribution rights for
+model weights or datasets.

@@ -1,0 +1,25 @@
+# @package _global_
+# Official RoboTwin 2.0 protocol: train on the 50 clean demos per task only (2,500 episodes), test clean/randomized.
+# Identical to robotwin_dits (released 58.84 recipe) except the episode subset, its latent cache, and stats
+# computed on the clean subset (no statistics from randomized demos), and no weight decay on
+# 1-D params (biases / norm gains); weight decay stays 0.01 on the rest.
+defaults:
+  - robotwin_dits
+  - _self_
+
+run_name: robotwin_wm_dits_clean50_rope_noattn_ind_mlp_latnorm_clip4int4_ratio8_f4_32_ep10_2e-4_fp32mw_no1d
+output_dir: ./runs/${run_name}
+
+data:
+  train:
+    episode_ids_file: ./data/robotwin_3d/subset_clean50.json
+    rgb_latent_cache_dir: ./data/int4_clip4/robotwin_clean
+    pretrained_norm_stats: null   # computed on the clean subset
+
+model:
+  latent_norm_stats_path: ./data/int4_clip4/robotwin_clean/latent_norm_stats.json
+
+save_every: 17529            # one epoch: ceil(560900 / 32)
+
+weight_decay: 0.01             # unchanged from robotwin_dits
+weight_decay_exclude_1d: true  # no weight decay on 1-D params
