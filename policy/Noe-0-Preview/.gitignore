@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+configs/local.env
+configs/*.local.env
+assets/
+checkpoints/
+data/
+outputs/
+validation/
+.asset-downloads/

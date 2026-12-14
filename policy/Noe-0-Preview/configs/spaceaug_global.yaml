@@ -1,0 +1,229 @@
+policy_name: Noe-0-Preview
+runtime:
+  checkpoint: ${oc.env:NOE_CHECKPOINT_PATH,null}
+  parent_checkpoint: ${oc.env:NOE_PARENT_CHECKPOINT,../assets/pretrain_110k/checkpoints/step_00110000}
+  inference_norm_stats: ../artifacts/normalization/inference_q01_q99.json
+  video_assets: ${oc.env:NOE_WAN21_ASSETS,../assets/wan21_i2v_14b}
+  text_assets: ${oc.env:NOE_WAN21_ASSETS,../assets/wan21_i2v_14b}
+  device: cuda
+  dtype: bfloat16
+  compile_blocks: false
+model:
+  backbone: wan2.1_i2v_14b
+  action_layout: eef16
+  action_projection_profile: agilex
+  parent:
+    backbone: wan21_i2v_14b
+    action_projection_profiles: [umi, agilex, agilex_mobile, arx_lift2, genie1, agibot_g1, piper, galaxea_r1_lite, galbot_g1, franka, ur]
+    mode: mutual
+    checkpoint_layers: 40
+    attention_backend: sdpa_split
+    vae_microbatch: 8
+    text_batch_optimized: true
+    reuse_head_latent: false
+    vae_dtype: bfloat16
+  image_canvas: [384, 320]
+  head_crop: [256, 320]
+  wrist_crop: [128, 160]
+  camera_order: [head_camera, left_camera, right_camera]
+  action_horizon: 32
+  replan_steps: 24
+  num_video_frames: 9
+  num_inference_steps: 10
+  text_cfg_scale: 1.0
+  video_shift: 5.0
+  action_shift: 1.0
+  seed: 1700242573
+training:
+  output_root: ${oc.env:NOE_OUTPUT_ROOT,../outputs/noe-robotwin}
+  updates: 10580
+  epochs: 20
+  microbatch: 8
+  global_batch: 1024
+  seed: 42
+  optimizer: adamw_fused
+  learning_rate: 0.0001
+  min_learning_rate: 1.0e-06
+  betas: [0.9, 0.95]
+  weight_decay: 0.01
+  warmup_fraction: 0.05
+  max_grad_norm: 1.0
+  backend: deepspeed_zero2_bf16
+  num_workers: 8
+  prefetch_factor: 4
+  compile_blocks: true
+data:
+  split_manifest: ${oc.env:NOE_SPLIT_MANIFEST,../noe_robotwin/validation_split_manifest.json}
+  episode_ids: ${oc.env:NOE_EPISODE_IDS,../noe_robotwin/episode_ids.json}
+datasets:
+  vla_data:
+    dataset_py: wam_datasets
+    dataroot_dir: ${oc.env:NOE_ROBOTWIN_DATASET_ROOT,../data/robotwin/lerobot_robotwin_eef_clean_50}
+    dataset_dirs:
+    - ${datasets.vla_data.dataroot_dir}/adjust_bottle-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/beat_block_hammer-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/blocks_ranking_rgb-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/blocks_ranking_size-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/click_alarmclock-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/click_bell-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/dump_bin_bigbin-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/grab_roller-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/handover_block-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/handover_mic-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/hanging_mug-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/lift_pot-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/move_can_pot-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/move_pillbottle_pad-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/move_playingcard_away-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/move_stapler_pad-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/open_laptop-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/open_microwave-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/pick_diverse_bottles-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/pick_dual_bottles-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_a2b_left-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_a2b_right-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_bread_basket-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_bread_skillet-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_burger_fries-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_can_basket-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_cans_plasticbox-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_container_plate-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_dual_shoes-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_empty_cup-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_fan-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_mouse_pad-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_object_basket-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_object_scale-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_object_stand-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_phone_stand-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/place_shoe-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/press_stapler-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/put_bottles_dustbin-piper_clean_50-50
+    - ${datasets.vla_data.dataroot_dir}/put_object_cabinet-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/rotate_qrcode-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/scan_object-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/shake_bottle-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/shake_bottle_horizontally-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/stack_blocks_three-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/stack_blocks_two-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/stack_bowls_three-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/stack_bowls_two-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/stamp_seal-demo_clean_collect_200-50
+    - ${datasets.vla_data.dataroot_dir}/turn_switch-demo_clean_collect_200-50
+    text_embedding_cache_dir: null
+    context_len: 512
+    video_backend: pyav_seek
+    pretrained_norm_stats: ../artifacts/normalization/training_q01_q99.json
+    color_jitter:
+      enabled: true
+      probability: 0.8
+      brightness: [0.6, 1.4]
+      contrast: [0.6, 1.4]
+      saturation: [0.6, 1.4]
+      hue: [-0.1, 0.1]
+    shape_meta:
+      images:
+      - key: cam_high
+        raw_shape: [3, 480, 640]
+        shape: [3, 256, 320]
+      - key: cam_left_wrist
+        raw_shape: [3, 480, 640]
+        shape: [3, 128, 160]
+      - key: cam_right_wrist
+        raw_shape: [3, 480, 640]
+        shape: [3, 128, 160]
+      action:
+      - key: default
+        raw_shape: 16
+        shape: 16
+      state:
+      - key: default
+        raw_shape: 16
+        shape: 16
+    num_frames: 33
+    action_video_freq_ratio: 4
+    global_sample_stride: 1
+    video_size: [384, 320]
+    skip_padding_as_possible: false
+    concat_multi_camera: robotwin
+    processor:
+      num_output_cameras: 3
+      action_output_dim: 16
+      proprio_output_dim: 16
+      use_stepwise_action_norm: false
+      norm_default_mode: q01/q99
+      norm_exception_mode: null
+    validation:
+      enabled: true
+      split_unit: episode
+      ratio: 0.02
+      num_episodes: null
+      seed: 42
+      selection_strategy: per_root_numpy
+      min_val_episodes_per_root: 1
+      manifest_name: validation_split_manifest.json
+      groups: null
+    c2r_augmentation:
+      enabled: true
+      probability: 0.8
+      independent_cameras: true
+      photometric:
+        probability: 0.5
+        mode: all
+        gamma: [0.7, 1.4]
+        exposure: [-0.5, 0.5]
+      corruption:
+        probability: 0.3
+        mode: all
+        blur_sigma: [0.1, 1.5]
+        noise_std: [0.0, 0.04]
+        blur_kernel_size: 5
+      adain:
+        probability: 0.15
+        alpha: [0.3, 0.7]
+        mean: [0.0, 1.0]
+        std: [0.05, 0.5]
+      fft:
+        probability: 0.15
+        amplitude: [0.5, 1.5]
+    zero_action_loss_on_invalid_chunk: true
+    prompt_format: video_instruction
+    action_transform:
+      type: raw
+      chunk_size_steps: 32
+      compute_stats_if_missing: false
+      stats_sampling:
+        method: fixed
+        sample_count: 2048
+        min_sample_count: 2048
+        seed: 42
+    subtask_prob: 0.0
+    space_aug:
+      enabled: true
+      probability: 0.5
+      drop_m: [0.0, 0.03]
+      ramp_m: 0.05
+      camera_key: cam_high
+    geometry:
+      enabled: true
+      camera_keys: [cam_high, cam_left_wrist, cam_right_wrist]
+      crop:
+        probability: 0.8
+        linear_scale: [0.95, 1.0]
+      rotation:
+        probability: 0.8
+        degrees: [-5.0, 5.0]
+    visual_augmentation:
+      enabled: false
+framework:
+  fastwam:
+    enable_video_prediction: true
+xpolicylab:
+  bench_name: RoboTwin
+  task_name: all
+  env_cfg_type: agilex
+  action_type: ee
+  protocol: ws
+  host: 127.0.0.1
+  port: 8000
+  eval_batch: false
