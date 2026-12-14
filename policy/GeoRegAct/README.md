@@ -1,6 +1,6 @@
 # GeoRegAct
 
-**Contributor:** [HangHang04](https://github.com/HangHang04) | **Paper:** Geometry-prior Regional Action Forecaster | **arXiv:** Not available | **Original code:** [GeoRegAct sources](https://huggingface.co/hanghang04/GeoRegAct/tree/main/SLA)
+**Contributor:** [HangHang04](https://github.com/HangHang04) | **Paper:** Geometry-prior Regional Action Forecaster | **arXiv:** Not available | **Original code:** [GeoRegAct sources](https://huggingface.co/hanghang04/GeoRegAct/tree/a1c0422925a1156fb02347ca5395b062391d90c6/SLA)
 
 GeoRegAct builds on [SLA](https://github.com/OpenHelix-Team/Spatial-Forcing) and openpi. It combines geometry supervision during training with quantized visual features pooled by eight learned queries and injected into the action expert. This adapter targets RoboDojo Real dual-arm end-effector control and uses an external runtime with the original configuration name `train_robodojo_real_slavae`.
 
@@ -10,6 +10,8 @@ Shared conventions — argument meanings, checkpoint naming, split-machine deplo
 
 From `policy/GeoRegAct` on Linux, use Bash, Conda, Git and Python 3.11. Place XPolicyLab beside the benchmark's `env_cfg/` directory, including `arx_x5.yml` and `robot/_robot_info.json`. The example uses one Conda environment for both sides of the debug run. Keep the downloaded files outside the checkout.
 
+The example pins checkpoint 49999 and its matching training and inference source. The public Hugging Face snapshot is available without signing in.
+
 ```bash
 # bash download.sh DEST [HF_REVISION] && bash install.sh
 conda create -y -n georegact python=3.11
@@ -17,7 +19,7 @@ conda activate georegact
 python -m pip install uv huggingface_hub
 export ASSETS="$HOME/models/GeoRegAct"
 export SLA_ROOT="$ASSETS/SLA"
-bash download.sh "$ASSETS" main
+bash download.sh "$ASSETS" a1c0422925a1156fb02347ca5395b062391d90c6
 bash install.sh
 source runtime.sh
 ```
@@ -66,5 +68,7 @@ done
 ```
 
 ## Notes
+
+The debug runs with checkpoint 49999 each completed 10 synthetic episodes of 20 steps. Look for `[MAIN] eval finished` and check both process logs for errors. In `deploy.yml`, `ws_ping_interval_s` is 50 seconds and `ws_ping_timeout_s` is 120 seconds.
 
 The debug client uses synthetic observations. Only the `arx_x5` debug configuration has been exercised. The input transform assumes parallel arm bases 0.600 m apart and one gripper value per arm. Check the frame convention and calibration before using another embodiment. No simulator or hardware score is claimed.
