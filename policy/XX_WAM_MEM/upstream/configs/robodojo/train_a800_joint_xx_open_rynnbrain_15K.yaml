@@ -1,0 +1,25 @@
+_base_: train_action_expert.yaml
+
+output_dir: runs/robodojo_joint_xx_open_rynnbrain_15K
+joint_data: true
+batch_size: 2
+max_steps: 15000
+save_every: 1000
+lr_tail: null
+
+resume_ckpt: ${paths.action_expert_init}
+resume_ckpt_load_grounding: true
+
+paths:
+  media: /workspace/mnt/sppro/haocui/Project/robodojo-benchmark/xx-wam-mem-0.5/data
+  data: ${paths.media}/robodojo_joint_xx_open_rynnbrain8b_vl
+  action_grounding_init: weights/robodojo_release/checkpoints/joint2b_s40000/action_grounding.pt
+  action_expert_init: weights/robodojo_release/checkpoints/joint2b_s40000/action_expert.pt
+
+model:
+  skip_expert_load_from_pretrain: true
+
+data:
+  train:
+    source_repeat_factors:
+      robodojo: 1
