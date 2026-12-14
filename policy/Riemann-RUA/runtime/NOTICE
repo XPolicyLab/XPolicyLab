@@ -1,0 +1,24 @@
+Riemann-RUA (Self-Contained RoboDojo Eval-Only Runtime) — Attribution Notice
+
+Core motion/IK, pure-RGB perception, robot SDK, provider protocols, and XPolicyLab
+bridge modules in this eval-only runtime are licensed under Apache License 2.0.
+See ../docs/submission_compliance.md for compliance disclosures and changes.
+
+Applicable third-party notices for components included in this runtime:
+
+RoboDojo (MIT License, Copyright (c) 2026 RoboDojo Contributors)
+  - src/riemann_rua/robot/assets/X5A.urdf is derived from RoboDojo's ARX X5 robot description.
+  - src/riemann_rua/robot/assets/robot_model.npz holds link geometry derived from RoboDojo's ARX X5 meshes.
+  - The enclosing policy/Riemann-RUA/ adapter follows the standard RoboDojo / XPolicyLab policy layout.
+
+XPolicyLab (Apache License 2.0, full text in ../docs/licenses/Apache-2.0-XPolicyLab.txt)
+  - The enclosing policy/Riemann-RUA/ adapter targets the official XPolicyLab ModelTemplate and
+    WebSocket server/client interfaces (https://github.com/XPolicyLab/XPolicyLab).
+
+PyRUA-Lean (Apache License 2.0, Copyright 2026 PyRUA-Lean Contributors)
+  - General architectural ideas retained on this branch: persistent Python cell interaction
+    against a robot SDK, multi-view calibrated RGB visual-hull measurement with mesh-based
+    robot self-masking, ray-plane intersection, two-view triangulation, dry-run kinematic
+    reachability checks, and static uniform motion limits.
+  - All rollout-tuned thresholds, empirical calibration scripts, task scoring ladders, and
+    per-task skills from earlier multi-benchmark branches are excluded from this branch.
