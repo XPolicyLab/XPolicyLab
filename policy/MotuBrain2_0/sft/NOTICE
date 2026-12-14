@@ -1,0 +1,56 @@
+Motubrain 2.0 SFT — third-party notices
+
+SFT source: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE). External code and model weights
+retain their own terms; this package does not distribute model weights.
+
+Motubrain 2.0 runtime and published Base/Nano-Base weights:
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International.
+https://github.com/shengshu-ai/Motubrain-2.0/blob/78b0f0dc94d263b2b1a35f6a08ef2fc691f2e023/LICENSE
+https://huggingface.co/GensPI/Motubrain2.0-Base
+https://huggingface.co/GensPI/Motubrain2.0-Nano-Base
+
+Frozen encoder assets (downloaded separately):
+* Wan2.2-TI2V-5B and its Diffusers distribution: Apache-2.0.
+  https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B
+  https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers
+* Google T5Gemma 9B/9B PrefixLM IT: Gemma Terms of Use.
+  https://huggingface.co/google/t5gemma-9b-9b-prefixlm-it
+  https://ai.google.dev/gemma/terms
+* Depth Anything 3 source: Apache-2.0. Its upstream model table lists both
+  DA3-LARGE and DA3-LARGE-1.1 weights as CC BY-NC 4.0; the DA3-LARGE-1.1 Hub
+  card instead lists Apache-2.0. See the terms for the exact weight revision.
+  https://github.com/ByteDance-Seed/Depth-Anything-3/blob/main/LICENSE
+  https://github.com/ByteDance-Seed/Depth-Anything-3#-model-cards
+  https://huggingface.co/depth-anything/DA3-LARGE
+  https://huggingface.co/depth-anything/DA3-LARGE-1.1
+
+VPP2 (Video Prediction Policy 2)
+
+The bounded critical-phase score mixture and prefix protection in
+motubrain_sft/window.py are adapted from VPP2's
+src/vpp2/datasets/lerobot/critical_phase_sampling.py.
+https://github.com/roboterax/video-prediction-policy-2/blob/main/src/vpp2/datasets/lerobot/critical_phase_sampling.py
+https://github.com/roboterax/video-prediction-policy-2/blob/main/LICENSE
+
+MIT License
+
+Copyright (c) 2026 The FastWAM Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+Except for third-party code and files that retain their original license
+headers, this repository is released under the MIT License.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

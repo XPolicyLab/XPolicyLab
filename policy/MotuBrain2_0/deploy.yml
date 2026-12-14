@@ -10,8 +10,19 @@ seed: null
 action_type: null
 gpu_id: null
 eval_batch: false
+# The next four fields apply only to legacy YAML bundles.
 checkpoint_file: step-5000.safetensors  # Relative to ckpt_name's bundle.
 model_config_file: config.yaml
 action_stats_file: action_stats.json
 policy_config: null  # Optional Python policy config; relative to this adapter.
 query_seed_base: 42  # null leaves diffusion noise unseeded.
+# Optional native encoder asset overrides (Hub ID or local path).
+native_encoders:
+  wan: null
+  wan_file: null
+  wan_subfolder: null
+  wan_config: null
+  text_encoder: null
+  da3: null
+  da3_config: null
+  vae_precision: null

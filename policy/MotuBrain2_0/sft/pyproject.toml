@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "motubrain2-sft"
+version = "0.1.0"
+description = "Supervised rectified-flow fine-tuning for the public Motubrain 2.0 WAM"
+requires-python = ">=3.10"
+license = "CC-BY-NC-SA-4.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = [
+    "motubrain2[geometry] @ git+https://github.com/shengshu-ai/Motubrain-2.0.git@78b0f0dc94d263b2b1a35f6a08ef2fc691f2e023",
+    "torch>=2.9",
+    "torchvision>=0.24",
+    "numpy>=1.24",
+    "PyYAML>=6",
+    "h5py>=3.10",
+    "pyarrow>=15",
+    "av>=13",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+motubrain-sft = "motubrain_sft.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["motubrain_sft*"]
+
+[tool.setuptools.data-files]
+"share/motubrain2-sft/configs" = ["configs/*.yaml"]
