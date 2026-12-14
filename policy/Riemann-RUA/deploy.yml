@@ -1,0 +1,61 @@
+# Standard XPolicyLab deployment configuration for Riemann-RUA + Riemann-RUA-27B.
+#
+# Serving modes:
+#   1. Local auto-launched vLLM (default when api_base is empty and EVAL_ENV_TYPE != debug):
+#      Pass your local Riemann-RUA-27B checkpoint path or HuggingFace repo ID as `ckpt_name`
+#      (arg 3 of eval.sh) or via RIEMANN_RUA_MODEL_DIR; setup_eval_policy_server.sh launches a
+#      dedicated local BF16 vLLM server on `policy_gpu_id` (native 640x480: max_pixels=327680)
+#      and terminates it cleanly on exit.
+#   2. External OpenAI-compatible vLLM endpoint:
+#      Set `api_base` below or export RIEMANN_RUA_API_BASE="http://<host>:<port>/v1"
+#      (optionally with RIEMANN_RUA_START_VLLM=0 and model_key_env="<ENV_VAR>").
+# Never commit inline API keys or credentials.
+
+policy_name: Riemann-RUA
+protocol: ws
+host: localhost
+port: null
+bench_name: RoboDojo
+task_name: null
+ckpt_name: "bolwang/Riemann-RUA-27B"
+env_cfg_type: arx_x5
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+
+# Riemann-RUA-27B vLLM inference configuration (overridable via RIEMANN_RUA_* env vars or setup_policy_server.py --overrides)
+api: openai
+api_base: ""
+model: "Riemann-RUA-27B"
+model_key_env: ""
+reasoning_effort: ""
+temperature: 0.0
+max_tokens: 24576
+context_window_tokens: 65536
+stream: false
+history_reasoning: false
+tool_choice: required
+compact_progress_history: true
+deduplicate_images: true
+context_reprojection_retries: 1
+retries: 10
+request_timeout_s: 600.0
+extra_body:
+  chat_template_kwargs:
+    enable_thinking: true
+
+# Harness execution settings (strict RoboDojo evaluation defaults, aligned with Riemann-RUA-27B serving limits)
+motion: v1
+local_seg: true
+skills: false
+ladder: false
+depth: false
+prompt_profile: enhanced
+images_max: 16
+images_low: 12
+max_turns: 80
+budget_s: 1800.0
+poll_s: 20.0
+wrap_up_s: 30.0
+result_dir: results

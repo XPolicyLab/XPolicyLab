@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "riemann-rua-harness"
+version = "0.2.0"
+description = "Self-contained RoboDojo pure-RGB policy inference runtime for XPolicyLab (Riemann-RUA-27B)"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "Pillow>=9", "httpx>=0.27", "PyYAML>=6"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+xpolicylab = [
+    "websockets>=14.0",
+    "msgpack>=1.0.8",
+    "msgpack-numpy>=0.4.8",
+    "pydantic>=2.5",
+    "opencv-python-headless>=4.8",
+    "h5py>=3.8",
+]
+
+[project.scripts]
+riemann-rua = "riemann_rua.cli:main"
+
+[tool.setuptools]
+license-files = ["LICENSE", "NOTICE"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["riemann_rua*"]
+
+[tool.setuptools.package-data]
+riemann_rua = ["robot/assets/*.urdf", "robot/assets/*.npz"]
+
+[tool.setuptools.data-files]
+"share/riemann_rua/prompts/robodojo" = [
+    "prompts/robodojo/01_rules.md",
+    "prompts/robodojo/02_world.md",
+    "prompts/robodojo/03_api.md",
+    "prompts/robodojo/04_seeing.md",
+    "prompts/robodojo/05_acting.md",
+    "prompts/robodojo/06_checking.md",
+]
