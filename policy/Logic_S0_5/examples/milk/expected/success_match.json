@@ -1,0 +1,20 @@
+{
+  "status": "matched",
+  "rationale": "The operation 'Seat the milk-bottle cap and release it after it is centered on the neck' is completed when the cap is visibly seated on the bottle neck and the robot releases it. Frame 125 (elapsed 5.208333 s) shows the cap fully seated on the bottle neck, and the robot's gripper has opened, indicating release. This matches the success completion cue. The window includes the setup (frames 66-72) where the cap is positioned over the bottle neck, and ends at frame 125 where the completion is visible.",
+  "completion_visible": true,
+  "completion_frame": 125,
+  "window": {
+    "first_frame": 66,
+    "last_frame": 125
+  },
+  "evidence": [
+    {
+      "frame": 66,
+      "observation": "The robot's gripper is positioned over the bottle neck, holding the cap above it, indicating the start of the seating action."
+    },
+    {
+      "frame": 125,
+      "observation": "The cap is visibly seated on the bottle neck, and the robot's gripper has opened, indicating the release of the cap after it is centered."
+    }
+  ]
+}
