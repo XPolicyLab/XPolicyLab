@@ -1,0 +1,8 @@
+# Copy into tasks/<task_id>/experiments/<experiment_id>/experiment.yaml.
+objective: null
+success_evidence: []
+initial_observations: []
+hypothesis: null
+intervention: null
+expected_result: null
+stop_when: []  # Specify provenance; a policy stop is not automatically physical failure.

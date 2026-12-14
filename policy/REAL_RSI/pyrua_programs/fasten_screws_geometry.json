@@ -1,0 +1,10 @@
+{
+  "table_z": 0.768,
+  "nut_top": 0.785,
+  "nut_mid": 0.78,
+  "bolt_top": 0.82,
+  "bolt_mid": 0.788,
+  "nut_radius": 0.021,
+  "grasp_opening": 0.3,
+  "grasp_z": 0.785
+}

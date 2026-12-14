@@ -1,0 +1,6 @@
+# Role -> tmux session name. {task_id} is read from runtime/ACTIVE_TASK.yaml.
+# Used by tools/agent_msg.py; nothing else depends on this file.
+sessions:
+  engineer: "{task_id}_engineer"
+  runner: "{task_id}_runner"
+  researcher: "{task_id}_researcher"
