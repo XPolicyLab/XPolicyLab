@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/XPolicyLab/XPolicyLab",
+  "commit": "6c6fb8ec5d6ab7851f06bf73cd159dc3f85f23e1",
+  "checked_date": "2026-12-04",
+  "profiles": {
+    "xpolicylab.sha256": "current upstream pinned commit",
+    "xpolicylab-evaluated.sha256": "original evaluated host; compatibility regression only"
+  }
+}

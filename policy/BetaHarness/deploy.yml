@@ -1,0 +1,32 @@
+policy_name: BetaHarness
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+
+# Public RGB and joint state are available. The standard host does not qualify
+# same-frame camera calibration. The staged policy does not consume simulator depth.
+robot: robodojo_xpl_rgb
+primitives: no-vla
+
+# eval.sh allocates a fresh bound endpoint for each official callback.
+staged: true
+runtime: codex
+model: gpt-6.2-astra
+budget_s: 3000
+images: on-demand
+feedback: pure
+
+# One conversation drives one environment.  The policy server answers get_action within
+# poll_s seconds whether or not the program has stepped (deploy.py asks again), so the
+# client never waits on one request for as long as a model thinks.
+poll_s: 20.0
+# Each episode writes its own result under this directory.
+result_dir: ./results
