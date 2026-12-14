@@ -1,0 +1,11 @@
+{
+  "model_name": "gigabrain08_wam",
+  "version": "0.8",
+  "denoise_steps": 10,
+  "seed": 42,
+  "velocity_cache": {
+    "enabled": true,
+    "cosine_threshold": 0.99,
+    "max_skips": 3
+  }
+}
