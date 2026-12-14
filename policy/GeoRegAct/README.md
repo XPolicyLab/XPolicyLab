@@ -56,7 +56,9 @@ Training uses `scripts/train_align.py` from the downloaded source. New runs writ
 
 ## Evaluation
 
-Pass the absolute step directory containing `params/` and `assets/`. Both debug runs use the same checkpoint. The server handles encoded images. The adapter receives RGB arrays and produces 50-step chunks. Batches are processed sequentially in active-environment order.
+The intended RoboDojo Real setup uses the same checkpoint directory, normalization statistics, and inference code for ARX X5, Piper, and Piper X. Only the benchmark's environment key and task argument change. The policy receives a language instruction, three RGB views and a dual-arm end-effector state. It predicts a 50-step chunk. Batches are processed sequentially in active-environment order.
+
+The following is a CPU interface check using the benchmark's `arx_x5` metadata. Run it from `policy/GeoRegAct` in the environment prepared above. Pass the absolute checkpoint directory containing `params/` and `assets/`.
 
 ```bash
 # bash eval.sh BENCH TASK CHECKPOINT ENV_CFG ee SEED POLICY_GPU ENV_GPU POLICY_ENV CLIENT_ENV
@@ -67,8 +69,18 @@ for encoded in 0 1; do
 done
 ```
 
+For the other two debug cases, substitute the task label and environment key below. The runtime looks up `env_cfg/<key>.yml` and `env_cfg/robot/_robot_info.json` next to the checkout. The XPolicyLab dimension table alone does not supply these files.
+
+| Robot | Debug task label | Environment key | Metadata used in our CPU checks |
+| --- | --- | --- | --- |
+| ARX X5 | `make_bread` | `arx_x5` | Benchmark configuration for `dual_x5` |
+| Piper | `stack_bowls` | `piper` | Local test fixture from XPolicyLab dimensions |
+| Piper X | `cap_pen` | `piper_x` | Local test fixture from XPolicyLab dimensions |
+
+For Piper and Piper X we used isolated debug metadata. Each fixture set `config.robot` to its environment key and copied the matching entry from `utils/robot/_robot_info.json` into the test workspace's robot table. All three entries specify two six-joint arms and a scalar gripper per arm. These fixtures provide dimensions only. Do not use them for deployment. Use the evaluation team's environment keys, camera mappings and calibration for hardware.
+
 ## Notes
 
-The debug runs with checkpoint 49999 each completed 10 synthetic episodes of 20 steps. Look for `[MAIN] eval finished` and check both process logs for errors. In `deploy.yml`, `ws_ping_interval_s` is 50 seconds and `ws_ping_timeout_s` is 120 seconds.
+The debug client uses synthetic images, a placeholder instruction and synthetic states. Task labels select no real scene in debug mode. Expect 10 episodes of 20 steps per image mode, followed by `[MAIN] eval finished`. Check the logs for errors. In `deploy.yml`, `ws_ping_interval_s` is 50 seconds and `ws_ping_timeout_s` is 120 seconds.
 
-The debug client uses synthetic observations. Only the `arx_x5` debug configuration has been exercised. The input transform assumes parallel arm bases 0.600 m apart and one gripper value per arm. Check the frame convention and calibration before using another embodiment. No simulator or hardware score is claimed.
+The checkpoint's real-world transform expects arm-local positions in metres, scalar-first quaternions, parallel arm bases 0.600 m apart and gripper values in [0, 1]. Verify those assumptions per robot before deployment. Debug checks do not establish training coverage, task success, or hardware compatibility.
