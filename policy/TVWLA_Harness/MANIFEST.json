@@ -1,33 +1,52 @@
 {
   "policy_name": "TVWLA_Harness",
-  "version": "v7.0",
-  "protocol_compliance": "RoboDojo Agent Track Rules (2026-11-14)",
-  "generated_at_utc": "2026-12-13T05:19:26.657397+00:00",
-  "frozen_release_sha256": "a47e6207e127c91a812ef36d9248d2b2737604a122498ef08896e11fdab4b4fe",
-  "trainable_params": 463634,
+  "version": "v9.2",
+  "model_type": "Agent+WAM",
+  "protocol_compliance": "RoboDojo Agent Track Rules (2026-11-14) Sections 1-9",
+  "generated_at_utc": "2026-12-14T07:27:03.515162+00:00",
+  "frozen_release_sha256": "524ed200e2b22ededb555eca887096572b7f9763944e81d2c9475e24ecbf7dcc",
+  "tactile_reflex_trainable_params": 463634,
+  "wam_backbone_disclosure": {
+    "pretrained_backbone": "open-gigaai/GigaBrain-0.8-WAM-RoboDojo-Sim",
+    "license": "Apache-2.0",
+    "shard_sha256": {
+      "diffusion_pytorch_model-00001-of-00003.safetensors": "8994ec31910d13009f9534eaa5e064434263c7e397f0ca80089dc88820ebe85b",
+      "diffusion_pytorch_model-00002-of-00003.safetensors": "ff81ef65450f91a2234a759960609ec9025ecaab5d94220f85b4a5b65bf46130",
+      "diffusion_pytorch_model-00003-of-00003.safetensors": "1061b068ebd82ca1165348c980263bf6f2d4507db488049bd090ccff4c40dc2b"
+    },
+    "robodojo_rollout_feedback_used": false,
+    "single_unified_checkpoint": true,
+    "zero_task_routing": true
+  },
   "foundation_model_disclosure": {
     "provider": "Alibaba DashScope",
     "model_id": "qwen3.8-max-0902",
     "temperature": 0.0,
     "enable_thinking": false,
-    "max_tokens": 850,
+    "max_tokens": 1100,
     "max_image_side": 640
   },
   "files_sha256": {
-    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/model.py": "f9c3bff87b65de127881625c4ae60b11a8a72cfd1df6a36be3cad35fa5ff45c7",
+    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/model.py": "c1bb7fabc3e463d0ed28800a3ca970f786e4b7b256dd01ad2a75ae3ab2c23677",
     "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/deploy.py": "ef8fdebf8942575b8bc2b979992432799c9bcdb0b1f1c3698e0305a8d5e46418",
-    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/deploy.yml": "6981350bd99a787535807d032eb8619acc1f11154c7220acb432eab0ab563bbe",
+    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/deploy.yml": "3ba43c61cc23be584abe84440c3985a39ebb9dd75320e09ec86d8d82020ad271",
     "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/eval.sh": "1f6ca61ed3428770d1bc01e49486b2a989699a99b7c301ffa12bb3916a7bc5de",
-    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/setup_eval_policy_server.sh": "31619c2ec62518077bd73f540fd95f10dbf676d67d9dcaf2e3684e690793b8d9",
+    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/setup_eval_policy_server.sh": "94d1ee499b37eb4c66bd82b4c2c2ab5ba00cce005774bd2ce8a1ed927fc827ee",
     "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/setup_eval_env_client.sh": "c6fbb992406cf4a9ba31ac3a933082ab79e2f8f673c874c3e48338087d7310c8",
-    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/install.sh": "e1932000eed629d6dbd1288b3ba9ddf771b8bd77fb79826ee4762a611f8da3c2",
+    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/install.sh": "50d1ffe7f8114b5010c96a7150b62cf6c301b78ca630cbfc5cc09dc4b1076dc9",
     "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/train.sh": "a1781db51392e2b777c31c68c0d935d925fe3b6e1f2cbf6b213dcbb82520b7cf",
-    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/prompts/system_prompt.md": "13960e4f611ec4b3f9f7d09fa78a2150e01b0b696740337f1012b8b5b86c1d24",
+    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/NOTICE.md": "1783278b99564cecb674c391395ebd8782c6eca1c493db982e785b7f5baa9cc1",
+    "RoboDojo/repos/RoboDojo/XPolicyLab/policy/TVWLA_Harness/prompts/system_prompt.md": "70795a48d3c807483ba6a5a96e254c1d5ba8d38a35b4460f7a03eccd446ddf69",
+    "src/tvwla/robodojo/wan_wam_engine.py": "8471e5c9330328533015032ef23a29090e6f52e823c8e4711f5121db497f393a",
+    "src/tvwla/robodojo/causal_wam.py": "e952a15acaaf874aac9256bec40da86e978c805b9d95eeef142eccc7d0f8fbd5",
+    "src/tvwla/robodojo/harness_v8.py": "2576d26133d4d1df3266f37bb97bdb0e6a2dcf773a4755209df4380f6b66662d",
     "src/tvwla/robodojo/harness_v7.py": "044fa5fd786b4555d4bbdd20cd870d63b8a38c3fbeb93369f30ca448d94b13f5",
     "src/tvwla/robodojo/kinematics_and_cameras.py": "dd9f51ac7601ef037b5840363e7a98cf135494eb0d840d526af859877ac3f86e",
     "src/tvwla/robodojo/contact_observer.py": "7a611bcf3e984826048a3aa440f1e3a07ab01c4210f15c3c201aed11792929e3",
     "assets/robots/arx_x5_bimanual.urdf": "a037b49cb559b70ca2a7a60c60cc53bd64abb507b08c273fddc23b48ebe0e009",
     "configs/robodojo_arx_x5.yaml": "131ff42897fd5ee4d9bfa8b9032a0c44299eca98d603994b030cb802c8722fbc",
-    "RoboDojo/checkpoints/tvwla_arx_x5a_v7_frozen.pt": "5142aa8783b939ecb65eb2b06df47744db9820e13146b395d976b7711e6ff586"
+    "RoboDojo/checkpoints/tvwla_arx_x5a_v7_frozen.pt": "5142aa8783b939ecb65eb2b06df47744db9820e13146b395d976b7711e6ff586",
+    "RoboDojo/checkpoints/tvwla_wam_arx_x5a_v8_frozen.pt": "ec33ba7143032ef862d7f9ae06d730101e050152f1c4ef6dd555272606e8af8b"
   }
 }

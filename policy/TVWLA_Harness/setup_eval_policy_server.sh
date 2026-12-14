@@ -31,6 +31,8 @@ else
     PYTHON_BIN="python"
 fi
 
+export TOKENIZERS_PARALLELISM=false
+
 exec env \
     PYTHONWARNINGS=ignore::UserWarning \
     CUDA_VISIBLE_DEVICES="${policy_gpu_id}" \

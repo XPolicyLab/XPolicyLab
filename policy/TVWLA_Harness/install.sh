@@ -11,11 +11,12 @@ if [[ -z "${TVWLA_ROOT:-}" ]]; then
     fi
 fi
 
-echo "[TVWLA_Harness] Installing dependencies (TVWLA_ROOT=${TVWLA_ROOT})"
+echo "[TVWLA_Harness v9.0] Installing dependencies (TVWLA_ROOT=${TVWLA_ROOT})"
 python -m pip install --upgrade pip
-python -m pip install websockets msgpack msgpack-numpy pyyaml pillow numpy scipy torch dashscope pydantic python-dotenv h5py opencv-python-headless pyzmq matplotlib osqp
+python -m pip install websockets msgpack msgpack-numpy pyyaml pillow numpy scipy torch torchvision dashscope pydantic python-dotenv h5py opencv-python-headless pyzmq matplotlib osqp av pyarrow timm transformers einops safetensors huggingface_hub ftfy sentencepiece protobuf regex tqdm accelerate psutil
+python -m pip install --no-deps diffusers==0.36.0
 if [[ -f "${TVWLA_ROOT}/pyproject.toml" ]]; then
     python -m pip install -e "${TVWLA_ROOT}" --no-deps
 fi
 python -m pip check || true
-echo "[TVWLA_Harness] Installation complete."
+echo "[TVWLA_Harness v9.0] Installation complete."

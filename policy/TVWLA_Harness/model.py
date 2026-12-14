@@ -1,9 +1,9 @@
-"""XPolicyLab Model adapter for TVWLA-Harness v7.0 (runs inside the policy server).
+"""XPolicyLab Model adapter for TVWLA-Harness v9.0 (`Agent + 5B Wan-DynamicMoT WAM + 463k Tactile Reflex`).
 
-Strict XPolicyLab & RoboDojo compliance:
+Strict XPolicyLab & RoboDojo 2026-11-14 Protocol compliance:
   - Receives already-decoded RGB arrays from PolicyServer; performs zero image decoding or channel swaps.
   - Uses XPolicyLab.utils.process_data for robot action dimensions and schema validation.
-  - Strictly ignores task_name for routing (single frozen prompt, harness, skills, and checkpoint across all tasks).
+  - Strictly ignores task_name for routing (single frozen prompt, harness, skills, WAM checkpoint, and 463k tactile checkpoint across all tasks).
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def _resolve_tvwla_root(model_cfg: Dict[str, Any]) -> Path:
 
 
 class Model(ModelTemplate):
-    """Official XPolicyLab adapter wrapping TVWLAHarnessV7Agent."""
+    """Official XPolicyLab adapter wrapping TVWLAHarnessV9Agent (`Agent + 5B Wan-WAM + 463k Tactile Reflex`)."""
 
     def __init__(self, model_cfg: Dict[str, Any]) -> None:
         super().__init__()
@@ -62,48 +62,82 @@ class Model(ModelTemplate):
         if src_dir.is_dir() and str(src_dir) not in sys.path:
             sys.path.insert(0, str(src_dir))
 
-        from tvwla.robodojo.harness_v7 import TVWLAHarnessV7Agent  # noqa: E402
+        from tvwla.robodojo.harness_v8 import TVWLAHarnessV9Agent  # noqa: E402
 
         cfg_path = self.model_cfg.get("config_path") or (tvwla_root / "configs" / "robodojo_arx_x5.yaml")
         prompt_path = self.model_cfg.get("system_prompt_path") or (_HERE / "prompts" / "system_prompt.md")
 
-        # Resolve frozen checkpoint (explicit path, policy/TVWLA_Harness/checkpoints/, or RoboDojo/checkpoints/)
+        # 1. Resolve frozen 463,634-param tactile reflex checkpoint
         ckpt_path_cfg = self.model_cfg.get("checkpoint_path") or os.environ.get("TVWLA_CHECKPOINT_PATH")
         ckpt_name = str(self.model_cfg.get("ckpt_name") or "").strip()
-        resolved_ckpt: Optional[Path] = None
+        is_debug = os.environ.get("EVAL_ENV_TYPE", "").strip().lower() == "debug" or ckpt_name.lower() == "debug"
+
+        resolved_tactile_ckpt: Optional[Path] = None
         if ckpt_path_cfg:
-            resolved_ckpt = Path(str(ckpt_path_cfg)).expanduser().resolve()
-        elif ckpt_name and ckpt_name.lower() not in ("none", "debug", "default"):
-            candidates = [
-                Path(ckpt_name),
-                _HERE / "checkpoints" / ckpt_name / f"{ckpt_name}.pt",
-                _HERE / "checkpoints" / f"{ckpt_name}.pt",
-                tvwla_root / "RoboDojo" / "checkpoints" / f"{ckpt_name}.pt",
-                _HERE / "checkpoints" / "tvwla_arx_x5a_v7_frozen" / "tvwla_arx_x5a_v7_frozen.pt",
-                tvwla_root / "RoboDojo" / "checkpoints" / "tvwla_arx_x5a_v7_frozen.pt",
-            ]
-            for cand in candidates:
-                if cand.is_file():
-                    resolved_ckpt = cand.resolve()
-                    break
-            if resolved_ckpt is None:
-                raise FileNotFoundError(
-                    f"Requested checkpoint '{ckpt_name}' not found under {_HERE / 'checkpoints'} or {tvwla_root / 'RoboDojo' / 'checkpoints'}"
-                )
+            resolved_tactile_ckpt = Path(str(ckpt_path_cfg)).expanduser().resolve()
         else:
-            for cand in (
+            tactile_cands = [
                 _HERE / "checkpoints" / "tvwla_arx_x5a_v7_frozen" / "tvwla_arx_x5a_v7_frozen.pt",
+                _HERE / "checkpoints" / "tvwla_arx_x5a_v9_frozen" / "tvwla_arx_x5a_v7_frozen.pt",
                 tvwla_root / "RoboDojo" / "checkpoints" / "tvwla_arx_x5a_v7_frozen.pt",
-            ):
+                _HERE / "checkpoints" / ckpt_name / "tvwla_arx_x5a_v7_frozen.pt",
+            ]
+            for cand in tactile_cands:
                 if cand.is_file():
-                    resolved_ckpt = cand.resolve()
+                    resolved_tactile_ckpt = cand.resolve()
                     break
 
-        # In XPolicyLab debug smoke runs (`EVAL_ENV_TYPE=debug` or `TVWLA_USE_VLM=0`), run offline deterministic hold
+        # 2A. Resolve primary pretrained 5B Wan-DynamicMoT WAM checkpoint directory (Apache-2.0)
+        resolved_wan_dir: Optional[Path] = None
+        if not is_debug and os.environ.get("TVWLA_DISABLE_WAN_WAM", "").strip().lower() not in ("1", "true", "yes"):
+            wan_explicit = self.model_cfg.get("wan_wam_dir") or os.environ.get("TVWLA_WAN_WAM_DIR")
+            wan_cands: List[Path] = []
+            if wan_explicit:
+                wan_cands.append(Path(str(wan_explicit)).expanduser())
+            if ckpt_name:
+                wan_cands.append(_HERE / "checkpoints" / ckpt_name)
+                wan_cands.append(_HERE / "checkpoints" / ckpt_name / "GigaBrain-0.8-WAM-RoboDojo-Sim")
+            wan_cands.extend(
+                [
+                    _HERE / "checkpoints" / "tvwla_arx_x5a_v9_frozen",
+                    _HERE / "checkpoints" / "tvwla_arx_x5a_v9_frozen" / "GigaBrain-0.8-WAM-RoboDojo-Sim",
+                    _HERE / "checkpoints" / "GigaBrain-0.8-WAM-RoboDojo-Sim",
+                    tvwla_root / "RoboDojo" / "checkpoints" / "GigaBrain-0.8-WAM-RoboDojo-Sim",
+                ]
+            )
+            for wc in wan_cands:
+                if (wc / "config.yaml").is_file():
+                    resolved_wan_dir = wc.resolve()
+                    break
+
+        # 2B. Fallback unified Causal WAM checkpoint (`tvwla_wam_arx_x5a_v8_frozen.pt`) if 5B Wan-WAM is absent
+        resolved_wam_ckpt: Optional[Path] = None
+        if not is_debug and resolved_wan_dir is None:
+            wam_explicit = self.model_cfg.get("wam_checkpoint_path") or os.environ.get("TVWLA_WAM_CHECKPOINT_PATH")
+            if wam_explicit and Path(str(wam_explicit)).expanduser().is_file():
+                resolved_wam_ckpt = Path(str(wam_explicit)).expanduser().resolve()
+            else:
+                wam_cands = [
+                    _HERE / "checkpoints" / ckpt_name / f"{ckpt_name}.pt",
+                    _HERE / "checkpoints" / ckpt_name / "tvwla_wam_arx_x5a_v8_frozen.pt",
+                    _HERE / "checkpoints" / "tvwla_arx_x5a_v8_frozen" / "tvwla_wam_arx_x5a_v8_frozen.pt",
+                    tvwla_root / "RoboDojo" / "checkpoints" / "tvwla_wam_arx_x5a_v8_frozen.pt",
+                    tvwla_root / "RoboDojo" / "checkpoints" / f"{ckpt_name}.pt",
+                ]
+                for cand in wam_cands:
+                    if cand.is_file() and cand.name != "tvwla_arx_x5a_v7_frozen.pt":
+                        resolved_wam_ckpt = cand.resolve()
+                        break
+
+        if not is_debug and resolved_tactile_ckpt is None and resolved_wan_dir is None and resolved_wam_ckpt is None:
+            raise FileNotFoundError(
+                f"No TVWLA frozen checkpoint found for '{ckpt_name}' under {_HERE / 'checkpoints'} or {tvwla_root / 'RoboDojo' / 'checkpoints'}"
+            )
+
         env_use_vlm = os.environ.get("TVWLA_USE_VLM")
         if env_use_vlm is not None:
             use_vlm = env_use_vlm.strip().lower() not in ("0", "false", "no")
-        elif os.environ.get("EVAL_ENV_TYPE", "").strip().lower() == "debug" or ckpt_name.lower() == "debug":
+        elif is_debug:
             use_vlm = False
         else:
             use_vlm = bool(self.model_cfg.get("use_vlm", True))
@@ -112,22 +146,32 @@ class Model(ModelTemplate):
         if not use_vlm:
             non_blocking = False
 
-        self.agent = TVWLAHarnessV7Agent(
+        seed_val = int(self.model_cfg.get("seed") or 0)
+        wan_base_seed = int(os.environ.get("GWP_POLICY_SEED") or (42 + 1000 * seed_val))
+
+        self.agent = TVWLAHarnessV9Agent(
             config_path=cfg_path,
-            checkpoint_path=resolved_ckpt,
+            checkpoint_path=resolved_tactile_ckpt,
+            wam_checkpoint_path=resolved_wam_ckpt,
+            wan_wam_dir=resolved_wan_dir,
+            wan_wam_runtime_root=_HERE / "wan_wam_runtime",
+            wan_base_seed=wan_base_seed,
             system_prompt_path=prompt_path,
             use_vlm=use_vlm,
             non_blocking_wait=non_blocking,
-            micro_chunk_steps=int(self.model_cfg.get("micro_chunk_steps", 2)),
-            max_vlm_turns=int(self.model_cfg.get("max_vlm_turns", 32)),
+            micro_chunk_steps=int(self.model_cfg.get("micro_chunk_steps", 4)),
+            wam_micro_chunk_steps=int(self.model_cfg.get("wam_micro_chunk_steps", 8)),
+            wam_replan_steps=int(self.model_cfg.get("wam_replan_steps", 8)),
+            max_vlm_turns=int(self.model_cfg.get("max_vlm_turns", 24)),
             enable_ppo_residual=bool(self.model_cfg.get("enable_ppo_residual", True)),
             residual_pos_scale_m=float(self.model_cfg.get("residual_pos_scale_m", 0.005)),
             save_debug_dir=self.model_cfg.get("save_debug_dir") or os.environ.get("TVWLA_DEBUG_DIR"),
         )
         print(
-            f"[TVWLA_Harness] Initialized (env_cfg={self.env_cfg_type}, action_type={self.action_type}, "
-            f"use_vlm={use_vlm}, params={self.agent.trainable_param_count:,}, "
-            f"ckpt={self.agent.checkpoint_path}, prompt_sha256={self.agent.system_prompt_sha256[:12]})",
+            f"[TVWLA_Harness v9.0] Initialized (env_cfg={self.env_cfg_type}, action_type={self.action_type}, "
+            f"use_vlm={use_vlm}, tactile_params={self.agent.tactile_param_count:,}, "
+            f"wan_5b_loaded={self.agent.wan_wam is not None}, wam_params={self.agent.wam_param_count:,}, "
+            f"wam_ckpt={self.agent.wam_checkpoint_path}, prompt_sha256={self.agent.system_prompt_sha256[:12]})",
             flush=True,
         )
 
@@ -145,7 +189,6 @@ class Model(ModelTemplate):
         if actions and isinstance(actions[0], dict):
             if actions[0].get("tvwla_wait") or actions[0].get("tvwla_finish"):
                 return actions
-        # Ensure output keys strictly match XPolicyLab robot schema
         validated: List[Dict[str, np.ndarray]] = []
         for step in actions:
             validated.append(
