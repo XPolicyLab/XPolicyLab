@@ -1,0 +1,25 @@
+policy_name: HWM0
+protocol: ws
+host: 127.0.0.1
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: ee
+gpu_id: null
+eval_batch: true
+# Policy server: joint denoising with separate video and action schedules.
+num_inference_steps: 10
+video_flow_shift: 2.8
+action_flow_shift: 5.0
+inference_batch_size: 8
+# Executed 25 Hz controls per prediction (1–40); sent to the client at reset.
+replan_steps: 32
+# RoboDojo client: X5 IK filtering, gripper compensation and closed-gripper Z bias.
+ik_guard: true
+# RoboTwin Joint12: guidance is 1 in both branches and denoising uses 20 steps.
+robotwin_num_inference_steps: 20
+# Execute odd-indexed 30 Hz predictions as 24 controls at 15 Hz.
+robotwin_replan_steps: 24
