@@ -1,0 +1,11 @@
+# Core runtime dependencies (default attn_implementation='sdpa').
+# Optional: install `flash-attn` separately if setting attn_implementation='flash_attention_2'.
+torch>=2.5.0
+torchvision>=0.20.0
+transformers==5.2.0
+diffusers==0.36.0
+safetensors>=0.4.5
+numpy>=1.26.0
+scipy>=1.11.0
+pillow>=10.0.0
+pyyaml>=6.0

@@ -1,0 +1,162 @@
+"""Interleaved cross-attention / self-attention DiT for the flow-matching action head."""
+from __future__ import annotations
+
+import torch
+from diffusers.models.attention import Attention, FeedForward
+from diffusers.models.embeddings import SinusoidalPositionalEmbedding, TimestepEmbedding, Timesteps
+from torch import nn
+
+
+class DenoiseTimeEmbedding(nn.Module):
+    def __init__(self, embedding_dim: int) -> None:
+        super().__init__()
+        self.time_proj = Timesteps(num_channels=256, flip_sin_to_cos=True, downscale_freq_shift=1)
+        self.timestep_embedder = TimestepEmbedding(in_channels=256, time_embed_dim=embedding_dim)
+
+    def forward(self, step: torch.Tensor) -> torch.Tensor:
+        weight_dtype = self.timestep_embedder.linear_1.weight.dtype
+        channels = self.time_proj(step).to(weight_dtype)
+        return self.timestep_embedder(channels)
+
+
+class TimeModulatedNorm(nn.Module):
+    def __init__(self, embedding_dim: int, norm_elementwise_affine: bool = False, norm_eps: float = 1e-5) -> None:
+        super().__init__()
+        self.silu = nn.SiLU()
+        self.linear = nn.Linear(embedding_dim, embedding_dim * 2)
+        self.norm = nn.LayerNorm(embedding_dim, norm_eps, norm_elementwise_affine)
+
+    def forward(self, hidden: torch.Tensor, time_emb: torch.Tensor) -> torch.Tensor:
+        gain, bias = self.linear(self.silu(time_emb)).chunk(2, dim=1)
+        return self.norm(hidden) * (1.0 + gain[:, None]) + bias[:, None]
+
+
+class DiTBlock(nn.Module):
+    def __init__(
+        self,
+        width: int,
+        heads: int,
+        head_dim: int,
+        context_dim: int | None = None,
+        activation_fn: str = "geglu",
+        attention_bias: bool = False,
+        upcast_attention: bool = False,
+        norm_elementwise_affine: bool = True,
+        norm_type: str = "layer_norm",
+        norm_eps: float = 1e-5,
+        positional_embeddings: str | None = None,
+        max_positions: int | None = None,
+    ) -> None:
+        super().__init__()
+        self.time_modulated = norm_type == "ada_norm"
+        self.pos_embed = (
+            SinusoidalPositionalEmbedding(width, max_seq_length=max_positions)
+            if positional_embeddings == "sinusoidal"
+            else None
+        )
+        self.norm1 = (
+            TimeModulatedNorm(width)
+            if self.time_modulated
+            else nn.LayerNorm(width, elementwise_affine=norm_elementwise_affine, eps=norm_eps)
+        )
+        self.attn1 = Attention(
+            query_dim=width,
+            cross_attention_dim=context_dim,
+            heads=heads,
+            dim_head=head_dim,
+            bias=attention_bias,
+            upcast_attention=upcast_attention,
+        )
+        self.norm3 = nn.LayerNorm(width, norm_eps, norm_elementwise_affine)
+        self.ff = FeedForward(width, activation_fn=activation_fn)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        time_emb: torch.Tensor,
+        encoder_hidden_states: torch.Tensor | None = None,
+        encoder_attention_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        normed = self.norm1(hidden_states, time_emb) if self.time_modulated else self.norm1(hidden_states)
+        if self.pos_embed is not None:
+            normed = self.pos_embed(normed)
+        update = self.attn1(
+            normed,
+            encoder_hidden_states=encoder_hidden_states,
+            attention_mask=encoder_attention_mask,
+        )
+        residual = update + hidden_states
+        return self.ff(self.norm3(residual)) + residual
+
+
+class DiT(nn.Module):
+    def __init__(
+        self,
+        num_attention_heads: int = 16,
+        attention_head_dim: int = 64,
+        output_dim: int = 1024,
+        num_layers: int = 16,
+        attention_bias: bool = True,
+        activation_fn: str = "gelu-approximate",
+        upcast_attention: bool = False,
+        norm_type: str = "ada_norm",
+        norm_elementwise_affine: bool = False,
+        norm_eps: float = 1e-5,
+        max_num_positional_embeddings: int = 512,
+        positional_embeddings: str | None = None,
+        interleave_self_attention: bool = True,
+        cross_attention_dim: int | None = 1024,
+    ) -> None:
+        super().__init__()
+        self.interleave_self_attention = interleave_self_attention
+        self.inner_dim = num_attention_heads * attention_head_dim
+        self.timestep_encoder = DenoiseTimeEmbedding(embedding_dim=self.inner_dim)
+        block_options = dict(
+            activation_fn=activation_fn,
+            attention_bias=attention_bias,
+            upcast_attention=upcast_attention,
+            norm_type=norm_type,
+            norm_elementwise_affine=norm_elementwise_affine,
+            norm_eps=norm_eps,
+            positional_embeddings=positional_embeddings,
+            max_positions=max_num_positional_embeddings,
+        )
+        self.transformer_blocks = nn.ModuleList(
+            DiTBlock(
+                self.inner_dim,
+                num_attention_heads,
+                attention_head_dim,
+                context_dim=None if self.is_self_attention_block(idx) else cross_attention_dim,
+                **block_options,
+            )
+            for idx in range(num_layers)
+        )
+
+    def is_self_attention_block(self, idx: int) -> bool:
+        return self.interleave_self_attention and idx % 2 == 1
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        encoder_hidden_states: list[torch.Tensor | None],
+        timestep: torch.Tensor,
+        encoder_attention_mask: torch.Tensor | None = None,
+        self_attention_mask: torch.Tensor | None = None,
+        time_condition: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        time_emb = self.timestep_encoder(timestep)
+        if time_condition is not None:
+            time_emb = time_emb + time_condition.to(time_emb.dtype)
+        states = hidden_states.contiguous()
+        for idx, block in enumerate(self.transformer_blocks):
+            if self.is_self_attention_block(idx):
+                states = block(states, time_emb, encoder_attention_mask=self_attention_mask)
+            else:
+                context = encoder_hidden_states[idx].contiguous()
+                states = block(
+                    states,
+                    time_emb,
+                    encoder_hidden_states=context,
+                    encoder_attention_mask=encoder_attention_mask,
+                )
+        return states
