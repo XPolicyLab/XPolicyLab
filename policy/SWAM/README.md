@@ -1,12 +1,12 @@
 # SWAM: RoboTwin EEF post-training and evaluation
 
-**Contributor:** SWAM team | **Paper:** [SWAM](https://arxiv.org/abs/2611.12870) | **Original code:** [shaaaaron/SWAM](https://github.com/shaaaaron/SWAM)
+**Contributor:** SWAM team | **Paper:** SWAM: Scaling World Action Models with Cross-Modal Alignment | **arXiv:** [2611.12870](https://arxiv.org/abs/2611.12870) | **Original code:** [shaaaaron/SWAM](https://github.com/shaaaaron/SWAM)
 
 Post-train from the public SWAM pretrain weights or evaluate the released **12k
 checkpoint**. Supports Aloha-AgileX, absolute 16D EEF actions (`ee`) and one
-environment per server. See the [XPolicyLab README](../../README.md) for shared
-conventions and the [RoboTwin leaderboard](https://robotwin-platform.github.io/leaderboard)
-for official entries.
+environment per server.
+
+Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -196,6 +196,8 @@ SWAM_NNODES=1 MICRO_BATCH_SIZE=1 GLOBAL_BATCH_SIZE=8 MAX_STEPS=1 \
 ```
 
 ## Paper results
+
+For official RoboTwin entries, see the [RoboTwin leaderboard](https://robotwin-platform.github.io/leaderboard).
 
 [Per-task success rates](results.csv) from the SWAM paper, 100 trials per
 task and setting across 50 tasks. These are author-reported results, separate
