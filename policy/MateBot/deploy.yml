@@ -1,0 +1,19 @@
+policy_name: MateBot
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: null
+gpu_id: null
+eval_batch: false
+driver: astra
+# Legacy bridge context mode. Astra receives the official detailed instruction only.
+mode: C0
+# Seconds get_action waits for the external agent to write actions.json.
+wait_s: 900
+# Evaluator-side get_action wait; above wait_s so the client outlives one agent turn.
+request_timeout_s: 3700
