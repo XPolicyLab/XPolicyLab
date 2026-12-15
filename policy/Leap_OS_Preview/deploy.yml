@@ -1,0 +1,14 @@
+policy_name: Leap_OS_Preview
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: true
+
+rd_port: 29100     # tools/server.py
