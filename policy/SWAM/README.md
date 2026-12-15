@@ -184,9 +184,16 @@ statically checked. On 2026-11-28, direct loading of the original local 12k chec
 passed GPU evaluation on `adjust_bottle`: clean 2/2, randomized 2/2.
 The same server handled all four episodes, including startup warmup, continuation
 and episode resets. The training entry was checked through configuration resolution
-and a CPU data batch. On four 48 GB RTX 4090s, backward ran out of memory
-with micro batch 1 at both global batch 128 and 4. The optimizer step and
-checkpoint export remain unverified in this adapter.
+and a CPU data batch. A single-node smoke test on eight 48 GB RTX 4090s
+completed one optimizer step and exported seven BF16 evaluation shards.
+Four such GPUs ran out of memory during backward at micro batch 1 (global
+batch 128 and 4). To repeat the smoke test on a dedicated eight-GPU Ray head
+without a second node:
+
+```bash
+SWAM_NNODES=1 MICRO_BATCH_SIZE=1 GLOBAL_BATCH_SIZE=8 MAX_STEPS=1 \
+    bash train.sh RoboTwin smoke8 aloha_agilex ee 42 0,1,2,3,4,5,6,7
+```
 
 ## Paper results
 
