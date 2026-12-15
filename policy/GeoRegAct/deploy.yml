@@ -1,0 +1,14 @@
+policy_name: GeoRegAct
+protocol: ws
+host: 127.0.0.1
+port: null
+bench_name: RoboDojo_real
+task_name: make_bread
+ckpt_name: null
+env_cfg_type: arx_x5
+seed: 0
+action_type: ee
+gpu_id: null
+eval_batch: false
+ws_ping_interval_s: 50
+ws_ping_timeout_s: 120
