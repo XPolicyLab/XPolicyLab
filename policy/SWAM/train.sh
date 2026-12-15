@@ -15,6 +15,7 @@ export SWAM_DATA_ROOT=${SWAM_DATA_ROOT:-"$here/data/lerobot_robotwin_eef_clean_5
 : "${SWAM_TOKENIZER_PATH:?}" "${SWAM_WAN_PATH:?}" "${SWAM_IMAGE_ENCODER_PATH:?}"
 nodes=${SWAM_NNODES:-2}
 micro=${MICRO_BATCH_SIZE:-8}
+global=${GLOBAL_BATCH_SIZE:-128}
 steps=${MAX_STEPS:-12000}
 IFS=, read -ra devices <<< "$6"
 if [[ $(printf '%s\n' "${devices[@]}" | sort -nu | wc -l) != ${#devices[@]} ]]; then
@@ -22,8 +23,9 @@ if [[ $(printf '%s\n' "${devices[@]}" | sort -nu | wc -l) != ${#devices[@]} ]]; 
     exit 1
 fi
 if [[ ! $nodes =~ ^[1-9][0-9]*$ || ! $micro =~ ^[1-9][0-9]*$ ||
-      ! $steps =~ ^[1-9][0-9]*$ ]] || (( 128 % (nodes * ${#devices[@]} * micro) )); then
-    echo "Use positive counts with nodes * GPUs per node * micro batch dividing 128." >&2
+      ! $steps =~ ^[1-9][0-9]*$ || ! $global =~ ^[1-9][0-9]*$ ]] ||
+      (( global % (nodes * ${#devices[@]} * micro) )); then
+    echo "Use positive counts with nodes * GPUs per node * micro batch dividing global batch." >&2
     exit 1
 fi
 dim=$(bash "$here/../../utils/get_action_dim.sh" "$here/../../.." "$3" "$4")
@@ -39,13 +41,21 @@ cd "$SWAM_ROOT/.."
 export PYTHONPATH="$SWAM_ROOT:$PWD/dmuon:$PWD:${PYTHONPATH:-}"
 export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 sharding=hybrid_shard
-if (( nodes == 1 )); then sharding=full_shard; fi
+# RLinf discovers physical GPU ranks even when Ray advertises fewer GPUs.
+if (( nodes == 1 )); then
+    sharding=full_shard
+    placement=$6
+else
+    [[ $6 == 0,1,2,3,4,5,6,7 ]] || { echo "Multi-node runs require dedicated 8-GPU nodes" >&2; exit 1; }
+    placement="0-$((nodes * 8 - 1))"
+fi
 logs="$here/checkpoints/training"
 output="$here/checkpoints/$run"
 args=(
     --config-name posttrain_dmuon
+    "cluster.component_placement.actor='$placement'"
     "cluster.num_nodes=$nodes" "actor.seed=$5"
-    "actor.micro_batch_size=$micro" actor.global_batch_size=128
+    "actor.micro_batch_size=$micro" "actor.global_batch_size=$global"
     "actor.fsdp_config.sharding_strategy=$sharding"
     "runner.max_steps=$steps" "runner.save_interval=$steps" "runner.save_start_step=$steps"
     "runner.logger.log_path=$logs" "runner.logger.experiment_name=$run"

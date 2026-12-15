@@ -120,7 +120,10 @@ bash train.sh RoboTwin swam aloha_agilex ee 42 0,1,2,3,4,5,6,7
 
 The driver calls SWAM's `train_vla_sft.py` and exports the final checkpoint
 with its native converter. It does not manage the Ray lifecycle. Use a fresh
-run label; `SWAM_NNODES`, `MICRO_BATCH_SIZE` and `MAX_STEPS` override the defaults.
+run label; `SWAM_NNODES`, `MICRO_BATCH_SIZE`, `GLOBAL_BATCH_SIZE` and `MAX_STEPS`
+override the defaults. Multi-node runs require dedicated 8-GPU nodes.
+For a single node, pass ascending physical GPU IDs; the driver pins RLinf
+workers to those IDs explicitly.
 For this example, set `SWAM_MODEL_PATH=$PWD/checkpoints/RoboTwin-swam-aloha_agilex-ee-42`
 to evaluate the export. Raw training logs and weights remain in `checkpoints/training/`.
 
@@ -181,7 +184,9 @@ statically checked. On 2026-11-28, direct loading of the original local 12k chec
 passed GPU evaluation on `adjust_bottle`: clean 2/2, randomized 2/2.
 The same server handled all four episodes, including startup warmup, continuation
 and episode resets. The training entry was checked through configuration resolution
-and a CPU data batch; no GPU training step was run as part of the adapter checks.
+and a CPU data batch. On four 48 GB RTX 4090s, backward ran out of memory
+with micro batch 1 at both global batch 128 and 4. The optimizer step and
+checkpoint export remain unverified in this adapter.
 
 ## Paper results
 
