@@ -96,15 +96,15 @@ Beyond the shared XPolicyLab fields (`policy_name`, `protocol`, `host`, `port`, 
 
 | Key | Default | Role |
 | --- | --- | --- |
-| `agent.model` | `gpt-6.2-sol` | API model identifier used by `AgentConfig`. |
-| `agent.reasoning_effort` | `xhigh` | Shared reasoning effort passed to the provider runtime. |
+| `agent.model` | `gpt-6.3-astra` | API model identifier used by `AgentConfig` (model-agnostic: update alongside `freeze.api_model_id` to evaluate any newer model without modifying `LongRua-Mech`). |
+| `agent.reasoning_effort` | `high` | Shared reasoning effort passed to the provider runtime. |
 | `agent.runtime` | `codex` | Episode runtime (`codex`, `openai`, `claude`, or `dsh`). |
 | `agent.builtin_spine` | `true` | Exposes generic acquisition/transfer spine bindings (`longmech.mechanisms.spine`). |
 | `agent.spine_policy` | `preconditioned` | Prompt routing policy (`preconditioned`, `strict`, or `none`). |
 | `agent.enable_servo_tools` | `true` | Enables unified native-action-rate contact servo (`serve`). |
 | `agent.host_guards` | `false` | Default `host_guards` setting (`false` in `freeze08`); opt in to binding `PlacementGuard` via `host_guards: true` or `LONGMECH_RELEASE_GUARD=1` (and `LONGMECH_ADVISORY_GUARDS=1` for advisory logging). |
 | `agent.enable_refinement` | `true` | Enables read-only multi-view local wrist target refinement (recorded as `shadow-only` telemetry in `freeze08` without mutating control targets). |
-| `freeze.*` | submission lock | Snapshot pinning env (`LONGMECH_MODEL_SNAPSHOT`), SAM 3 asset SHA-256 verification, and deterministic `pinned_env`. |
+| `freeze.*` | submission lock | Snapshot pinning env (`LONGMECH_MODEL_SNAPSHOT`), model-agnostic `agent.model == freeze.api_model_id` lock, SAM 3 asset SHA-256 verification, and deterministic `pinned_env`. |
 
 ### Supported model runtimes
 

@@ -15,8 +15,8 @@ seed: null
 gpu_id: null
 eval_batch: false
 agent:
-  model: gpt-6.2-sol
-  reasoning_effort: xhigh
+  model: gpt-6.3-astra
+  reasoning_effort: high
   runtime: codex
   builtin_spine: true
   spine_policy: preconditioned
@@ -25,10 +25,10 @@ agent:
   enable_refinement: true
 freeze:
   profile_role: submission
-  api_model_id: gpt-6.2-sol
+  api_model_id: gpt-6.3-astra
   model_snapshot: "${LONGMECH_MODEL_SNAPSHOT}"
   model_snapshot_env: LONGMECH_MODEL_SNAPSHOT
-  reasoning_effort: xhigh
+  reasoning_effort: high
   sam3_asset_id: "facebook/sam3:sam3.pt"
   sam3_checkpoint_path: checkpoints/sam3.pt
   sam3_checkpoint_sha256: 9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e
