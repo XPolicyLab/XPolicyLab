@@ -1,3 +1,5 @@
 __pycache__/
 _robotwin_eval_runtime/
 checkpoints/
+upstream/
+data/

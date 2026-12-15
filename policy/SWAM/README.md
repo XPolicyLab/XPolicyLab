@@ -1,30 +1,35 @@
-# SWAM — RoboTwin EEF evaluation
+# SWAM: RoboTwin EEF post-training and evaluation
 
 **Contributor:** SWAM team | **Paper:** [SWAM](https://arxiv.org/abs/2611.12870) | **Original code:** [shaaaaron/SWAM](https://github.com/shaaaaron/SWAM)
 
-Eval-only adapter for the public **12k RoboTwin posttrain checkpoint**, trained on
-50 clean demonstrations per task across 50 tasks. Supports native Aloha-AgileX,
-absolute 16D EEF actions (`ee`), and one environment at a time.
-Shared conventions: [XPolicyLab README](../../README.md).
+Post-train from the public SWAM pretrain weights or evaluate the released **12k
+checkpoint**. Supports Aloha-AgileX, absolute 16D EEF actions (`ee`) and one
+environment per server. See the [XPolicyLab README](../../README.md) for shared
+conventions and the [RoboTwin leaderboard](https://robotwin-platform.github.io/leaderboard)
+for official entries.
 
 ## Installation
 
-Prepare [SWAM's model environment](https://github.com/shaaaaron/SWAM/blob/7d5bc85ec086b9a7fc4bfe407b2c7e0ea1606dbc/docs/SETUP.md) and
-[RoboTwin's simulator environment and assets](https://robotwin-platform.github.io/doc/usage/robotwin-install.html). Use separate
-Python environments; compatible existing environments can be reused.
-Use an XPolicyLab checkout **containing this adapter** at `$ROBOTWIN_ROOT/XPolicyLab`
-(the PR branch or a merged revision, not the unmodified base commit).
-
-Download the upstream model source if it is not already available:
+Start with this checkout at `$ROBOTWIN_ROOT/XPolicyLab`. Run all commands from
+`policy/SWAM` and use absolute paths. To reuse a clean pinned checkout, set
+`SWAM_ROOT` to its `dreamzero/` directory before running the script.
 ```bash
-git clone https://github.com/shaaaaron/SWAM.git
-git -C SWAM checkout 7d5bc85ec086b9a7fc4bfe407b2c7e0ea1606dbc
-export SWAM_ROOT="$(pwd)/SWAM/dreamzero"
 export ROBOTWIN_ROOT=/path/to/RoboTwin
+cd "$ROBOTWIN_ROOT/XPolicyLab/policy/SWAM"
+bash install.sh --source-only
+export SWAM_ROOT="${SWAM_ROOT:-$PWD/upstream/dreamzero}"
+```
+
+Follow [SWAM setup](https://github.com/shaaaaron/SWAM/blob/7d5bc85ec086b9a7fc4bfe407b2c7e0ea1606dbc/docs/SETUP.md#1-training-environment)
+from `$SWAM_ROOT/..` (Linux, Python 3.11.14, FFmpeg with AV1). Evaluation also
+requires a separate [RoboTwin installation](https://robotwin-platform.github.io/doc/usage/robotwin-install.html)
+and assets. Return to `policy/SWAM`:
+
+```bash
 export POLICY_ENV=/path/to/swam-env
 export ROBOTWIN_ENV=/path/to/robotwin-env
-cd "$ROBOTWIN_ROOT/XPolicyLab/policy/SWAM"
 PYTHON_BIN="$POLICY_ENV/bin/python" bash install.sh
+# Evaluation only:
 PYTHON_BIN="$ROBOTWIN_ENV/bin/python" bash install.sh
 ```
 
@@ -40,7 +45,9 @@ The download script pins this revision, including `experiment_cfg/conf.yaml`.
 Reuse existing files; otherwise download the checkpoint and base components:
 ```bash
 export PATH="$POLICY_ENV/bin:$PATH"
-bash download_checkpoint.sh /path/to/models/SWAM
+# Choose the stage(s) needed:
+bash download_checkpoint.sh /path/to/models/SWAM pretrain
+bash download_checkpoint.sh /path/to/models/SWAM posttrain
 hf download Wan-AI/Wan2.2-TI2V-5B \
   --local-dir /path/to/models/Wan2.2-TI2V-5B
 hf download google/umt5-xxl --include '*token*' '*.json' 'spiece.model' \
@@ -52,8 +59,9 @@ hf download Wan-AI/Wan2.1-I2V-14B-480P \
 
 These commands require `huggingface_hub` and the `hf` CLI in the model environment.
 Wan2.2 supplies the VAE and UMT5 text encoder; the Wan2.1 file is the CLIP image encoder.
-Set the paths for evaluation:
+Set the first path for training, the second for evaluation, and the remaining three for both:
 ```bash
+export SWAM_PRETRAIN_PATH=/path/to/models/SWAM/pretrain
 export SWAM_MODEL_PATH=/path/to/models/SWAM/posttrain
 export SWAM_WAN_PATH=/path/to/models/Wan2.2-TI2V-5B
 export SWAM_TOKENIZER_PATH=/path/to/models/umt5-xxl
@@ -66,14 +74,55 @@ A complete existing local 12k checkpoint can be used with the same path settings
 
 ## Data Processing
 
-The XPolicyLab data-processing entry point is not included in this eval-only adapter.
-No training data is required for evaluation.
+Use the [SWAM-Posttrain release](https://huggingface.co/datasets/FreDERicia/SWAM-Posttrain/tree/38a0cca07253dd64cb5a27dc29448f4c71dadbff)
+instead of the default joint-space export. It uses LeRobot v2.1 keys with **16D
+absolute EEF** state and action values, three RGB views and one directory per
+task. The loader reads `meta/tasks_v1.jsonl` and the supplied exclusion lists
+(2,500 clean episodes across 50 tasks, 2,484 eligible). No HDF5 conversion is needed.
+
+```bash
+export SWAM_DATA_ROOT="$PWD/data/lerobot_robotwin_eef_clean_50"
+bash process_data.sh RoboTwin swam aloha_agilex ee
+```
+
+The script downloads and extracts the pinned dataset only if the root is absent.
+Set it to an existing extracted dataset to validate it in place. The checkpoint
+label is accepted for CLI compatibility; all runs share the same dataset.
+Evaluation alone needs no training data.
 
 ## Training
 
-Upstream SWAM training code is public. XPolicyLab-specific data and training entry
-points are planned by **2026-12-30**; this eval-only arrangement must be disclosed
-to maintainers when submitting the PR.
+The released recipe uses DMuon, 2 nodes with 8 GPUs each, micro batch 8,
+global batch 128, seed 42 and 12,000 steps. Use identical absolute paths on
+each node, including the shared checkout and output directory. Check the assets
+and resolve the upstream Hydra config without starting Ray or training:
+
+```bash
+bash train.sh RoboTwin swam aloha_agilex ee 42 0,1,2,3,4,5,6,7 --check
+```
+
+Use a **dedicated** Ray cluster. Activate the model environment on each node,
+set the same paths as above and replace the head IP below. The GPU list in
+`train.sh` must match the GPUs exposed when Ray starts on each node.
+
+```bash
+export HEAD_IP=10.0.0.1
+export RAY_ADDRESS="$HEAD_IP:6379"
+export CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
+export PYTHONPATH="$SWAM_ROOT:$SWAM_ROOT/../dmuon:$SWAM_ROOT/..:${PYTHONPATH:-}"
+# Head only:
+ray start --head --node-ip-address="$HEAD_IP" --port=6379 --num-gpus=8
+# Second node only:
+ray start --address="$RAY_ADDRESS" --num-gpus=8
+# Once both nodes have joined, on the head only:
+bash train.sh RoboTwin swam aloha_agilex ee 42 0,1,2,3,4,5,6,7
+```
+
+The driver calls SWAM's `train_vla_sft.py` and exports the final checkpoint
+with its native converter. It does not manage the Ray lifecycle. Use a fresh
+run label; `SWAM_NNODES`, `MICRO_BATCH_SIZE` and `MAX_STEPS` override the defaults.
+For this example, set `SWAM_MODEL_PATH=$PWD/checkpoints/RoboTwin-swam-aloha_agilex-ee-42`
+to evaluate the export. Raw training logs and weights remain in `checkpoints/training/`.
 
 ## Evaluation
 
@@ -131,4 +180,15 @@ Existing environments passed integration smoke tests; fresh installation steps w
 statically checked. On 2026-11-28, direct loading of the original local 12k checkpoint
 passed GPU evaluation on `adjust_bottle`: clean 2/2, randomized 2/2.
 The same server handled all four episodes, including startup warmup, continuation
-and episode resets. No full 50-task leaderboard result is claimed.
+and episode resets. The training entry was checked through configuration resolution
+and a CPU data batch; no GPU training step was run as part of the adapter checks.
+
+## Paper results
+
+[Per-task success rates](results.csv) from the SWAM paper, 100 trials per
+task and setting across 50 tasks. These are author-reported results, separate
+from the adapter smoke tests and any independent leaderboard evaluation.
+
+| Easy (clean) | Hard (randomized) | Mean |
+|---:|---:|---:|
+| 89.04% | 63.72% | 76.38% |
