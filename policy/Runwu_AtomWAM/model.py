@@ -141,19 +141,14 @@ class Model(ModelTemplate):
         self.replan_steps = int(model_cfg.get("replan_steps") or 8)
         self.num_inference_steps = int(model_cfg.get("num_inference_steps") or 10)
         self.shift = float(model_cfg.get("shift") or 5.0)
-        self.planner_interval = int(model_cfg.get("planner_interval") or 24)
-        self.refresh_every_calls = max(1, int(round(float(self.planner_interval) / float(self.replan_steps))))
-        self.planner_confirm_k = int(model_cfg.get("planner_confirm_k") or 2)
         self.seed = int(model_cfg.get("seed") or 0)
         self.input_color_order = str(model_cfg.get("input_color_order") or "rgb").lower()
+        self.require_t0_fullres = _as_bool(model_cfg.get("require_t0_fullres"), True)
         self.default_instruction = str(model_cfg.get("default_instruction") or "")
 
         ckpt_dir = _resolve_wam_checkpoint(model_cfg)
         qwen_dir = _resolve_asset_path(model_cfg.get("qwen_vl_path"), "RUNWU_QWEN_VL_PATH", "weights/Qwen3-VL-4B-Instruct")
         vae_dir = _resolve_asset_path(model_cfg.get("vae_path"), "RUNWU_VAE_PATH", "weights/FLUX.2-klein-base-4B/vae")
-        planner_url = os.environ.get("RUNWU_PLANNER_URL") or (
-            None if _is_none_like(model_cfg.get("planner_url")) else str(model_cfg["planner_url"]).strip()
-        )
         telemetry_jsonl = os.environ.get("RUNWU_TELEMETRY_JSONL") or (
             None if _is_none_like(model_cfg.get("telemetry_jsonl")) else str(model_cfg["telemetry_jsonl"]).strip()
         )
@@ -162,16 +157,13 @@ class Model(ModelTemplate):
             ckpt_dir,
             qwen_path=qwen_dir,
             vae_path=vae_dir,
-            planner_url=planner_url,
-            planner_timeout_s=float(model_cfg.get("planner_timeout_s") or 60.0),
-            refresh_every_calls=self.refresh_every_calls,
-            switch_confirm_k=self.planner_confirm_k,
             device=str(model_cfg.get("device") or "cuda"),
             seed=self.seed,
             num_inference_steps=self.num_inference_steps,
             shift=self.shift,
             noise_schedule=str(model_cfg.get("noise_schedule") or "official_per_step"),
             input_color_order=self.input_color_order,
+            require_t0_fullres=self.require_t0_fullres,
             verify_checksums=_as_bool(model_cfg.get("verify_checksums"), False),
             telemetry_jsonl=telemetry_jsonl,
         )
@@ -182,14 +174,12 @@ class Model(ModelTemplate):
         self._instructions: dict[int, str] = {}
         self._latest_env_ids: list[int] = []
         logger.info(
-            "Runwu_AtomWAM ready | ckpt=%s | planner_url=%s | steps=%d shift=%.1f replan=%d interval=%d confirm_k=%d color=%s seed=%d",
+            "Runwu_AtomWAM ready | ckpt=%s | schedule=%s | steps=%d shift=%.1f replan=%d color=%s seed=%d",
             ckpt_dir,
-            planner_url,
+            self.policy.history_schedule,
             self.num_inference_steps,
             self.shift,
             self.replan_steps,
-            self.planner_interval,
-            self.planner_confirm_k,
             self.input_color_order,
             self.seed,
         )
