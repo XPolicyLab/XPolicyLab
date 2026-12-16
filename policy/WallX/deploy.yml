@@ -1,10 +1,12 @@
-# Wall-X deployment config.
+# Wall-X deployment config (Unified VQA + Residual Refiner + Batched Sparse-Ring).
 # policy_name MUST equal the policy folder/import name. Values set to null are
 # filled in by setup_eval_policy_server.sh --overrides at launch time.
 policy_name: WallX
 protocol: ws
 host: localhost
 port: null
+ws_ping_interval_s: null
+ws_ping_timeout_s: null
 
 bench_name: null
 task_name: null
@@ -14,8 +16,9 @@ seed: null
 action_type: null
 gpu_id: null
 
-# Run the simulator's environments together. Each environment keeps its own
-# keyframe memory on the client; due requests go to the server as one batch.
+# Run the simulator's environments together (num_envs=10). Each environment
+# keeps its own unified keyframe memory on the client; due requests go to the
+# server as one infer_batch call with sparse rings.
 eval_batch: true
 
 # Runtime
@@ -30,19 +33,25 @@ norm_key: ex_normal
 robot_type: desktop
 
 # Inference. The checkpoint predicts 32 steps and the simulator replays 16 of
-# them, matching the reference evaluation.
+# them, matching the training and evaluation horizon.
 num_inference_timesteps: 10
 action_start_index: 0
 action_chunk_length: 32
 replan_steps: 16
 default_instruction: ""
 
-# Preprocessing. "serving" reproduces the two-stage resize the checkpoint was
-# evaluated with; "training" is the single-resize data-pipeline path.
+# Preprocessing. "serving" reproduces the two-stage resize matching RoboDojo
+# evaluation; "training" is the single-resize data-pipeline path.
 image_resize: serving
 
-# Keyframe memory. null keeps whatever the checkpoint config declares.
+# Keyframe memory (unified VQA: zero task_id branching).
+# Leave window/num_candidates/select_stride/write_tail null so checkpoint
+# model_config.json defaults (e.g. w16 or w48) are respected automatically.
+# Note: if overriding window below the checkpoint's select_stride, also set
+# select_stride and write_tail <= window (and keep window <= 60 unless ring_span
+# is configured in the checkpoint).
+window: null
 capacity: 22
-num_candidates: 16
-select_stride: 48
+num_candidates: null
+select_stride: null
 write_tail: null

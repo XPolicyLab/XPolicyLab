@@ -33,7 +33,7 @@ DEFAULT_ACTION_CHUNK = 32
 DEFAULT_REPLAN = 16
 
 #: Memory knobs that are safe to pin from deploy.yml; null keeps the checkpoint.
-_MEMORY_KEYS = ("capacity", "num_candidates", "select_stride", "write_tail")
+_MEMORY_KEYS = ("window", "capacity", "num_candidates", "select_stride", "write_tail")
 
 #: Action keys this checkpoint emits (dual arm, EE pose, native RoboDojo layout).
 _EE_ACTION_KEYS = {
@@ -167,8 +167,7 @@ class Model(ModelTemplate):
 
     def infer(self, obs):
         """One request; safer than update_obs + get_action over two RPCs."""
-        self.policy.update_obs(obs)
-        result = self.policy.get_action()
+        result = self.policy.infer(obs)
         self._validate_actions(result["actions"])
         return result
 
