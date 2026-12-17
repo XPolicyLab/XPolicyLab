@@ -1,0 +1,11 @@
+# Policy server and planner gateways. The vision models run in a separate environment.
+numpy==1.26.4
+opencv-python-headless==4.11.0.86
+scipy==1.15.3
+pillow==13.0.0
+pandas==3.0.6
+pyarrow==17.0.0
+httpx==0.29.0
+fastapi==0.165.2
+uvicorn==0.55.0
+pytest>=8,<10
