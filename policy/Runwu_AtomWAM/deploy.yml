@@ -1,0 +1,32 @@
+policy_name: Runwu_AtomWAM
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: null
+gpu_id: null
+eval_batch: false
+
+# Inference hyperparameters
+replan_steps: 8
+num_inference_steps: 10
+shift: 5.0
+noise_schedule: official_per_step
+input_color_order: rgb
+require_t0_fullres: true
+verify_checksums: false
+device: cuda
+
+# Local asset paths (populated by download_checkpoint.sh or overridden via env vars)
+checkpoint_path: null
+wam_checkpoint_dir: weights/wam
+qwen_vl_path: weights/Qwen3-VL-4B-Instruct
+vae_path: weights/FLUX.2-klein-base-4B/vae
+
+# Optional logging
+telemetry_jsonl: null
+default_instruction: ""
