@@ -15,8 +15,8 @@ obs_transform_pipeline: "xspark-v1.0"
 policy_uv_env_path: "."
 result_dir: "./results/simplerua/"
 
-# Frozen SimpleRUA / RUI v1.2.7 pure-API agent parameters (zero cross-episode state)
-version: "1.2.7"
+# Frozen SimpleRUA / RUI v1.3.0 pure-API agent parameters (zero cross-episode state, public TASK_ENV API only)
+version: "1.3.0"
 protocol_version: "robodojo-agent-track-2026-12"
 agent_track_compliant: true
 experience_mode: none
@@ -26,7 +26,7 @@ api_key_env: OPENAI_API_KEY
 api_base_url_env: OPENAI_BASE_URL
 control_freq_hz: 25
 robot: arx_x5_dual_arm_14dof
-guardrails: v2
+guardrails: "on"
 obs_reuse: "on"
 require_plan: "off"
 max_turns: 200

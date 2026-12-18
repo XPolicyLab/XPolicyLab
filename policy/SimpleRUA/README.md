@@ -69,7 +69,7 @@ Extra keys in `deploy.yml` beyond the standard XPolicyLab set:
 | `obs_transform_pipeline` | `"xspark-v1.0"` | — | Observation pipeline tag |
 | `policy_uv_env_path` | `"."` | — | Relative uv/venv lookup directory when `<policy_env>` is `uv` |
 | `result_dir` | `"./results/simplerua/"` | `RUI_RESULT_DIR` | Output directory for per-episode audit logs |
-| `version` | `"1.2.7"` | — | Runtime package version |
+| `version` | `"1.3.0"` | — | Runtime package version |
 | `protocol_version` | `"robodojo-agent-track-2026-12"` | — | Target RoboDojo Agent Track protocol tag |
 | `agent_track_compliant` | `true` | — | Enforces task-agnostic 8-tool runtime mode |
 | `experience_mode` | `none` | — | Disables cross-episode memory/retrieval |
@@ -79,7 +79,7 @@ Extra keys in `deploy.yml` beyond the standard XPolicyLab set:
 | `api_base_url_env` | `OPENAI_BASE_URL` | — | Environment variable name holding the API base URL |
 | `control_freq_hz` | `25` | — | Dual-arm control frequency (Hz) |
 | `robot` | `arx_x5_dual_arm_14dof` | — | Embodiment kinematics profile |
-| `guardrails` | `v2` | — | Decoupled `0.35 / 0.55 rad` IK continuity guard and `>4 cm` TCP watchdog |
+| `guardrails` | `"on"` | — | Hardware URDF joint limits, `> π/2 rad` branch-flip check, and `>4 cm` TCP watchdog |
 | `obs_reuse` | `"on"` | — | Reuses static camera calibration across turns |
 | `require_plan` | `"off"` | — | No mandatory planning gate tool |
 | `max_turns` | `200` | — | Maximum VLM tool-calling turns per episode |
@@ -91,7 +91,9 @@ Extra keys in `deploy.yml` beyond the standard XPolicyLab set:
 | `image_prune_trigger` | `18` | — | Image threshold triggering `18->6` hysteresis pruning |
 | `raw_api_qa_log` | `api-raw-qa.jsonl` | — | Per-episode redacted raw API request/response log filename |
 
+Optional Codex CLI MCP runner override: set `RUI_CODEX_BROKER_URL` to delegate episodes to a local Codex CLI MCP broker via `codex_broker_client.py` (otherwise uses the built-in OpenAI-compatible HTTP runner `pure_api_runner.py`).
+
 ## Notes
 
-- `deploy.py` runs the VLM/MCP agent client-side inside `eval_one_episode(TASK_ENV, model_client)` with an isolated MCP subprocess and dispatches joint targets via `TASK_ENV.take_action`; `SimpleRUA` is listed in `tests/test_adapter_deploy_loops.py::CUSTOM_LOOPS`.
+- `deploy.py` runs the VLM/MCP agent client-side inside `eval_one_episode(TASK_ENV, model_client)` with an isolated MCP subprocess, interacting with `TASK_ENV` strictly through its three public methods (`get_obs`, `take_action`, `is_episode_end`) — zero `step_limit` reads, zero `TASK_ENV.success`/`end_flag` mutations, and zero internal manager access. `SimpleRUA` is listed in `tests/test_adapter_deploy_loops.py::CUSTOM_LOOPS`.
 - Every episode runs under the identical frozen system prompt, the evaluator's live official Detail Description (`obs["extra_info"]["detailed_instruction"]`), and the same 8 MCP tools (`observe`, `zoom_inspect`, `measure_geometry`, `check_reach`, `execute_chunk`, `execute_joint_hold`, `pick_and_verify`, `place_and_release`), writing redacted `api-raw-qa.jsonl` (`raw_api_qa.v1`), `messages.json`, exact prompts, `commands.jsonl`, `actions.jsonl`, and `xpolicylab_episode_summary.json`.

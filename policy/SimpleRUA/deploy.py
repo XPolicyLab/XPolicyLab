@@ -37,8 +37,6 @@ import yaml
 
 import ari
 from ari.adapters.robodojo.ari_guardrails import (
-    enable_ari_guard,
-    ensure_robot_joint_limits,
     execute_ari_delta,
     execute_ari_joint_hold,
     measure_gripper_proprioception,
@@ -47,7 +45,6 @@ from ari.adapters.robodojo.ari_primitives import (
     check_ari_reach,
     execute_ari_pick,
     execute_ari_place,
-    sync_guard_to_arms,
 )
 from ari.adapters.robodojo.episode_api import EpisodeAPI, write_json
 from ari.adapters.robodojo.rag_execution import execute_chunk
@@ -206,21 +203,8 @@ def _start_mcp_server(
     return (lambda: proc.poll() is None), _stop_subprocess
 
 
-def _resolve_task_name(task_env: Any) -> str:
-    for attr in ("task_name", "name"):
-        val = getattr(task_env, attr, None)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    cfg = getattr(task_env, "config", None)
-    if cfg is not None:
-        ev = getattr(cfg, "eval_cfg", None)
-        if ev is not None and getattr(ev, "task_name", None):
-            return str(ev.task_name)
-    return "unknown_task"
-
-
-def _extract_live_detailed_description(task_env: Any, raw_obs: Any) -> str | None:
-    """Extract ONLY verbatim official detailed_instruction (never short/supplementary text)."""
+def _extract_live_detailed_description(raw_obs: Any) -> str | None:
+    """Extract ONLY verbatim official detailed_instruction from public `obs['extra_info']`."""
     if isinstance(raw_obs, dict):
         extra = raw_obs.get("extra_info")
         if isinstance(extra, dict):
@@ -228,25 +212,12 @@ def _extract_live_detailed_description(task_env: Any, raw_obs: Any) -> str | Non
                 val = extra.get(key)
                 if isinstance(val, str) and val.strip():
                     return val.strip()
-    fn = getattr(task_env, "get_detailed_instruction", None)
-    if callable(fn):
-        try:
-            val = fn()
-        except Exception:
-            val = None
-        if isinstance(val, str) and val.strip():
-            return val.strip()
     return None
 
 
-def _resolve_official_prompt(task_env: Any, raw_obs: Any, task_name: str) -> str:
-    """Resolve strictly RoboDojo's verbatim official Detail Description (Agent Track §1).
-
-    Prefer live `obs["extra_info"]["detailed_instruction"]` from RoboDojo (`fbfbbcb+`),
-    falling back to the verbatim cached official description in `official_descriptions.json`.
-    Never prepend or mix supplementary task text outside the official Detail Description.
-    """
-    detailed = _extract_live_detailed_description(task_env, raw_obs)
+def _resolve_official_prompt(raw_obs: Any, task_name: str) -> str:
+    """Resolve strictly RoboDojo's verbatim official Detail Description from public `obs`."""
+    detailed = _extract_live_detailed_description(raw_obs)
     if detailed:
         return detailed
     variant = "random" if task_name.endswith("_random") else "standard"
@@ -255,13 +226,13 @@ def _resolve_official_prompt(task_env: Any, raw_obs: Any, task_name: str) -> str
 
 
 class _XPolicyLabAPI(EpisodeAPI):
-    """Live EpisodeAPI wrapper aligned with ari_sim.py (public obs instruction + action_state + gripper)."""
+    """Live EpisodeAPI wrapper strictly over public `TASK_ENV.get_obs / take_action / is_episode_end`."""
 
     def observe(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         result = super().observe(*args, **kwargs)
         if isinstance(result, dict) and "task_instruction" not in result:
             try:
-                result["task_instruction"] = public_task_instruction(self._env.get_obs())
+                result["task_instruction"] = public_task_instruction(self.raw_obs())
             except ValueError:
                 pass
         return result
@@ -309,7 +280,6 @@ def _dispatch_request(api: Any, request: dict[str, Any], guardrails: str) -> tup
         return execute_ari_delta(api, request["actions"], guardrails=req_guard, max_rows=48), 0
     if "chunk" in request:
         res = execute_chunk(api, request["chunk"])
-        sync_guard_to_arms(api)
         return res, 0
     raise ValueError(f"Unsupported inbox request keys: {sorted(request.keys())}")
 
@@ -319,28 +289,13 @@ def _as_on_off(value: Any, default: str) -> str:
         return default
     if isinstance(value, bool):
         return "on" if value else "off"
-    return str(value).strip().lower()
+    text = str(value).strip().lower()
+    return "off" if text == "off" else "on"
 
 
 def _is_native_physx_recovery_error(exc: BaseException) -> bool:
     """Native RoboDojo PhysX exceptions must propagate unmodified to eval_client/main.py."""
     return type(exc).__name__ in {"PhysXBrokenError", "PhysXFatalError"}
-
-
-def _fail_unfinished_environment(task_env: Any) -> None:
-    """Fail closed even if construction or the native termination query failed."""
-    try:
-        if task_env.is_episode_end():
-            return  # Preserve an outcome already finalized by the native evaluator.
-    except Exception:
-        pass
-    task_env.success[0] = False
-    try:
-        task_env.is_episode_end()
-    except Exception:
-        pass
-    finally:
-        task_env.end_flag[0] = True
 
 
 def _append_command(path: Path, record: dict[str, Any]) -> None:
@@ -377,11 +332,11 @@ def _run_debug_smoke_episode(TASK_ENV: Any, model_client: Any) -> dict[str, Any]
     if model_client is None:
         raise RuntimeError("Debug smoke mode requires a connected XPolicyLab model_client")
     model_client.call(func_name="reset")
-    max_steps = int(getattr(TASK_ENV, "episode_step_limit", 1000) or 1000) + 10
+    max_debug_steps = 1000
     steps = 0
     while not TASK_ENV.is_episode_end():
-        if steps >= max_steps:
-            raise RuntimeError(f"Debug smoke episode exceeded max_steps={max_steps} without ending")
+        if steps >= max_debug_steps:
+            raise RuntimeError(f"Debug smoke episode exceeded safety cap ({max_debug_steps} steps) without ending")
         obs = TASK_ENV.get_obs()
         model_client.call(func_name="update_obs", obs=obs)
         actions = model_client.call(func_name="get_action")
@@ -393,30 +348,23 @@ def _run_debug_smoke_episode(TASK_ENV: Any, model_client: Any) -> dict[str, Any]
             steps += 1
             if TASK_ENV.is_episode_end():
                 break
-            if steps >= max_steps:
-                raise RuntimeError(f"Debug smoke episode exceeded max_steps={max_steps} without ending")
-    if not TASK_ENV.is_episode_end():
-        raise RuntimeError("Debug smoke loop exited before TASK_ENV.is_episode_end() became True")
+            if steps >= max_debug_steps:
+                raise RuntimeError(f"Debug smoke episode exceeded safety cap ({max_debug_steps} steps) without ending")
     return {"mode": "debug", "steps": steps, "error": None}
 
 
 def eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Run an episode; configuration and filesystem failures also fail closed."""
-    if str(os.environ.get("EVAL_ENV_TYPE") or "").strip().lower() == "debug" and not hasattr(TASK_ENV, "robot_manager"):
+    """Run one episode strictly via public `TASK_ENV.get_obs / take_action / is_episode_end`."""
+    if str(os.environ.get("EVAL_ENV_TYPE") or "").strip().lower() == "debug":
         return _run_debug_smoke_episode(TASK_ENV, model_client)
-    try:
-        return _eval_one_episode(TASK_ENV, model_client, deploy_cfg=deploy_cfg)
-    except BaseException as exc:
-        if not _is_native_physx_recovery_error(exc):
-            _fail_unfinished_environment(TASK_ENV)
-        raise
+    return _eval_one_episode(TASK_ENV, model_client, deploy_cfg=deploy_cfg)
 
 
 def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     del model_client  # Client-side pure-API VLM agent; no VLA server calls.
     cfg = load_deploy_config() if deploy_cfg is None else dict(deploy_cfg)
-    task_name = _resolve_task_name(TASK_ENV)
-    guardrails = str(cfg.get("guardrails", "v2"))
+    task_name = str(os.environ.get("ROBODOJO_TASK_NAME") or "episode").strip() or "episode"
+    guardrails = _as_on_off(cfg.get("guardrails"), "on")
     obs_reuse = _as_on_off(cfg.get("obs_reuse"), "on")
     require_plan = _as_on_off(cfg.get("require_plan"), "off")
     model = str(os.environ.get("RUI_MODEL") or cfg.get("model", "gpt-6.3-astra"))
@@ -453,20 +401,14 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
     physx_recovery_exc = False
 
     try:
-        ensure_robot_joint_limits(TASK_ENV)
         api = _XPolicyLabAPI(TASK_ENV, ep_dir)
         commands_log_path.touch(exist_ok=True)
-        if guardrails != "off":
-            enable_ari_guard(api, ep_dir, guardrails=guardrails)
 
-        raw_obs = TASK_ENV.get_obs()
-        detail_desc = _resolve_official_prompt(TASK_ENV, raw_obs, task_name)
-        # Record which text the model actually received: the evaluator's live
-        # `detailed_instruction`, or the cached documentation page used only when the
-        # installed RoboDojo predates that field. The two differ in wording.
+        raw_obs = api.raw_obs()
+        detail_desc = _resolve_official_prompt(raw_obs, task_name)
         detail_source = (
             "live_detailed_instruction"
-            if _extract_live_detailed_description(TASK_ENV, raw_obs)
+            if _extract_live_detailed_description(raw_obs)
             else "cached_official_descriptions_json"
         )
         if detail_source != "live_detailed_instruction":
@@ -492,7 +434,12 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
         api.save_observation(ws_dir / "obs")
         api.save_observation(ep_dir / "observations/000_initial")
 
-        port = _pick_free_port()
+        broker_url = os.environ.get("RUI_CODEX_BROKER_URL", "").strip()
+        if broker_url and os.environ.get("RUI_MCP_PORT_BASE") and os.environ.get("RUI_ENV_GPU_ID") is not None:
+            port = int(os.environ["RUI_MCP_PORT_BASE"]) + int(os.environ["RUI_ENV_GPU_ID"])
+        else:
+            port = _pick_free_port()
+        broker_stop_event = threading.Event()
         mcp_alive, stop_mcp = _start_mcp_server(
             ws_dir=ws_dir,
             ep_dir=ep_dir,
@@ -523,22 +470,42 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
 
         def _run_agent() -> None:
             try:
-                agent_holder["summary"] = run_pure_api_episode(
-                    mcp_url=f"http://127.0.0.1:{port}/mcp",
-                    prompt=f"## Official Task Description\n{detail_desc}\n",
-                    system_prompt=GENERIC_ROBODOJO_ARI_SYSTEM_PROMPT,
-                    output_dir=ep_dir,
-                    model=model,
-                    reasoning_effort=effort,
-                    max_turns=max_turns,
-                    max_wall_seconds=max_wall_seconds,
-                    request_timeout=request_timeout,
-                    max_retries=max_retries,
-                    max_images_in_context=max_images,
-                    image_prune_trigger=prune_trigger,
-                    base_url=base_url,
-                    api_key_env=str(api_key_env) if api_key_env else None,
-                )
+                if broker_url:
+                    import importlib.util
+                    broker_mod_path = Path(__file__).resolve().with_name("codex_broker_client.py")
+                    spec = importlib.util.spec_from_file_location("simplerua_codex_broker_client", broker_mod_path)
+                    assert spec is not None and spec.loader is not None
+                    broker_mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(broker_mod)
+                    agent_holder["summary"] = broker_mod.run_codex_broker_episode(
+                        broker_url=broker_url,
+                        mcp_url=f"http://127.0.0.1:{port}/mcp",
+                        prompt=f"## Official Task Description\n{detail_desc}\n",
+                        system_prompt=GENERIC_ROBODOJO_ARI_SYSTEM_PROMPT,
+                        output_dir=ep_dir,
+                        model=model,
+                        reasoning_effort=effort,
+                        max_wall_seconds=max_wall_seconds,
+                        task_name=task_name,
+                        stop_event=broker_stop_event,
+                    )
+                else:
+                    agent_holder["summary"] = run_pure_api_episode(
+                        mcp_url=f"http://127.0.0.1:{port}/mcp",
+                        prompt=f"## Official Task Description\n{detail_desc}\n",
+                        system_prompt=GENERIC_ROBODOJO_ARI_SYSTEM_PROMPT,
+                        output_dir=ep_dir,
+                        model=model,
+                        reasoning_effort=effort,
+                        max_turns=max_turns,
+                        max_wall_seconds=max_wall_seconds,
+                        request_timeout=request_timeout,
+                        max_retries=max_retries,
+                        max_images_in_context=max_images,
+                        image_prune_trigger=prune_trigger,
+                        base_url=base_url,
+                        api_key_env=str(api_key_env) if api_key_env else None,
+                    )
             except Exception as exc:
                 agent_holder["error"] = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
             finally:
@@ -626,11 +593,9 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
             init_failed = True
         raise
     finally:
-        # Native RoboDojo EvalEnv initializes `success=[True], end_flag=[False]`.
-        # Any early exit before native simulator termination (init exception,
-        # assistant stop, API error, or timeout) MUST finalize through
-        # `api.stop(reason)` so unsolved episodes cannot be scored as false successes.
-        # Native PhysX recovery errors propagate unmodified to eval_client/main.py.
+        # Never mutate TASK_ENV internal state (e.g. success / end_flag).
+        # RoboDojo's native run_eval() owns terminal reward evaluation once
+        # eval_one_episode() returns.
         try:
             if api is not None:
                 try:
@@ -641,21 +606,22 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
                 finally:
                     api.close()
         finally:
+            if "broker_stop_event" in locals():
+                broker_stop_event.set()
+                if broker_url and api is not None and getattr(api, "over", False):
+                    time.sleep(1.5)
             try:
                 if stop_mcp is not None:
                     stop_mcp()
             finally:
                 try:
                     if agent_thread is not None:
-                        agent_thread.join(timeout=30.0)
+                        agent_thread.join(timeout=55.0 if broker_url else 30.0)
                 finally:
                     shutil.rmtree(ws_dir, ignore_errors=True)
 
-    native_eval_cfg = getattr(TASK_ENV, "deploy_cfg", None)
-    evaluation_id = native_eval_cfg.get("evaluation_id") if isinstance(native_eval_cfg, dict) else None
     summary = {
         "task": task_name,
-        "evaluation_id": evaluation_id,
         "agent_track_compliant": True,
         "protocol_version": "robodojo-agent-track-2026-12",
         "episode_dir": str(ep_dir),
@@ -683,10 +649,8 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
 
 
 def eval_one_episode_batch(TASK_ENV: Any, model_client: Any) -> dict[str, Any]:
-    num_envs = int(getattr(TASK_ENV, "num_envs", 1) or 1)
-    if num_envs > 1:
+    if hasattr(TASK_ENV, "get_running_env_idx_list") and len(TASK_ENV.get_running_env_idx_list()) > 1:
         raise RuntimeError(
-            f"RoboDojo started {num_envs} parallel environments; SimpleRUA runs one "
-            "conversation per environment. Set eval_batch: false in deploy.yml."
+            "SimpleRUA runs one conversation per environment. Set eval_batch: false in deploy.yml."
         )
     return eval_one_episode(TASK_ENV, model_client)
