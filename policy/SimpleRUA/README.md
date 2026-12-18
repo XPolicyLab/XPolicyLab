@@ -1,6 +1,6 @@
 # SimpleRUA
 
-**Contributor:** HITSZ PHANES Lab | **Paper:** Coming soon | **arXiv:** N/A | **Original code:** https://github.com/zhanxch/RUI/tree/submit/robodojo-agent-track
+**Contributor:** HITSZ PHANES Lab | **Paper:** Coming soon | **arXiv:** N/A | **Original code:** https://github.com/zhanxch/SimpleRUA/tree/submit/robodojo-agent-track
 
 SimpleRUA is a zero-training, RGB-only, ground-truth-free (GT-free), task-agnostic dual-arm manipulation agent built by pairing a closed-source reasoning vision-language model (`gpt-6.3-astra`, `reasoning_effort=xhigh`) with an eight-tool verifiable Robot-Use Interface (RUI) over MCP. It executes on the environment-client side through `deploy.eval_one_episode(TASK_ENV, model_client)` while the policy-server `Model` answers XPolicyLab's WebSocket transport and `EVAL_ENV_TYPE=debug` contract. Supported: `bench_name=RoboDojo`, `env_cfg_type=arx_x5`, `action_type=joint`, `eval_batch=false`.
 
@@ -16,11 +16,11 @@ cd XPolicyLab/policy/SimpleRUA
 bash download_runtime.sh /path/to/environment/bin/python
 
 # Or install directly from a local checkout or pinned Git revision:
-bash install.sh /opt/venvs/simplerua-policy/bin/python git+https://github.com/zhanxch/RUI.git@submit/robodojo-agent-track
-bash install.sh /opt/conda/envs/RoboDojo/bin/python git+https://github.com/zhanxch/RUI.git@submit/robodojo-agent-track
+bash install.sh /opt/venvs/simplerua-policy/bin/python git+https://github.com/zhanxch/SimpleRUA.git@submit/robodojo-agent-track
+bash install.sh /opt/conda/envs/RoboDojo/bin/python git+https://github.com/zhanxch/SimpleRUA.git@submit/robodojo-agent-track
 ```
 
-Scored simulation requires `OPENAI_API_KEY` and `OPENAI_BASE_URL` exported in the **environment-client shell** (never stored in configuration files). Optional: `RUI_MCP_PYTHON` selects the clean Python interpreter for the local MCP server subprocess (defaults to the client Python).
+Scored simulation runs via either the Codex CLI MCP broker (`RUI_CODEX_BROKER_URL`) or an OpenAI-compatible `/chat/completions` endpoint (`OPENAI_API_KEY` and `OPENAI_BASE_URL`) exported in the **environment-client shell** (never stored in configuration files). Optional: `RUI_MCP_PYTHON` selects the clean Python interpreter for the local MCP server subprocess (defaults to the client Python).
 
 ## Data Processing
 
@@ -95,5 +95,5 @@ Optional Codex CLI MCP runner override: set `RUI_CODEX_BROKER_URL` to delegate e
 
 ## Notes
 
-- `deploy.py` runs the VLM/MCP agent client-side inside `eval_one_episode(TASK_ENV, model_client)` with an isolated MCP subprocess, interacting with `TASK_ENV` strictly through its three public methods (`get_obs`, `take_action`, `is_episode_end`) — zero `step_limit` reads, zero `TASK_ENV.success`/`end_flag` mutations, and zero internal manager access. `SimpleRUA` is listed in `tests/test_adapter_deploy_loops.py::CUSTOM_LOOPS`.
-- Every episode runs under the identical frozen system prompt, the evaluator's live official Detail Description (`obs["extra_info"]["detailed_instruction"]`), and the same 8 MCP tools (`observe`, `zoom_inspect`, `measure_geometry`, `check_reach`, `execute_chunk`, `execute_joint_hold`, `pick_and_verify`, `place_and_release`), writing redacted `api-raw-qa.jsonl` (`raw_api_qa.v1`), `messages.json`, exact prompts, `commands.jsonl`, `actions.jsonl`, and `xpolicylab_episode_summary.json`.
+- `deploy.py` runs the VLM/MCP agent client-side inside `eval_one_episode(TASK_ENV, model_client)` with an isolated MCP subprocess and interacts with `TASK_ENV` through its public interface (`get_obs`, `take_action`, `is_episode_end`). `SimpleRUA` is listed in `tests/test_adapter_deploy_loops.py::CUSTOM_LOOPS`.
+- Every episode runs under the same frozen system prompt, the evaluator's live official Detail Description (`obs["extra_info"]["detailed_instruction"]`), and the 8 MCP tools (`observe`, `zoom_inspect`, `measure_geometry`, `check_reach`, `execute_chunk`, `execute_joint_hold`, `pick_and_verify`, `place_and_release`), writing redacted `api-raw-qa.jsonl` (`raw_api_qa.v1`), `messages.json`, prompts, `commands.jsonl`, `actions.jsonl`, and `xpolicylab_episode_summary.json`.
