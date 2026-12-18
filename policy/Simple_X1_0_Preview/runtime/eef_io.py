@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 import numpy as np
-from .eef import matrix_to_pose7, matrix_to_pose9, pose7_to_matrix, pose9_to_matrix
+from .eef import normalized_grip, matrix_to_pose7, matrix_to_pose9, pose7_to_matrix, pose9_to_matrix
 
 
 def simulator_eef_state(obs):
     state = obs["state"]
     parts = []
     for side in ("right", "left"):
-        pose = pose7_to_matrix(state[f"{side}_ee_pose"])
+        pose = np.asarray(state[f"{side}_ee_pose"], dtype=float)
         grip = np.asarray(state[f"{side}_ee_joint_state"], dtype=float)
-        if grip.shape != (1,) or not np.isfinite(grip).all() or (not 0 <= grip[0] <= 1):
-            raise ValueError("official gripper observation must be normalized openness [0,1]")
-        parts.extend((matrix_to_pose9(pose), grip))
+        if pose.shape != (7,) or grip.shape != (1,):
+            raise ValueError("expected a pose7 and one gripper value per arm")
+        parts.extend((matrix_to_pose9(pose7_to_matrix(pose)), normalized_grip(grip)))
     return np.concatenate(parts)
 
 

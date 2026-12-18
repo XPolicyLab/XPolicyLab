@@ -395,6 +395,19 @@ class RoboDojoPolicy(SimpleX1Model):
     def predict_action(
         self, examples, *, initial_noise=None, num_inference_timesteps=None, inference_head=None
     ):
+        result = self.predict_action_rows(
+            examples, initial_noise=initial_noise, num_inference_timesteps=num_inference_timesteps,
+            inference_head=inference_head,
+        )
+        if not np.isfinite(result["normalized_actions"]).all():
+            raise RuntimeError("model produced nonfinite actions")
+        return result
+
+    @torch.inference_mode()
+    def predict_action_rows(
+        self, examples, *, initial_noise=None, num_inference_timesteps=None, inference_head=None
+    ):
+        """BatchedFlow checks each row before returning a batch to the service."""
         context, _ = self._encode_motion_native_context(examples)
         if initial_noise is not None:
             initial_noise = torch.as_tensor(
@@ -409,8 +422,6 @@ class RoboDojoPolicy(SimpleX1Model):
                 **head_kwargs,
             )
         actions = output.require_normalized_actions(expected_contract=self.expected_action_contract)
-        if not bool(torch.isfinite(actions).all()):
-            raise RuntimeError("model produced nonfinite actions")
         return {
             "normalized_actions": actions.float().cpu().numpy(),
             "contract_sha256": self.contract.sha256,

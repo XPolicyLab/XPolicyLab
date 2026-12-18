@@ -3,6 +3,8 @@ from __future__ import annotations
 import numpy as np
 from XPolicyLab.model_template import ModelTemplate
 
+from .eef import InvalidMotion
+
 
 def _env_index(value):
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
@@ -43,6 +45,10 @@ class Model(ModelTemplate):
         self._poisoned = set()
         self.model.eval()
 
+    @property
+    def _faulted_envs(self):
+        return self.io.faulted_envs
+
     def _scope(self, *, resetting=False):
         scope = (self.model_cfg["evaluation_id"], None)
         evaluation_id, trial_id = scope
@@ -72,7 +78,7 @@ class Model(ModelTemplate):
                 raise RuntimeError("new trial requires a whole-evaluation reset")
         keys = {
             key
-            for key in (*self._steps, *self.io.histories, *self.io.latest)
+            for key in (*self._steps, *self.io.histories, *self.io.latest, *self._faulted_envs)
             if key[0] == current_eval and (env_idx is None or key[1] == env_idx)
         }
         for key in keys:
@@ -160,18 +166,29 @@ class Model(ModelTemplate):
         )
         actions = np.asarray(prediction["normalized_actions"], dtype=np.float32)
         expected = (len(indices), self.model.contract.horizon, self.model.contract.action_dim)
-        if actions.shape != expected or not np.isfinite(actions).all():
-            raise ValueError(
-                f"model actions must be finite with shape {expected}, got {actions.shape}"
-            )
-        return [
-            self.io.decode_actions(
-                chunk,
-                contract_sha256=prediction["contract_sha256"],
-                stats_sha256=prediction["stats_sha256"],
-                execute_horizon=self.execute_horizon,
-                evaluation_id=evaluation_id,
-                env_idx=index,
-            )
-            for index, chunk in zip(indices, actions, strict=True)
-        ]
+        if actions.shape != expected:
+            raise ValueError(f"model actions must have shape {expected}")
+        if (prediction["contract_sha256"], prediction["stats_sha256"]) != (
+            self.io.contract.sha256, self.io.normalizer.sha256
+        ):
+            raise ValueError("absolute EEF prediction/checkpoint contract mismatch")
+        failed = {_env_index(slot) for slot in prediction.get("failed_slots", ())}
+        if any(slot >= len(indices) for slot in failed):
+            raise ValueError("invalid failure slot in action batch")
+        result = []
+        for slot, (index, chunk) in enumerate(zip(indices, actions, strict=True)):
+            key = (evaluation_id, index)
+            if slot in failed or not np.isfinite(chunk).all():
+                self.io.isolate(key, "no finite action prediction")
+            if key not in self._faulted_envs:
+                try:
+                    result.append(self.io.decode_actions(
+                        chunk, contract_sha256=prediction["contract_sha256"],
+                        stats_sha256=prediction["stats_sha256"], execute_horizon=self.execute_horizon,
+                        evaluation_id=evaluation_id, env_idx=index,
+                    ))
+                    continue
+                except InvalidMotion as exc:
+                    self.io.isolate(key, str(exc))
+            result.append(self.io.safe_hold_actions(evaluation_id, index, self.execute_horizon))
+        return result

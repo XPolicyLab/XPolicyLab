@@ -39,7 +39,7 @@ class EEFFrameRecorder:
         self.initial.setdefault(key, sample)
         self.samples.setdefault(key, deque(maxlen=16)).append(sample)
 
-    def mismatch(self, key, step, bases, calibrated, position, angle, normalizer, fk):
+    def mismatch(self, key, step, bases, calibrated, position, angle, normalizer, fk, *, continuing=False):
         evidence = dict(
             schema="robodojo_eef_frame_mismatch_v1",
             evaluation_id=key[0],
@@ -56,7 +56,7 @@ class EEFFrameRecorder:
             urdf_sha256=fk.sha256,
             initial=self.initial.get(key),
             recent=list(self.samples.get(key, ())),
-            behavior="Original frame guard raises; no re-anchoring, tolerance change or action retry.",
+            behavior="Keep calibrated bases and continue." if continuing else "Original frame guard raises; no re-anchoring, tolerance change or action retry.",
         )
         if self.directory is not None:
             try:
@@ -69,7 +69,7 @@ class EEFFrameRecorder:
                     stream.write("\n")
                 final = Path(name).with_suffix(".json")
                 os.replace(name, final)
-                logging.getLogger(__name__).error("EEF frame evidence saved: %s", final)
+                logging.getLogger(__name__).warning("EEF frame evidence saved: %s", final)
             except OSError:
                 logging.getLogger(__name__).exception("Could not save EEF frame evidence")
         return EEFFrameMismatch(evidence)

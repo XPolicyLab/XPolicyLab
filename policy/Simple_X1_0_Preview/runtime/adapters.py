@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import numpy as np
-from .eef import matrix_to_pose9, pose9_to_matrix, pose_error
+from .eef import InvalidMotion, matrix_to_pose9, pose9_to_matrix, pose_error
 from .eef_io import official_eef_actions, simulator_eef_state
 from .eef_frame_diagnostics import EEFFrameRecorder
 from .history import CausalHeadHistory
+
+logger = logging.getLogger(__name__)
 
 CAMERAS = {
     "head": ("cam_head", "cam_high"),
@@ -62,6 +65,8 @@ class RoboDojoIO:
         )
         self.histories, self.latest, self.anchors = {}, {}, {}
         self.world_from_base = {}
+        self.faulted_envs = {}
+        self._last_warning = {}
         self.frame_recorder = EEFFrameRecorder()
 
     def reset(self, *, evaluation_id, env_idx):
@@ -69,6 +74,8 @@ class RoboDojoIO:
         for cache in (self.histories, self.latest, self.anchors, self.world_from_base):
             cache.pop(key, None)
         self.frame_recorder.reset(key)
+        self.faulted_envs.pop(key, None)
+        self._last_warning.pop(key, None)
 
     def inputs(self, *, evaluation_id, env_indices):
         return [self.latest[evaluation_id, i] for i in env_indices]
@@ -86,46 +93,80 @@ class RoboDojoIO:
         if not isinstance(instruction, str) or not instruction.strip():
             raise ValueError("a nonempty observation instruction is required")
 
-        state = np.asarray(self.pack(obs, "joint", self.robot_info), dtype=np.float32)
-        if state.shape != (14,) or not np.isfinite(state).all():
-            raise ValueError("Expected a finite X5 joint observation")
+        # Every slot advances its own camera history exactly once, including held arms.
         if key not in self.histories:
             self.histories[key] = CausalHeadHistory(**self.history_config)
         history = self.histories[key]
         history.observe(step, images["head"])
+        try:
+            motion = self._observe_motion(obs, key, step)
+        except InvalidMotion as exc:
+            self.isolate(key, str(exc))
+            previous = self.latest.get(key)
+            motion = (previous.normalized_absolute_eef if previous is not None
+                      else np.zeros(self.contract.action_dim, dtype=np.float32))
+
+        inputs = RoboDojoInputs(
+            images, instruction, motion, history.sample(), self.contract.sha256,
+            self.normalizer.sha256, step,
+        )
+        self.latest[key] = inputs
+        return inputs
+
+    def _observe_motion(self, obs, key, step):
+        state = np.asarray(self.pack(obs, "joint", self.robot_info), dtype=np.float32)
+        if state.shape != (14,):
+            raise ValueError("expected 14 X5 joint values")
+        world = simulator_eef_state(obs)
+        if not np.isfinite(state).all():
+            # An intact world pose can still hold both arms without joint feedback.
+            self.anchors[key] = world
+            raise InvalidMotion("nonfinite X5 joint observation")
         joints = np.concatenate([
             np.r_[obs["state"][f"{side}_arm_joint_state"], obs["state"][f"{side}_ee_joint_state"]]
             for side in ("left", "right")
         ])
-        inputs = RoboDojoInputs(
-            images, instruction, self.normalizer.encode(self.absolute_eef_fk.convert(joints)),
-            history.sample(), self.contract.sha256, self.normalizer.sha256, step,
-        )
-        self.anchors[key] = simulator_eef_state(obs)
-        world = self.anchors[key]
+        motion = self.normalizer.encode(self.absolute_eef_fk.convert(joints))
         bases = []
         for side, off in (("right", 0), ("left", 10)):
             local = self.absolute_eef_fk.forward(obs["state"][side + "_arm_joint_state"])
             bases.append(pose9_to_matrix(world[off : off + 9]) @ np.linalg.inv(local))
         bases = np.stack(bases)
         self.frame_recorder.observe(key, step, obs, bases)
-        if key not in self.world_from_base:
+        calibrated = self.world_from_base.get(key)
+        if calibrated is None:
             self.world_from_base[key] = bases
         else:
-            position, angle = pose_error(bases, self.world_from_base[key])
+            position, angle = pose_error(bases, calibrated)
             if np.max(position) > 0.0005 or np.max(angle) > 0.1:
-                raise self.frame_recorder.mismatch(
-                    key,
-                    step,
-                    bases,
-                    self.world_from_base[key],
-                    position,
-                    angle,
-                    self.normalizer,
-                    self.absolute_eef_fk,
-                )
-        self.latest[key] = inputs
-        return inputs
+                if key not in self._last_warning or step - self._last_warning[key] >= 250:
+                    self._last_warning[key] = step
+                    logger.warning(
+                        "Keeping fixed arm bases for env %d at step %d (%.3f mm, %.3f deg)",
+                        key[1], step, np.max(position) * 1000, np.max(angle),
+                    )
+                    self.frame_recorder.mismatch(
+                        key, step, bases, calibrated, position, angle, self.normalizer,
+                        self.absolute_eef_fk, continuing=True,
+                    )
+                return motion
+        # Continue tracking valid poses during isolation. The client may still
+        # be playing actions from a previously issued chunk.
+        self.anchors[key] = world
+        return motion
+
+    def isolate(self, key, reason):
+        if key not in self.anchors:
+            raise RuntimeError(f"env {key[1]} has no validated world pose for hold: {reason}")
+        if key not in self.faulted_envs:
+            self.faulted_envs[key] = reason
+            logger.warning("Holding env %d until reset: %s", key[1], reason)
+
+    def safe_hold_actions(self, evaluation_id, env_idx, execute_horizon):
+        key = (evaluation_id, env_idx)
+        if key not in self.anchors:
+            raise RuntimeError(f"env {env_idx} has no validated world pose for hold")
+        return official_eef_actions(np.repeat(self.anchors[key][None], execute_horizon, axis=0))
 
     def decode_actions(
         self, normalized, *, contract_sha256, stats_sha256, execute_horizon, evaluation_id, env_idx

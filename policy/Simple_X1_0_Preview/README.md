@@ -34,7 +34,7 @@ The downloader verifies the nine inference files against `checkpoint.sha256` and
 
 ## Evaluation
 
-Use `arx_x5` with `ee` actions. The adapter supplies `ee` when the environment leaves the action type unset and delegates to the standard evaluation loop.
+Use `arx_x5` with `ee` actions. The adapter supplies `ee` when the environment leaves the action type unset and runs the standard evaluation loop locally.
 
 Each WebSocket server supports one sequential evaluation client. Use a separate server per concurrent client. Use one evaluation ID per batch and reset before changing IDs. Both `reset()` and `on_trial_end()` release the binding and clear observation histories and arm-base calibrations.
 

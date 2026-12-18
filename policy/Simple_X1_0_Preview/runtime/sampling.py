@@ -1,9 +1,13 @@
 """Chunk independent environments, then select the medoid in pose space."""
 
 from dataclasses import replace
+import logging
 
 import numpy as np
 import torch
+
+
+logger = logging.getLogger(__name__)
 
 
 class BatchedFlow:
@@ -19,17 +23,22 @@ class BatchedFlow:
         for first in range(0, len(examples), self.size):
             window = slice(first, first + self.size)
             noise = None if initial_noise is None else initial_noise[window]
-            result = self.wrapped.predict_action(examples[window], initial_noise=noise, **kwargs)
+            predict = getattr(self.wrapped, "predict_action_rows", self.wrapped.predict_action)
+            result = predict(examples[window], initial_noise=noise, **kwargs)
             if (result["contract_sha256"], result["stats_sha256"]) != (
                 self.contract.sha256,
                 self.normalizer.sha256,
             ):
                 raise ValueError("action contract changed between batches")
-            parts.append(result["normalized_actions"])
+            rows = np.asarray(result["normalized_actions"])
+            if rows.shape != (len(examples[window]), self.contract.horizon, self.contract.action_dim):
+                raise ValueError("unexpected action shape in microbatch")
+            parts.append(rows)
         actions = np.concatenate(parts)
-        if not np.isfinite(actions).all():
-            raise ValueError("nonfinite batched action")
+        failed = np.flatnonzero(~np.isfinite(actions).all(axis=(1, 2)))
+        actions[failed] = 0
         return dict(
+            **({"failed_slots": failed.tolist()} if failed.size else {}),
             normalized_actions=actions,
             contract_sha256=self.contract.sha256,
             stats_sha256=self.normalizer.sha256,
@@ -61,7 +70,7 @@ class MedoidFlow(BatchedFlow):
 
     @torch.inference_mode()
     def predict_action(self, examples, *, initial_noise=None, num_inference_timesteps):
-        selected = []
+        selected, failed = [], []
         shape = (self.count, self.contract.horizon, self.contract.action_dim)
         for start in range(0, len(examples), self.size):
             batch = examples[start : start + self.size]
@@ -83,17 +92,30 @@ class MedoidFlow(BatchedFlow):
                     candidates = prediction.require_normalized_actions(
                         expected_contract=self.wrapped.expected_action_contract
                     )
-                    if not torch.isfinite(candidates).all():
-                        raise ValueError("nonfinite candidate")
+                    if tuple(candidates.shape) != shape:
+                        raise ValueError("unexpected candidate shape")
+                    finite = torch.isfinite(candidates).all(dim=(1, 2))
+                    if not finite.all():
+                        candidates = candidates[finite]
+                        logger.warning("Slot %d has %d finite candidates", start + i, len(candidates))
+                    count = len(candidates)
+                    if count == 0:
+                        failed.append(start + i)
+                        selected.append(candidates.new_zeros(shape[1:]))
+                        continue
+                    if count == 1:
+                        selected.append(candidates[0])
+                        continue
                     pose_indices = [*range(9), *range(10, 19)]
                     poses = (
                         candidates[..., pose_indices]
                         .float()[:, : self.horizon]
-                        .reshape(self.count, -1)
+                        .reshape(count, -1)
                     )
-                    distance = torch.cdist(poses, poses).sum(1) / (self.count - 1)
+                    distance = torch.cdist(poses, poses).sum(1) / (count - 1)
                     selected.append(candidates[distance.argmin()])
         return dict(
+            **({"failed_slots": failed} if failed else {}),
             normalized_actions=torch.stack(selected).float().cpu().numpy(),
             contract_sha256=self.contract.sha256,
             stats_sha256=self.normalizer.sha256,

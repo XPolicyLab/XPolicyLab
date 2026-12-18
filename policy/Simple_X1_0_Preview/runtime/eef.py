@@ -7,10 +7,23 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
+class InvalidMotion(ValueError):
+    """A numerical fault in one well-formed observation or prediction."""
+
+
+def normalized_grip(value):
+    grip = np.asarray(value, dtype=np.float64)
+    if not np.isfinite(grip).all() or np.any((grip < -1e-6) | (grip > 1 + 1e-6)):
+        raise InvalidMotion("expected normalized gripper in [0,1]")
+    return np.clip(grip, 0.0, 1.0)
+
+
 def _finite(value, shape, name):
     value = np.asarray(value, dtype=np.float64)
-    if value.shape[-len(shape) :] != shape or not np.isfinite(value).all():
-        raise ValueError(f"{name} must be finite with trailing shape {shape}")
+    if value.shape[-len(shape) :] != shape:
+        raise ValueError(f"{name} must have trailing shape {shape}")
+    if not np.isfinite(value).all():
+        raise InvalidMotion(f"{name} must be finite with trailing shape {shape}")
     return value
 
 
@@ -18,7 +31,7 @@ def pose7_to_matrix(pose):
     """Simulator convention: xyz, quaternion wxyz."""
     pose = _finite(pose, (7,), "pose7")
     if np.any(np.linalg.norm(pose[..., 3:], axis=-1) < 1e-12):
-        raise ValueError("zero quaternion")
+        raise InvalidMotion("zero quaternion")
     result = np.broadcast_to(np.eye(4), pose.shape[:-1] + (4, 4)).copy()
     result[..., :3, :3] = (
         Rotation.from_quat(pose[..., [4, 5, 6, 3]].reshape(-1, 4))
@@ -48,12 +61,12 @@ def pose9_to_matrix(pose):
     a, b = (pose[..., 3:6], pose[..., 6:9])
     norm = np.linalg.norm(a, axis=-1, keepdims=True)
     if np.any(norm < 1e-12):
-        raise ValueError("degenerate first rotation row")
+        raise InvalidMotion("degenerate first rotation row")
     a = a / norm
     b = b - np.sum(a * b, axis=-1, keepdims=True) * a
     norm = np.linalg.norm(b, axis=-1, keepdims=True)
     if np.any(norm < 1e-12):
-        raise ValueError("degenerate second rotation row")
+        raise InvalidMotion("degenerate second rotation row")
     b = b / norm
     result = np.broadcast_to(np.eye(4), pose.shape[:-1] + (4, 4)).copy()
     result[..., :3, :3] = np.stack((a, b, np.cross(a, b)), axis=-2)
@@ -143,15 +156,13 @@ class X5Kinematics:
 
     def convert(self, joints):
         joints = _finite(joints, (14,), "bimanual joints")
-        grips = joints[..., [6, 13]]
-        if np.any((grips < -1e-06) | (grips > 1 + 1e-06)):
-            raise ValueError("expected normalized gripper in [0,1]")
+        grips = normalized_grip(joints[..., [6, 13]])
         return np.concatenate(
             (
                 matrix_to_pose9(self.forward(joints[..., 7:13])),
-                joints[..., 13:14],
+                grips[..., 1:2],
                 matrix_to_pose9(self.forward(joints[..., :6])),
-                joints[..., 6:7],
+                grips[..., :1],
             ),
             axis=-1,
         )
