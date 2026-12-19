@@ -13,7 +13,7 @@ from client_server.ws.model_server import PolicyServer
 from client_server.ws.protocol.codec import decode_envelope, encode_frame
 from client_server.ws.protocol.messages import MessageType
 from client_server.ws.protocol.schemas import Frame
-from XPolicyLab.utils.process_data import decode_obs_images, encode_image_bit
+from XPolicyLab.utils.process_data import decode_image_bit, decode_obs_images, encode_image_bit
 
 
 BATCH = "__xpolicylab_batch_observations__"
@@ -32,6 +32,28 @@ class ObservationDecodingTests(unittest.IsolatedAsyncioTestCase):
 
     def observation(self, value):
         return {"vision": {"head": {"color": value}}}
+
+    def test_empty_image_sequence_keeps_empty_array_contract(self):
+        decoded = decode_image_bit([])
+        self.assertEqual(decoded.shape, (0,))
+        self.assertEqual(decoded.dtype, np.uint8)
+
+    def test_image_sequence_is_a_contiguous_uint8_stack(self):
+        decoded = decode_image_bit([self.bits, self.bits])
+        self.assertEqual(decoded.shape, (2, *self.rgb.shape))
+        self.assertEqual(decoded.dtype, np.uint8)
+        self.assertTrue(decoded.flags.c_contiguous)
+        np.testing.assert_allclose(decoded[0], self.rgb, atol=3)
+
+    def test_image_sequence_rejects_midstream_shape_mismatch(self):
+        different_shape = encode_image_bit(np.zeros((9, 12, 3), np.uint8))
+
+        with self.assertRaisesRegex(ValueError, r"^all input arrays must have the same shape$"):
+            decode_image_bit([self.bits, different_shape, self.bits])
+
+    def test_image_sequence_reports_corrupted_frame_index(self):
+        with self.assertRaisesRegex(ValueError, r"^Frame 2: Failed to decode image bits"):
+            decode_image_bit([self.bits, self.bits, b"not a JPEG"])
 
     def test_nested_envelopes_decode_without_changing_other_metadata(self):
         state = np.arange(7)

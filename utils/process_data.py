@@ -478,18 +478,30 @@ def _decode_single_image_bit(image_bit):
 
 
 def _decode_image_bit_sequence(image_bits):
-    frames = []
+    frame_count = len(image_bits)
+    if frame_count == 0:
+        return np.zeros((0,), dtype=np.uint8)
+
+    frames = None
+    frame_shape = None
 
     for index, image_bit in enumerate(image_bits):
         try:
-            frames.append(decode_image_bit(image_bit))
+            frame = decode_image_bit(image_bit)
         except ValueError as exc:
             raise ValueError(f"Frame {index}: {exc}") from exc
 
-    if not frames:
-        return np.zeros((0,), dtype=np.uint8)
+        if frames is None:
+            frame_shape = frame.shape
+            frames = np.empty((frame_count,) + frame_shape, dtype=np.uint8)
+        elif frame.shape != frame_shape:
+            # Match np.stack's shape contract without allowing assignment to
+            # broadcast, truncate, or otherwise alter a decoded frame.
+            raise ValueError("all input arrays must have the same shape")
 
-    return np.stack(frames, axis=0)
+        frames[index] = frame
+
+    return frames
 
 
 def decode_image_bit(image_bits):
