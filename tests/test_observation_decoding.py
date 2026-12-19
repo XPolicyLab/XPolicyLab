@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -13,6 +13,7 @@ from client_server.ws.model_server import PolicyServer
 from client_server.ws.protocol.codec import decode_envelope, encode_frame
 from client_server.ws.protocol.messages import MessageType
 from client_server.ws.protocol.schemas import Frame
+from XPolicyLab.utils import process_data
 from XPolicyLab.utils.process_data import decode_image_bit, decode_obs_images, encode_image_bit
 
 
@@ -44,6 +45,12 @@ class ObservationDecodingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decoded.dtype, np.uint8)
         self.assertTrue(decoded.flags.c_contiguous)
         np.testing.assert_allclose(decoded[0], self.rgb, atol=3)
+
+    def test_standard_frame_falls_back_without_rgb_decode_flag(self):
+        with patch.object(process_data.cv2, "IMREAD_COLOR_RGB", None):
+            decoded = decode_image_bit(self.bits)
+
+        np.testing.assert_allclose(decoded, self.rgb, atol=3)
 
     def test_image_sequence_rejects_midstream_shape_mismatch(self):
         different_shape = encode_image_bit(np.zeros((9, 12, 3), np.uint8))
