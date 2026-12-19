@@ -1,0 +1,56 @@
+policy_name: HyperBrain-RSI
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+# Where episode logs go (one directory per episode: meta.json, the robo calls, the executor's transcript and
+# the images it was shown); null = runs/HyperBrain-RSI/ in the XPolicyLab checkout. It must lie outside
+# this directory. The environment variable HPP_RUNS overrides it.
+runs_dir: null
+
+# Executor started for each episode: api (robo/agent.py: an LLM loop over a model API)
+# or test (robo/testdrive.py: a few scripted robo calls, to check the bridge without a model API).
+executor: api
+# The model API's protocol: openai (a chat endpoint, <base>/chat/completions) or anthropic (the Messages API,
+# <base>/v1/messages). HPP_API overrides it, HPP_MODEL the model, HPP_EFFORT the effort.
+executor_api: openai
+executor_model: openai/gpt-6.2-astra:openai
+# Base of <base>/chat/completions: https://zenmux.ai/api/v1 (evaluated; with executor_api anthropic the base of
+# <base>/v1/messages, https://zenmux.ai/api/anthropic there). HPP_API_BASE_URL overrides it.
+executor_base_url: https://zenmux.ai/api/v1
+# A file holding the platform's API key; HPP_API_KEY_FILE overrides it. Only the executor loop reads it:
+# the Python session the model drives runs without it.
+key_file: null
+# Proxy for the model API only, e.g. http://127.0.0.1:1080; null = direct. HPP_API_PROXY overrides it.
+executor_proxy: null
+# Reasoning effort sent as reasoning_effort (anthropic: output_config.effort): low | medium | high | xhigh;
+# null = the model's default.
+executor_reasoning_effort: xhigh
+# Per-episode budgets of the api executor.
+max_turns: 100
+max_wall_s: 3600
+max_cost_usd: 10.0
+max_text_replies: 20
+# Wall clock of one run_python call (s); past it the sandbox session restarts and its variables are lost.
+# The sim runs about 4 steps per second: 900 s lets one tool call drive a whole episode's steps.
+tool_timeout_s: 900
+# Images stay in the conversation, in the message after the turn that took them; every request resends the
+# conversation unchanged, which keeps it a cached prefix (and, with executor_api anthropic, the model's thinking
+# blocks valid). An openai endpoint caches by itself; with anthropic this turns on cache breakpoints.
+executor_cache: true
+
+# robo move/move_both: env steps of holding the end pose after each move, and whether to plan
+# around obstacles with cuRobo (robo/ik_curobo.py, GPU) when the straight paths collide.
+settle_steps: 2
+curobo: true
+# SAM3 weights for locate (robo/segment.py), loaded when the server starts (~14 s, ~2.85 GB GPU);
+# null = checkpoints/sam3 in this directory, where download_assets.sh puts them.
+sam3_weights: null
+sam3_preload: true
