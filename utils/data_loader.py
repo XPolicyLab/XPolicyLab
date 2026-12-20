@@ -13,7 +13,9 @@ def load_xspark_v1(hdf5_path, decode_images=True):
             elif isinstance(item, h5py.Dataset):
                 val = item[()]
                 
-                if key == "colors" and isinstance(val, np.ndarray):
+                if key == "colors" and (
+                    isinstance(val, np.ndarray) or (isinstance(val, bytes) and val.startswith(b"\xff\xd8"))
+                ):
                     d[key] = decode_image_bit(val) if decode_images else val
                     continue
 
