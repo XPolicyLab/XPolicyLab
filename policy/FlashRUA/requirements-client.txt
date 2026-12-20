@@ -1,0 +1,8 @@
+# Evaluation-client (RoboDojo) lightweight dependencies.
+# Matches merged Mibot_RUA bounds; never installs or upgrades PyTorch or Isaac Sim.
+numpy>=1.24,<3
+scipy>=1.10,<2
+Pillow>=10,<13
+opencv-python-headless>=4.8,<5
+pyyaml>=5,<7
+httpx>=0.27,<1
