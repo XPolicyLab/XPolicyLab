@@ -1,6 +1,6 @@
 # FlashRUA
 
-**Contributor:** Beijing Zhongguancun Academy | **Paper:** FlashRUA: Pure-RGB Programmable Action-Queue Embodied Agent | **Original code:** https://github.com/synsis/FlashRUA
+**Contributor:** Zhongguancun Academy | **Paper:** FlashRUA: Slow-Early, Fast-Late Robot-Use Agents via Amortized Action Queues, Quick Preemption, and Queue-Level RL | **arXiv:** [2612.13580](https://arxiv.org/abs/2612.13580) | **Original code:** [synsis/FlashRUA](https://github.com/synsis/FlashRUA)
 
 Evaluation-only, pure-RGB Programmable Action-Queue agent for RoboDojo (`bench_name=RoboDojo`, `env_cfg_type=arx_x5`, `action_type=joint`, `eval_batch=false`). FlashRUA pairs frontier multimodal reasoning (`OPENAI_BASE_URL` / `OPENAI_API_KEY`, default `gpt-6.3-astra-max`) with open-source Metric-3D perception (`SAM3` + `Depth-Anything-V2-Metric` + `FoundationStereo`), a persistent 3 mm voxel-hashed `MetricSceneMap`, swept-path obstacle clearance, and flange-local rigid-body spout-pivot kinematics. Strictly non-privileged: uses ONLY public RGB cameras (`cam_head`, `cam_left_wrist`, `cam_right_wrist`) and encoder proprioception (zero ground-truth state, zero simulator depth, zero task-name branching).
 
