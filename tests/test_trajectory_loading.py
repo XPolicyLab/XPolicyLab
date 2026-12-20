@@ -6,6 +6,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
+from XPolicyLab.utils.data_loader import load, load_xspark_v1
 from XPolicyLab.utils.load_file import load_hdf5
 from XPolicyLab.utils.process_data import decode_image_bit, encode_image_bit, pack_robot_state
 
@@ -60,3 +61,21 @@ class TrajectoryLoadingTests(unittest.TestCase):
         stored = episode["vision"]["head"]["colors"]
         self.assertEqual(stored, jpeg)
         np.testing.assert_allclose(decode_image_bit(stored), rgb, atol=3)
+
+    def test_conversion_loader_decodes_scalar_camera_jpeg_only_when_requested(self):
+        rgb = np.full((8, 12, 3), [220, 30, 10], np.uint8)
+        jpeg = encode_image_bit(rgb)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "episode.hdf5"
+            with h5py.File(path, "w") as file:
+                file["vision/head/colors"] = np.bytes_(jpeg)
+                file["metadata/colors"] = "红色"
+            raw = load_xspark_v1(path, decode_images=False)
+            self.assertEqual(raw["vision"]["head"]["colors"], jpeg)
+            for source in ("xspark", "RoboDojo"):
+                with self.subTest(source=source):
+                    episode = load(path, data_type=source)
+                    self.assertEqual(episode["metadata"]["colors"], "红色")
+                    frame = episode["vision"]["head"]["colors"]
+                    self.assertIsInstance(frame, np.ndarray)
+                    np.testing.assert_allclose(frame, rgb, atol=3)
