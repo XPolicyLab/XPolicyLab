@@ -24,7 +24,7 @@ Eval-only (training code release date TBD).
 
 ## Model Assets
 
-The download script pins the [Simple-X1.0-Preview checkpoint](https://huggingface.co/SimpleWorldLab/Simple-X1.0-Preview-RoboDojo/tree/37ae6c3ac508d5d29655c48ba3b3c28fafd89036) on Hugging Face. While the repository is private, sign in with an account that has read access.
+The download script pins the [Simple-X1.0-Preview checkpoint](https://huggingface.co/SimpleWorldLab/Simple-X1.0-Preview-RoboDojo/tree/f9784981c776c47e558964c4c2e3217b4261960f) on Hugging Face. While the repository is private, sign in with an account that has read access.
 
 ```bash
 bash download_checkpoint.sh
