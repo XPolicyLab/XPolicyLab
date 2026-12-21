@@ -49,7 +49,7 @@ class Model(_BaseModel):
             return [_hold_still_action(self._last_obs)]
         raise RuntimeError(
             "SimpleRUA has no server-side VLA policy. Actions are produced by the "
-            "pure-API VLM agent inside deploy.eval_one_episode(TASK_ENV, model_client)."
+            "Codex CLI VLM agent inside deploy.eval_one_episode(TASK_ENV, model_client)."
         )
 
     def get_action_batch(self, env_idx_list: list[int] | None = None) -> Any:

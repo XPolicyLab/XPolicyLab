@@ -45,12 +45,18 @@ esac
 export ROBODOJO_TASK_NAME="${ROBODOJO_TASK_NAME:-${task_name}}"
 export RUI_ENV_GPU_ID="${RUI_ENV_GPU_ID:-${env_gpu_id}}"
 
-# Fail fast before Isaac Sim starts when both Codex broker and API key are absent.
-if [[ "${eval_env_mode}" == "sim" && -z "${RUI_CODEX_BROKER_URL:-}" ]]; then
+# Fail fast before Isaac Sim starts when Codex CLI or credentials are absent.
+if [[ "${eval_env_mode}" == "sim" ]]; then
+    codex_bin="${RUI_CODEX_BIN:-${CODEX_BIN:-codex}}"
+    if ! command -v "${codex_bin}" >/dev/null 2>&1 && [[ ! -x "${codex_bin}" ]]; then
+        echo "[CLIENT][ERROR] Codex CLI (${codex_bin}) not found; install @openai/codex or set RUI_CODEX_BIN." >&2
+        exit 1
+    fi
     api_key_env="$(sed -n 's/^api_key_env:[[:space:]]*//p' "${yaml_file}" | head -n 1 | tr -d "\"' ")"
     api_key_env="${api_key_env:-OPENAI_API_KEY}"
-    if [[ -z "${!api_key_env:-}" ]]; then
-        echo "[CLIENT][ERROR] ${api_key_env} (or RUI_CODEX_BROKER_URL) is not set in the environment-client shell; refusing to start a scored evaluation." >&2
+    codex_home="${RUI_CODEX_HOME:-${CODEX_HOME:-${HOME}/.codex}}"
+    if [[ -z "${!api_key_env:-}" && ! -f "${codex_home}/auth.json" ]]; then
+        echo "[CLIENT][ERROR] Neither ${api_key_env} nor ${codex_home}/auth.json is available; refusing to start a scored evaluation." >&2
         exit 1
     fi
 fi

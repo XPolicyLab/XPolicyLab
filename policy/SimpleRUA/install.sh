@@ -68,4 +68,4 @@ fi
 
 "${python_bin}" -c "import ari, mcp, uvicorn, yaml, PIL, numpy, scipy; print('[INSTALL] verified imports ok:', ari.__file__)"
 echo "[INSTALL] SimpleRUA dependencies installed into ${python_bin}."
-echo "[INSTALL] Export OPENAI_API_KEY and OPENAI_BASE_URL before running evaluation."
+echo "[INSTALL] Ensure @openai/codex is installed and configure OPENAI_API_KEY (or codex login) before running evaluation."

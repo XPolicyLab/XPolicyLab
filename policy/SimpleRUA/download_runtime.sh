@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install frozen SimpleRUA runtime code (HITSZ PHANES Lab); external model API or Codex broker access is supplied separately.
+# Install frozen SimpleRUA runtime code (HITSZ PHANES Lab); Codex CLI and credentials are configured separately.
 set -euo pipefail
 if [[ $# -ne 1 ]]; then
     echo "usage: bash download_runtime.sh /path/to/environment/bin/python" >&2
@@ -7,4 +7,4 @@ if [[ $# -ne 1 ]]; then
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec bash "${SCRIPT_DIR}/install.sh" "$1" \
-    'git+https://github.com/zhanxch/SimpleRUA.git@1e2d8e23ceb468b56c83f15aedd65ffa3fbb27dd'
+    'git+https://github.com/zhanxch/SimpleRUA.git@45d14e6b6d9e4add8373a3229b3463b68f004f09'

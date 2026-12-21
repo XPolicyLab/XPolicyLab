@@ -12,10 +12,10 @@ Architecture inside `eval_one_episode`:
   2. Wraps the RoboDojo-provided `TASK_ENV` directly with GT-free `EpisodeAPI`
      and ARI v2 guardrails (strictly preserving simulator main-thread affinity).
   3. Starts an ephemeral localhost MCP server (`create_server`) on a free port
-     and runs `run_pure_api_episode` in a worker thread while the main thread
-     services `inbox`/`outbox` commands on `TASK_ENV`.
-  4. Persists complete `api-raw-qa.jsonl` (`raw_api_qa.v1`, no secrets),
-     `messages.json`, `actions.jsonl`, and `commands.jsonl`.
+     and runs `run_codex_episode` (isolated local Codex CLI) in a worker thread
+     while the main thread services `inbox`/`outbox` commands on `TASK_ENV`.
+  4. Persists complete `codex-events.jsonl`, `api-raw-qa.jsonl` (`raw_api_qa.v1`,
+     no secrets), `messages.json`, `actions.jsonl`, and `commands.jsonl`.
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ from ari.adapters.robodojo.rag_tasks import (
     GENERIC_ROBODOJO_ARI_SYSTEM_PROMPT,
     public_task_instruction,
 )
-from ari.runner.pure_api_runner import run_pure_api_episode
+from ari.runner.codex_runner import run_codex_episode
 
 DEPLOY_YML_PATH = Path(__file__).resolve().parent / "deploy.yml"
 
@@ -361,7 +361,7 @@ def eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str, 
 
 
 def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    del model_client  # Client-side pure-API VLM agent; no VLA server calls.
+    del model_client  # Client-side Codex CLI VLM agent; no VLA server calls.
     cfg = load_deploy_config() if deploy_cfg is None else dict(deploy_cfg)
     task_name = str(os.environ.get("ROBODOJO_TASK_NAME") or "episode").strip() or "episode"
     guardrails = _as_on_off(cfg.get("guardrails"), "on")
@@ -369,12 +369,9 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
     require_plan = _as_on_off(cfg.get("require_plan"), "off")
     model = str(os.environ.get("RUI_MODEL") or cfg.get("model", "gpt-6.3-astra"))
     effort = str(os.environ.get("RUI_EFFORT") or cfg.get("reasoning_effort", "xhigh"))
-    max_turns = int(cfg.get("max_turns", 200))
     max_wall_seconds = float(cfg.get("max_wall_seconds", 7200.0))
-    request_timeout = float(os.environ.get("RUI_REQUEST_TIMEOUT") or cfg.get("request_timeout", 300.0))
-    max_retries = int(os.environ.get("RUI_MAX_RETRIES") or cfg.get("max_retries", 8))
-    max_images = int(cfg.get("max_images_in_context", 6))
-    prune_trigger = int(cfg.get("image_prune_trigger", 18))
+    mcp_tool_timeout_sec = int(os.environ.get("RUI_MCP_TOOL_TIMEOUT_SEC") or cfg.get("mcp_tool_timeout_sec", 600))
+    codex_bin = os.environ.get("RUI_CODEX_BIN") or cfg.get("codex_bin")
     api_key_env = cfg.get("api_key_env")
     api_base_url_env = cfg.get("api_base_url_env")
     base_url = os.environ.get(str(api_base_url_env), "").strip() if api_base_url_env else None
@@ -415,12 +412,8 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
         api.save_observation(ws_dir / "obs")
         api.save_observation(ep_dir / "observations/000_initial")
 
-        broker_url = os.environ.get("RUI_CODEX_BROKER_URL", "").strip()
-        if broker_url and os.environ.get("RUI_MCP_PORT_BASE") and os.environ.get("RUI_ENV_GPU_ID") is not None:
-            port = int(os.environ["RUI_MCP_PORT_BASE"]) + int(os.environ["RUI_ENV_GPU_ID"])
-        else:
-            port = _pick_free_port()
-        broker_stop_event = threading.Event()
+        port = _pick_free_port()
+        codex_stop_event = threading.Event()
         mcp_alive, stop_mcp = _start_mcp_server(
             ws_dir=ws_dir,
             ep_dir=ep_dir,
@@ -451,42 +444,21 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
 
         def _run_agent() -> None:
             try:
-                if broker_url:
-                    import importlib.util
-                    broker_mod_path = Path(__file__).resolve().with_name("codex_broker_client.py")
-                    spec = importlib.util.spec_from_file_location("simplerua_codex_broker_client", broker_mod_path)
-                    assert spec is not None and spec.loader is not None
-                    broker_mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(broker_mod)
-                    agent_holder["summary"] = broker_mod.run_codex_broker_episode(
-                        broker_url=broker_url,
-                        mcp_url=f"http://127.0.0.1:{port}/mcp",
-                        prompt=f"## Official Task Description\n{detail_desc}\n",
-                        system_prompt=GENERIC_ROBODOJO_ARI_SYSTEM_PROMPT,
-                        output_dir=ep_dir,
-                        model=model,
-                        reasoning_effort=effort,
-                        max_wall_seconds=max_wall_seconds,
-                        task_name=task_name,
-                        stop_event=broker_stop_event,
-                    )
-                else:
-                    agent_holder["summary"] = run_pure_api_episode(
-                        mcp_url=f"http://127.0.0.1:{port}/mcp",
-                        prompt=f"## Official Task Description\n{detail_desc}\n",
-                        system_prompt=GENERIC_ROBODOJO_ARI_SYSTEM_PROMPT,
-                        output_dir=ep_dir,
-                        model=model,
-                        reasoning_effort=effort,
-                        max_turns=max_turns,
-                        max_wall_seconds=max_wall_seconds,
-                        request_timeout=request_timeout,
-                        max_retries=max_retries,
-                        max_images_in_context=max_images,
-                        image_prune_trigger=prune_trigger,
-                        base_url=base_url,
-                        api_key_env=str(api_key_env) if api_key_env else None,
-                    )
+                agent_holder["summary"] = run_codex_episode(
+                    mcp_url=f"http://127.0.0.1:{port}/mcp",
+                    prompt=f"## Official Task Description\n{detail_desc}\n",
+                    system_prompt=GENERIC_ROBODOJO_ARI_SYSTEM_PROMPT,
+                    output_dir=ep_dir,
+                    model=model,
+                    reasoning_effort=effort,
+                    max_wall_seconds=max_wall_seconds,
+                    mcp_tool_timeout_sec=mcp_tool_timeout_sec,
+                    codex_bin=str(codex_bin) if codex_bin else None,
+                    base_url=base_url,
+                    api_key_env=str(api_key_env) if api_key_env else None,
+                    task_name=task_name,
+                    stop_event=codex_stop_event,
+                )
             except Exception as exc:
                 agent_holder["error"] = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
             finally:
@@ -587,17 +559,15 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
                 finally:
                     api.close()
         finally:
-            if "broker_stop_event" in locals():
-                broker_stop_event.set()
-                if broker_url and api is not None and getattr(api, "over", False):
-                    time.sleep(1.5)
+            if "codex_stop_event" in locals():
+                codex_stop_event.set()
             try:
                 if stop_mcp is not None:
                     stop_mcp()
             finally:
                 try:
                     if agent_thread is not None:
-                        agent_thread.join(timeout=55.0 if broker_url else 30.0)
+                        agent_thread.join(timeout=30.0)
                 finally:
                     shutil.rmtree(ws_dir, ignore_errors=True)
 
@@ -610,12 +580,8 @@ def _eval_one_episode(TASK_ENV: Any, model_client: Any, *, deploy_cfg: dict[str,
         "effective_config": {
             "model": model,
             "reasoning_effort": effort,
-            "max_turns": max_turns,
             "max_wall_seconds": max_wall_seconds,
-            "request_timeout": request_timeout,
-            "max_retries": max_retries,
-            "max_images_in_context": max_images,
-            "image_prune_trigger": prune_trigger,
+            "mcp_tool_timeout_sec": mcp_tool_timeout_sec,
             "guardrails": guardrails,
             "obs_reuse": obs_reuse,
             "require_plan": require_plan,

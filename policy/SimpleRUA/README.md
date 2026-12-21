@@ -20,7 +20,7 @@ bash install.sh /opt/venvs/simplerua-policy/bin/python git+https://github.com/zh
 bash install.sh /opt/conda/envs/RoboDojo/bin/python git+https://github.com/zhanxch/SimpleRUA.git@submit/robodojo-agent-track
 ```
 
-Scored simulation runs via either the Codex CLI MCP broker (`RUI_CODEX_BROKER_URL`) or an OpenAI-compatible `/chat/completions` endpoint (`OPENAI_API_KEY` and `OPENAI_BASE_URL`) exported in the **environment-client shell** (never stored in configuration files). Optional: `RUI_MCP_PYTHON` selects the clean Python interpreter for the local MCP server subprocess (defaults to the client Python).
+Scored simulation runs via the local Codex CLI (`@openai/codex`, e.g. `npm install -g @openai/codex`) authenticated with either `OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`) exported in the **environment-client shell** or an authenticated `CODEX_HOME` (`RUI_CODEX_HOME` / `~/.codex`) — never stored in configuration files. Optional: `RUI_MCP_PYTHON` selects the clean Python interpreter for the local MCP server subprocess (defaults to the client Python), and `RUI_CODEX_BIN` overrides the `codex` binary path.
 
 ## Data Processing
 
@@ -58,7 +58,7 @@ bash scripts/robodojo.sh benchmark \
 
 ## Model Assets
 
-No downloadable VLA checkpoint exists. Team-authored runtime code is installed via `download_runtime.sh` / `install.sh` from the pinned MIT-licensed repository; closed-source model inference (`gpt-6.3-astra` with `reasoning_effort=xhigh`) is served through an OpenAI-compatible `/chat/completions` endpoint configured via `OPENAI_BASE_URL` and `OPENAI_API_KEY`.
+No downloadable VLA checkpoint exists. Team-authored runtime code is installed via `download_runtime.sh` / `install.sh` from the pinned MIT-licensed repository; closed-source model inference (`gpt-6.3-astra` with `reasoning_effort=xhigh`) runs through the official Codex CLI (`@openai/codex`) configured via `OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`) or `CODEX_HOME`.
 
 ## Configuration
 
@@ -74,26 +74,20 @@ Extra keys in `deploy.yml` beyond the standard XPolicyLab set:
 | `agent_track_compliant` | `true` | — | Enforces task-agnostic 8-tool runtime mode |
 | `experience_mode` | `none` | — | Disables cross-episode memory/retrieval |
 | `model` | `gpt-6.3-astra` | `RUI_MODEL` | Upstream closed-source VLM identifier |
-| `reasoning_effort` | `xhigh` | `RUI_EFFORT` | Reasoning effort level sent to the API |
+| `reasoning_effort` | `xhigh` | `RUI_EFFORT` | Reasoning effort level sent to Codex CLI |
 | `api_key_env` | `OPENAI_API_KEY` | — | Environment variable name holding the API key |
-| `api_base_url_env` | `OPENAI_BASE_URL` | — | Environment variable name holding the API base URL |
+| `api_base_url_env` | `OPENAI_BASE_URL` | — | Optional environment variable name holding a custom API base URL |
 | `control_freq_hz` | `25` | — | Dual-arm control frequency (Hz) |
 | `robot` | `arx_x5_dual_arm_14dof` | — | Embodiment kinematics profile |
 | `guardrails` | `"on"` | — | Hardware URDF joint limits, `> π/2 rad` branch-flip check, and `>4 cm` TCP watchdog |
 | `obs_reuse` | `"on"` | — | Reuses static camera calibration across turns |
 | `require_plan` | `"off"` | — | No mandatory planning gate tool |
-| `max_turns` | `200` | — | Maximum VLM tool-calling turns per episode |
 | `max_wall_seconds` | `7200` | — | Hard episode wall-clock timeout (seconds) |
+| `mcp_tool_timeout_sec` | `600` | `RUI_MCP_TOOL_TIMEOUT_SEC` | Per-tool MCP call timeout passed to Codex CLI (seconds) |
 | `require_live_detail_description` | `true` | — | Fails closed if `obs["extra_info"]["detailed_instruction"]` is missing |
-| `request_timeout` | `300` | `RUI_REQUEST_TIMEOUT` | Per-request HTTP/SSE read timeout (seconds) |
-| `max_retries` | `8` | `RUI_MAX_RETRIES` | Retries for transient HTTP 429/5xx or stream interruptions |
-| `max_images_in_context` | `6` | — | Recent images retained after batch pruning |
-| `image_prune_trigger` | `18` | — | Image threshold triggering `18->6` hysteresis pruning |
 | `raw_api_qa_log` | `api-raw-qa.jsonl` | — | Per-episode redacted raw API request/response log filename |
-
-Optional Codex CLI MCP runner override: set `RUI_CODEX_BROKER_URL` to delegate episodes to a local Codex CLI MCP broker via `codex_broker_client.py` (otherwise uses the built-in OpenAI-compatible HTTP runner `pure_api_runner.py`).
 
 ## Notes
 
-- `deploy.py` runs the VLM/MCP agent client-side inside `eval_one_episode(TASK_ENV, model_client)` with an isolated MCP subprocess and interacts with `TASK_ENV` through its public interface (`get_obs`, `take_action`, `is_episode_end`). `SimpleRUA` is listed in `tests/test_adapter_deploy_loops.py::CUSTOM_LOOPS`.
-- Every episode runs under the same frozen system prompt, the evaluator's live official Detail Description (`obs["extra_info"]["detailed_instruction"]`), and the 8 MCP tools (`observe`, `zoom_inspect`, `measure_geometry`, `check_reach`, `execute_chunk`, `execute_joint_hold`, `pick_and_verify`, `place_and_release`), writing redacted `api-raw-qa.jsonl` (`raw_api_qa.v1`), `messages.json`, prompts, `commands.jsonl`, `actions.jsonl`, and `xpolicylab_episode_summary.json`.
+- `deploy.py` runs the isolated Codex CLI MCP agent client-side inside `eval_one_episode(TASK_ENV, model_client)` with an isolated MCP subprocess and interacts with `TASK_ENV` through its public interface (`get_obs`, `take_action`, `is_episode_end`). `SimpleRUA` is listed in `tests/test_adapter_deploy_loops.py::CUSTOM_LOOPS`.
+- Every episode runs under the same frozen system prompt, the evaluator's live official Detail Description (`obs["extra_info"]["detailed_instruction"]`), and the 8 MCP tools (`observe`, `zoom_inspect`, `measure_geometry`, `check_reach`, `execute_chunk`, `execute_joint_hold`, `pick_and_verify`, `place_and_release`), writing redacted `codex-events.jsonl`, `api-raw-qa.jsonl` (`raw_api_qa.v1`), `messages.json`, prompts, `commands.jsonl`, `actions.jsonl`, and `xpolicylab_episode_summary.json`.
