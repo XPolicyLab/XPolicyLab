@@ -7,4 +7,4 @@ if [[ $# -ne 1 ]]; then
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec bash "${SCRIPT_DIR}/install.sh" "$1" \
-    'git+https://github.com/zhanxch/SimpleRUA.git@45d14e6b6d9e4add8373a3229b3463b68f004f09'
+    'git+https://github.com/zhanxch/SimpleRUA.git@51c7c3e145945f03ed708723ba393a7aaa18cb22'
