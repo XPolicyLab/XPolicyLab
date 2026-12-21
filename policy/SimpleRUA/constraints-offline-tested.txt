@@ -1,0 +1,14 @@
+# Observed direct dependencies and key transitives in the offline test environment.
+# This is a constraints snapshot, not a complete native simulator lockfile.
+# Python 3.11.16. GPU/XPolicyLab integration must be validated separately.
+numpy==1.26.0
+scipy==1.15.3
+Pillow==12.3.0
+PyYAML==6.0.2
+mcp==2.3.0
+uvicorn==0.54.0
+pytest==9.1.1
+starlette==1.9.0
+anyio==4.15.1
+pydantic==2.14.1
+httpx==0.28.1

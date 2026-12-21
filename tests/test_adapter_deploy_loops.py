@@ -20,6 +20,7 @@ POLICIES = Path(__file__).resolve().parents[1] / "policy"
 CUSTOM_LOOPS = {
     "GPT_6_Astra_Direct_EEF", "JoyAI_VL", "ME_Brain_1", "Mem_0",
     "PhysicalRSI", "WallX", "Meituan_Robotics_0",
+    "SimpleRUA",
 }
 SINGLE_ONLY = {
     "CloudRobo_WM", "LingBot_VA", "ME_Dex_1_0", "Q0_Preview", "VPP2",

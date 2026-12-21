@@ -1,0 +1,13 @@
+{
+  "policy": "SimpleRUA",
+  "contributor": "HITSZ PHANES Lab",
+  "repository": "https://github.com/zhanxch/SimpleRUA",
+  "branch": "submit/robodojo-agent-track",
+  "commit": "e142569b4ec7dff5050117617db4ce78959e0890",
+  "version": "1.3.0",
+  "source_adapter": "deploy/robodojo_xpolicylab",
+  "upstream_api_model": "gpt-6.3-astra",
+  "reasoning_effort": "xhigh",
+  "codex_broker_supported": true,
+  "runtime_changes_from_source": false
+}
