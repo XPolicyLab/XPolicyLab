@@ -1,6 +1,6 @@
 # MevoY-WAM
 
-**Contributor:** MevoY-WAM release team | **Paper / arXiv:** Unspecified in the release | **Original code:** MevoY-WAM at `bfad9de72333cd673f41e4a8403a5d68736fabd6`
+**Contributor:** MevoY-WAM release team | **Technical report:** [A 5000h Pilot Study of Robot Pretraining: From Multisource Data to WAM Transfer](https://github.com/midea-ai/MevoY-WAM/blob/202fd7db6718adad6b9248a7ef8f8091b7f47038/MevoY-WAM-Technical-Report-v1.pdf) | **Original code:** MevoY-WAM at `bfad9de72333cd673f41e4a8403a5d68736fabd6`
 
 These eval-only XPolicyLab adapters wrap the published Mutual and Mux inference package. Each adapter selects a particular benchmark contract and uses the published checkpoint ID. The table uses `<Variant>` for `Mutual` or `Mux`.
 
