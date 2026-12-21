@@ -109,6 +109,10 @@ All six fine-tunes share the `shared/wan/` assets, installed under `~/.mevoy-wam
 
 The pinned package resolves an ID inside the selected track, verifies its digest and accepts only the original ID or the exact installed directory or file path. This is a release-specific asset store. Paths are interpreted by the release loader, including when supplied via an explicit checkpoint path key.
 
+## RoboTwin 2.0 results
+
+See the [full per-task table](results/robotwin_results.md) and [machine-readable counts](results/robotwin_results.json) for the self-reported historical Clean and Randomized evaluations of both models. These runs are separate from the adapter smoke tests below.
+
 ## Validation
 
 Local CPU fixtures exercised `eval.sh` and the XPolicyLab debug client for both variants on RoboTwin, RoboDojo simulation and all three RoboDojo Real embodiments, with both plain and encoded RGB observations. The fixtures substituted for transport, model inference and unavailable dependencies. They checked adapter imports, launcher argument forwarding, checkpoint selection and output action shapes. Separately, all ten variant/embodiment combinations completed a 20-action-step debug episode on one RTX 5090 (PyTorch 2.8.0, CUDA 12.8) with the published checkpoints and encoded RGB over local WebSockets: both models on RoboTwin 2.0 (Aloha-AgileX), RoboDojo Sim (ARX X5), and RoboDojo Real (ARX X5, Piper, Piper X). These use synthetic observations and no simulator or physical robot; the Piper/Piper X checks use synthetic robot metadata. This verifies checkpoint loading, transport and the returned action contract, not benchmark performance or a Real station deployment.
