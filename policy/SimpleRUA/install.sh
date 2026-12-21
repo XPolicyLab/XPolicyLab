@@ -44,10 +44,10 @@ else
         target_spec="${candidate_root}"
         install_editable=1
     else
-        echo "[INSTALL][ERROR] Cannot auto-locate robot-use-interface repo from ${SCRIPT_DIR}." >&2
-        echo "[INSTALL][ERROR] When copied into XPolicyLab/policy/SimpleRUA, pass the RUI checkout path or git URL explicitly:" >&2
-        echo "[INSTALL][ERROR]   bash install.sh ${python_bin} /path/to/RUI" >&2
-        echo "[INSTALL][ERROR]   bash install.sh ${python_bin} git+https://github.com/zhanxch/RUI.git@<commit>" >&2
+        echo "[INSTALL][ERROR] Cannot auto-locate SimpleRUA repo from ${SCRIPT_DIR}." >&2
+        echo "[INSTALL][ERROR] When copied into XPolicyLab/policy/SimpleRUA, pass the checkout path or git URL explicitly:" >&2
+        echo "[INSTALL][ERROR]   bash install.sh ${python_bin} /path/to/SimpleRUA" >&2
+        echo "[INSTALL][ERROR]   bash install.sh ${python_bin} git+https://github.com/zhanxch/SimpleRUA.git@<commit>" >&2
         exit 1
     fi
 fi
