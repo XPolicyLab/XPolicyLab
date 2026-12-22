@@ -1,0 +1,6 @@
+include LICENSE MANIFEST.in pyproject.toml
+recursive-include skills *.md
+include twin_rua/services/twin/library.json
+recursive-include twin_rua *.py *.c *.toml *.md *.urdf *.typed *.js *.ts *.html *.css UPSTREAM_LICENSE
+recursive-exclude * __pycache__ *.py[cod]
+global-exclude .DS_Store
