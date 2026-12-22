@@ -12,7 +12,6 @@ ckpt_name="${3}"
 env_cfg_type="${4}"
 action_type="${5}"
 seed="${6}"
-policy_gpu_id="${7}"
 policy_conda_env="${8}"
 policy_server_port="${9}"
 policy_server_host="${10:-localhost}"
@@ -28,29 +27,25 @@ source "${SCRIPT_DIR}/tools/activate_env.sh" "${policy_conda_env}"
 # shellcheck disable=SC1091
 source "${XPL_ROOT}/utils/resolve_eval_env_type.sh"
 mode="$(resolve_eval_env_type)"
+debug_mode=False
+if [[ "${mode}" == "debug" ]]; then
+    debug_mode=True
+fi
 
 export PYTHONPATH="${BENCH_ROOT}:${XPL_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONDONTWRITEBYTECODE=1
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
-export RD_SETTLE_MODE="all"
-export RD_FAST_PREVIEW="1"
-export RD_INTERARM_ESCAPE="1"
-
-if [[ "${mode}" == "debug" ]]; then
-    gpu_visible=""
-    debug_flag="True"
-else
-    gpu_visible="${policy_gpu_id}"
-    debug_flag="False"
-fi
+export CUDA_VISIBLE_DEVICES=""
+unset TWIN_RUA_API_KEY DEEPSEEK_API_KEY TWIN_RUA_API_KEY_FILE
 
 echo "[SERVER] policy=${policy_name}, mode=${mode}, task=${task_name}, host=${policy_server_host}, port=${policy_server_port}"
 
-exec env PYTHONWARNINGS=ignore::UserWarning CUDA_VISIBLE_DEVICES="${gpu_visible}" \
+exec env PYTHONWARNINGS=ignore::UserWarning \
     python "${XPL_ROOT}/setup_policy_server.py" \
     --config_path "${yaml_file}" \
     --overrides \
+    "debug_mode=${debug_mode}" \
     "port=${policy_server_port}" \
     "host=${policy_server_host}" \
     "bench_name=${bench_name}" \
@@ -59,5 +54,4 @@ exec env PYTHONWARNINGS=ignore::UserWarning CUDA_VISIBLE_DEVICES="${gpu_visible}
     "env_cfg_type=${env_cfg_type}" \
     "seed=${seed}" \
     "policy_name=${policy_name}" \
-    "action_type=${action_type}" \
-    "debug_mode=${debug_flag}"
+    "action_type=${action_type}"

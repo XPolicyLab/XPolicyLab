@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install XPolicyLab + TwinRUA policy server dependencies into the active Python environment.
+# Install the XPolicyLab server and TwinRUA planner into the active Python environment.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,5 +17,5 @@ if [[ "${PIP_EXTRA_INDEX_URL:-}" != *"pypi.org/simple"* ]]; then
 fi
 python -m pip install --upgrade pip "packaging>=24.2" "setuptools>=77.0.3"
 python -m pip install -e "${XPL_ROOT}"
-python -m pip install -e "${TWIN_RUA_SRC}[xpolicylab,twin,robodojo,benchmarks]"
+python -m pip install -e "${TWIN_RUA_SRC}[xpolicylab,twin,robodojo,benchmarks]" "python-fcl>=0.7,<0.8"
 python -c "import twin_rua; print(twin_rua.__file__)"

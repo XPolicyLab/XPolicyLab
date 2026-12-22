@@ -1,14 +1,5 @@
 #!/usr/bin/env python3
-"""Download public perception weights (SAM3) and verify/stage ARX-X5 URDF assets.
-
-TwinRUA has no trained policy checkpoint; it pairs an external LLM API with:
-1. Public SAM3 segmentation weights (`facebook/sam3`, `sam3.pt`) when running
-   with local SAM3 perception.
-2. Public RoboDojo ARX-X5 geometry (13 required files: `X5A.urdf`, `curobo.yml`,
-   9 `meshes/*.STL`, and 2 `meshes/*.glb` camera meshes), already present at
-   `<RoboDojo>/Assets/Robots/x5/` in standard co-located runs and optionally
-   staged under `policy/TwinRUA/calibration/` for split-machine runs.
-"""
+"""Verify RoboDojo ARX-X5 geometry and optionally download weights for local SAM3."""
 
 from __future__ import annotations
 
@@ -64,7 +55,7 @@ def download_sam3(output_dir: Path, repo_id: str, filename: str, revision: str) 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sam3", action="store_true", help="Download public SAM3 checkpoint from Hugging Face")
+    parser.add_argument("--sam3", action="store_true", help="Download SAM3 weights from Hugging Face (requires access)")
     parser.add_argument("--sam3-repo", default="facebook/sam3", help="Hugging Face repo ID for SAM3")
     parser.add_argument(
         "--sam3-revision", default="3c879f39826c281e95690f02c7821c4de09afae7", help="SAM3 repository revision"
@@ -80,12 +71,13 @@ def main() -> int:
         "--stage-x5-from",
         type=Path,
         default=None,
-        help="Copy required RoboDojo Assets/Robots/x5 files (X5A.urdf, curobo.yml, 9 STL meshes, 2 GLB camera meshes) into policy/TwinRUA/calibration for split-machine serving",
+        help="Copy the 13 ARX-X5 files into policy/TwinRUA/calibration for local verification",
     )
     parser.add_argument(
         "--verify-x5",
         action="store_true",
-        help="Verify required X5 geometry files exist (X5A.urdf, curobo.yml, 9 STL meshes, 2 GLB camera meshes)",
+        help="Check the URDF, cuRobo configuration and 11 meshes in RoboDojo Assets/Robots/x5 "
+             "or in policy/TwinRUA/calibration if it contains X5A.urdf",
     )
     args = parser.parse_args()
 

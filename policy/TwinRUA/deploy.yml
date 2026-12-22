@@ -12,9 +12,9 @@ gpu_id: null
 eval_batch: false
 
 # TwinRUA Agent Track runtime configuration
-poll_timeout_s: 20.0
-trial_end_grace_s: 15.0
 episode_timeout_s: 10800
+stall_limit_s: 1500
+trial_end_grace_s: 20.0
 agent_backend: codex
 llm_model: deepseek-flash
 provider_profile: deepseek.chat_completions
@@ -22,6 +22,8 @@ provider_url: https://api.deepseek.com
 reasoning_effort: max
 perception_mode: twin
 sam3_url: null
+files_broker_url: null
+planner_python: null
 save_exchanges: false
 output_root: runs/TwinRUA
 prune_episode_scratch: true

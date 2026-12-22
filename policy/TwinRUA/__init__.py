@@ -1,1 +1,1 @@
-"""TwinRUA WebSocket policy adapter for XPolicyLab / RoboDojo Agent Track."""
+"""TwinRUA native RoboDojo Agent Track adapter for XPolicyLab."""
