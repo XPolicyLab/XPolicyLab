@@ -1,0 +1,84 @@
+[project]
+name = "twin-rua"
+version = "0.2.0"
+description = "Standalone Twin-RUA robot-use agent harness for RoboDojo with Digital Twin perception and Codex/Claude Code runtimes"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["robotics", "digital-twin", "agents", "mcp", "robodojo", "embodied-ai"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "rich>=13.0.0",
+    "huggingface-hub>=0.28,<2",
+    "numpy>=1.24",
+    "pillow>=10",
+    "pydantic>=2,<3",
+    "jsonschema>=4.18",
+    "httpx>=0.28,<1",
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.29,<1",
+    "openai-codex==0.147.0",
+    "claude-agent-sdk==0.2.165",
+    "textual>=0.70.0",
+]
+
+[project.optional-dependencies]
+antigravity = ["google-antigravity==0.1.23"]
+twin = ["scipy>=1.14", "opencv-python-headless>=4.8,<5"]
+twin-tracking = ["scipy>=1.14", "opencv-python-headless>=4.8,<5"]
+benchmarks = ["scipy>=1.10", "PyYAML>=6,<7"]
+xpolicylab = ["websockets>=14,<18", "msgpack>=1,<2", "msgpack-numpy==0.4.8"]
+tui = []
+codex = []
+claude = []
+dev = ["build>=1", "twine>=6", "tomli-w>=1", "pytest>=8"]
+robodojo = [
+    "trimesh>=4,<5",
+    "python-fcl>=0.7,<0.8",
+    "imageio>=2.0",
+    "scipy>=1.10",
+    "imageio-ffmpeg>=0.4",
+]
+
+[project.scripts]
+twin-rua = "twin_rua.cli:main"
+
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["twin_rua*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"twin_rua.services.twin" = ["library.json", "raster.c"]
+"twin_rua.agents.opencode" = ["bridge.js"]
+"twin_rua.agents.gemini_cli" = ["robotBridge.ts"]
+"twin_rua.ui.web" = ["static/*.html", "static/*.js", "static/*.css"]
+"twin_rua" = ["py.typed"]
+"twin_rua.resources" = ["prompts/**/*.md", "skills/**/*.md"]
+"twin_rua.integrations.robodojo" = ["deployment.toml", "SOURCE.md", "UPSTREAM_LICENSE", "environment/*.urdf"]
+"twin_rua.services.actor" = ["recipes/*.toml"]
+"twin_rua.services.perception" = ["recipes/*.toml"]
+
+# Native services run in separate environments without planner/UI dependencies.
+[tool.twin-rua.runtime]
+exclude-dependencies = ["openai-codex", "claude-agent-sdk", "textual"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
