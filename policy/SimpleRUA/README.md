@@ -15,7 +15,7 @@ cd XPolicyLab/policy/SimpleRUA
 # Template (when download_runtime.sh is present in the XPolicyLab policy directory):
 bash download_runtime.sh /path/to/environment/bin/python
 
-# Or install directly from a local checkout or pinned Git revision:
+# Or install directly from a local checkout or Git URL:
 bash install.sh /opt/venvs/simplerua-policy/bin/python git+https://github.com/zhanxch/SimpleRUA.git@submit/robodojo-agent-track
 bash install.sh /opt/conda/envs/RoboDojo/bin/python git+https://github.com/zhanxch/SimpleRUA.git@submit/robodojo-agent-track
 ```
@@ -58,7 +58,7 @@ bash scripts/robodojo.sh benchmark \
 
 ## Model Assets
 
-No downloadable VLA checkpoint exists. Team-authored runtime code is installed via `download_runtime.sh` / `install.sh` from the pinned MIT-licensed repository; closed-source model inference (`gpt-6.3-astra` with `reasoning_effort=xhigh`) runs through the official Codex CLI (`@openai/codex`) configured via `OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`) or `CODEX_HOME`.
+No downloadable VLA checkpoint exists. Team-authored runtime code is installed via `download_runtime.sh` / `install.sh` from the MIT-licensed upstream repository; closed-source model inference (`gpt-6.3-astra` with `reasoning_effort=xhigh`) runs through the official Codex CLI (`@openai/codex`) configured via `OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`) or `CODEX_HOME`.
 
 ## Configuration
 
