@@ -46,13 +46,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if [[ -z "${TWIN_RUA_PLANNER_PYTHON:-}" ]]; then
-    TWIN_RUA_PLANNER_PYTHON="$(
-        source "${SCRIPT_DIR}/tools/activate_env.sh" "${policy_conda_env}" >/dev/null 2>&1 && command -v python
-    )"
-    export TWIN_RUA_PLANNER_PYTHON
-fi
-
 echo "[MAIN] start server, policy_server_port=${policy_server_port}"
 
 setsid bash "${SERVER_SCRIPT}" \

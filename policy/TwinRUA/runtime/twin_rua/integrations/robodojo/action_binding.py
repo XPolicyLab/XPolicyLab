@@ -21,7 +21,7 @@ class ActionBinding(ArmGripperBinding):
             control = arm.control
             if (tuple(arm.joint_names) != X5_JOINT_NAMES or arm.control_frame != "x5_grasp_site"
                     or control is None or set(control.commands) != {"joints", "pose"}
-                    or control.pose_solver != "dls" or not control.joint_preview
+                    or control.pose_solver != "native" or not control.joint_preview
                     or control.rotation != "full" or control.rotation_reference != "measured"
                     or control.gripper != "continuous"):
                 raise ValueError("RoboDojo must publish the ordered X5 joints and grasp-site control contract")

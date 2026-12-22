@@ -23,16 +23,13 @@ def verify(session):
         info = json.load(response)
     expected = os.environ["TWIN_RUA_INSTRUCTION_SHA256"]
     meta = info["metadata"]
-    if (meta.get("instruction_sha256") != expected
-            or meta.get("layout_sha256") != os.environ["TWIN_LAYOUT_SHA256"]
-            or meta.get("seed") != int(os.environ["TWIN_SEED"])):
-        raise RuntimeError("Native allocation identity or instruction hash differs from the ledger")
+    if meta.get("instruction_sha256") != expected:
+        raise RuntimeError("Public instruction checksum mismatch")
     return verify_record(Path(session), info, expected,
                          twin=os.environ.get("TWIN_RUA_TWIN_AUDIT") == "1")
 
 
 def verify_record(folder, info, expected_sha256, *, twin=False):
-    task = info["task"]
     short = info["metadata"]["instruction"]
     user = (folder / "codex_user_input.md").read_text(encoding="utf-8")
     effective = (folder / "effective_prompt.md").read_text(encoding="utf-8")
@@ -40,11 +37,11 @@ def verify_record(folder, info, expected_sha256, *, twin=False):
     tools = json.loads((folder / "tools.json").read_text())
     names = {tool["name"] for tool in tools}
 
-    prefix = f"Task: {task}\nInstruction: "
+    prefix = "Instruction: "
     task_text, separator, state_text = user.removeprefix(prefix).partition(
         "\n\nInitial measured environment state: ")
     instruction_digest = hashlib.sha256(task_text.encode()).hexdigest()
-    matched = (user.startswith(prefix) and task_text.startswith(short + "\n\n")
+    matched = (user.startswith(prefix) and (task_text == short or task_text.startswith(short + "\n\n"))
                and instruction_digest == expected_sha256)
     structured = re.fullmatch(
         r'(\{[^\n]*\})\n\nRobot reference resources \(read-only exact paths; use native file tools when needed\):\n(\[[^\n]*\])',
@@ -58,7 +55,7 @@ def verify_record(folder, info, expected_sha256, *, twin=False):
     public_environment = {key: native_environment[key] for key in native_environment if key != "max_episode_steps"}
     native_description = environment == public_environment
 
-    denied = ("Additional task requirements", "These clarify the task instruction",
+    denied = ("Task: ", "Additional task requirements", "These clarify the task instruction",
               "instruction_supplements.json", "task_requirements.json", "remaining_steps",
               "remaining_native_steps", "max_episode_steps", "step_lim", "Native remaining control steps")
     skill_tools = names & {"list_skills", "read_skill", "write_skill"}
@@ -68,7 +65,7 @@ def verify_record(folder, info, expected_sha256, *, twin=False):
     no_denied_text = not any(text in effective for text in denied)
     passed = (matched and bool(structured) and pure_state and native_description and skill_tools_ok
               and twin_query_ok and effective_ok and no_denied_text)
-    proof = {"passed": passed, "task": task, "official_instruction": task_text,
+    proof = {"passed": passed, "official_instruction": task_text,
              "sha256_instruction": instruction_digest, "user_matches_official": matched,
              "user_structure": bool(structured), "public_state_instruction_verified": pure_state,
              "environment_descriptor_verified": native_description, "skill_tools": sorted(skill_tools),

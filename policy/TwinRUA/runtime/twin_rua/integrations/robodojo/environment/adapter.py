@@ -1,8 +1,7 @@
-"""RoboDojo native primitives; shared tools own loops and artifact encoding."""
+"""RoboDojo primitives driven by public observations and acknowledged actions."""
 
 from __future__ import annotations
 
-import hashlib
 import math
 import os
 import time
@@ -15,10 +14,7 @@ from typing import Any
 import numpy as np
 
 from twin_rua.integrations.robodojo.environment.finalization import finish_policy
-from twin_rua.integrations.robodojo.environment.geometry import (
-    CAMERA_ALIASES,
-    capture_geometry,
-)
+from twin_rua.integrations.robodojo.environment.camera_projection import CAMERA_NAMES, camera_frame
 from twin_rua.integrations.robodojo.environment.kinematics import (
     GRASP_SITE,
     GRASP_SITE_DESCRIPTION,
@@ -26,11 +22,9 @@ from twin_rua.integrations.robodojo.environment.kinematics import (
     DualKinematics,
     grasp_pose,
     native_pose,
-    native_opening,
-    physical_opening,
-    transform,
+    pose_vector,
 )
-from twin_rua.integrations.robodojo.environment.native_compat import native_call, plan_eef_step
+from twin_rua.integrations.robodojo.environment.native_compat import plan_eef_step
 from twin_rua.services.environment.contracts import (
     GoalRegionRequest,
     GoalRegionReply,
@@ -51,7 +45,7 @@ from twin_rua.services.environment.contracts import (
     RequestRejected,
     StepReceipt,
 )
-from twin_rua.services.environment.snapshots import CameraFrame, CapturedObservation
+from twin_rua.services.environment.snapshots import CapturedObservation
 
 
 def _quaternion_distance(left, right) -> float:
@@ -64,60 +58,40 @@ def _quaternion_distance(left, right) -> float:
 
 
 class Adapter:
-    """Expose one room's state and primitive commands through a native-call callback.
-
-    The host controls thread placement through ``native_call``. Multi-step
-    motion programs remain in the shared tools.
-    """
-
-    def __init__(self, env, output, layout, layout_sha256, *, episode_id="episode", slot=0,
-                 ik_joint_delta_guard=True, depth_enabled=True, calibration_enabled=True,
-                 native_call=native_call, solver_factory=None):
-        if depth_enabled and not calibration_enabled:
-            raise ValueError("Disabling camera calibration requires depth_enabled=False")
-        self._native_call, self._solver_factory = native_call, solver_factory
-        self.env, self.slot = env, slot
+    def __init__(self, bridge, output, robot, solver, *, episode_id="episode", ik_joint_delta_guard=True):
+        self.bridge = bridge
         self._path_cache = {}
         self._path_cache_state = None
         self._phase_retries = {}
-        self.output, self.layout = Path(output), Path(layout)
-        if hashlib.sha256(self.layout.read_bytes()).hexdigest() != layout_sha256:
-            raise ValueError("Layout SHA256 mismatch")
-        self.layout_sha256, self.episode_id = layout_sha256, episode_id
+        self.output, self.episode_id = Path(output), episode_id
         self.ik_joint_delta_guard = ik_joint_delta_guard
-        self.depth_enabled = depth_enabled
-        self.calibration_enabled = calibration_enabled
-        self.started = self.sealed = self.closed = False
+        self.started = self.closed = False
         self.stop_reason = self.finish_request = None
-        self.physics_per_tick = round(1 / (25 * env.dt))
-        if not np.isclose(self.physics_per_tick * env.dt, 1 / 25):
-            raise ValueError("Native timestep is incompatible with 25 Hz control")
-        self.robots = {robot.arm_name.removesuffix("_arm"): robot
-                       for robot in env.robot_manager.robot_list if robot.type == "target"}
-        if set(self.robots) != {"left", "right"} or any(
-            robot.robot_name != "x5" for robot in self.robots.values()
-        ):
-            raise ValueError("RoboDojo requires its two target X5 arms")
+        self.robots = dict.fromkeys(("left", "right"), robot)
+        self.gripper_geometry = dict.fromkeys(self.robots, robot.gripper)
+        self.gripper_limits = dict.fromkeys(self.robots, robot.gripper_limits[0])
+        self.ik_solvers = dict.fromkeys(self.robots, solver)
+        self.link6_from_optical = robot.link6_from_optical
         self.description = EnvironmentDescription(
             arms=[ArmDescription(
                 name=name, control_frame=GRASP_SITE,
                 grasp_site_description=GRASP_SITE_DESCRIPTION,
                 rotation_radius_m=float(np.linalg.norm(T_NATIVE_FROM_GRASP[:3, 3])),
                 joint_names=list(self.robots[name].arm_joints_name), joint_tracking_tolerance_rad=.35,
-                control=ArmControlCapabilities(commands=["joints", "pose"], pose_solver="dls", joint_preview=True),
+                control=ArmControlCapabilities(commands=["joints", "pose"], pose_solver="native", joint_preview=True),
             ) for name in ("left", "right")],
             cameras=[CameraDescription(name=name, role="scene" if name == "head" else "wrist",
-                                       has_depth=depth_enabled, has_calibration=calibration_enabled)
-                     for name in CAMERA_ALIASES],
-            control_frequency_hz=25, max_episode_steps=int(env.step_lim), action_binding="robodojo_pi05",
+                                       has_depth=False, has_calibration=True)
+                     for name in CAMERA_NAMES],
+            control_frequency_hz=25, max_episode_steps=10000, action_binding="robodojo_pi05",
             metadata={"ik_joint_delta_guard": ik_joint_delta_guard,
-                      "layout_sha256": layout_sha256, "physics_per_tick": self.physics_per_tick,
+                      "goal_region_search": True,
                       "safe_path_preview": True, "joint_home": True,
                       "workspace_bounds": [[-1., -.8, .5], [1., .8, 1.3]]},
         )
         self.fk = None
         self.gripper_commands: dict[str, float] = {}
-        self.ik_solvers = {}
+        self.openings = {}
 
         from .settling import SETTLE_MODES
 
@@ -128,105 +102,47 @@ class Adapter:
 
     @property
     def steps(self):
-        return int(self.env.take_action_cnt[self.slot])
+        return self.bridge.steps
 
     @property
     def ended(self):
-        return bool(self.env.end_flag[self.slot])
+        return self.bridge.ended
 
-    def start(self, *, reset: bool = True) -> EnvironmentState:
+    def start(self) -> EnvironmentState:
         if self.started:
-            raise RequestRejected("Native initialization was already attempted")
+            raise RequestRejected("Episode already started")
         self.started = True
-        if reset:
-            # Evaluation seed chooses the asset directory. The native environment
-            # reset takes the index of the selected scene in the official layout list.
-            task_name, separator, file_index = self.layout.stem.rpartition("_")
-            if not separator or not file_index.isdecimal():
-                raise ValueError(f"Expected an indexed official layout: {self.layout}")
-            indexed = []
-            for path in self.layout.parent.glob(task_name + "_*.json"):
-                name, _, suffix = path.stem.rpartition("_")
-                if name == task_name and suffix.isdecimal():
-                    indexed.append((int(suffix), path))
-            indexed.sort(key=lambda pair: pair[0])
-            layout_id = [path for _, path in indexed].index(self.layout)
-            self.env.seed_manager.seed_info = {layout_id: {"scene_layout": str(self.layout)}}
-            self.env.reset(seed=[layout_id])
-            # Match native evaluation: rewards and supporting arms follow reset.
-            self.env.run_reward()
-            if hasattr(self.env, "get_score"):
-                self.env.get_score()
-            if getattr(self.env, "interact", False) and hasattr(self.env, "query_support_arm_traj"):
-                self.env.query_support_arm_traj(env_idx=self.slot)
-        self.gripper_limits = self._gripper_limits()
-        self.fk = DualKinematics(self.env, slot=self.slot)
+        self.fk = DualKinematics(self.robots)
+        state = self.bridge.obs["state"]
+        self.gripper_commands = {name: float(state[f"{name}_ee_joint_state"][0]) for name in self.robots}
+        self._observe(state)
         self.fk.check()
         self._initialize_robot_geometry()
-        native = self.env.get_obs()["state"]
-        self.gripper_commands = {name: float(native[f"{name}_ee_joint_state"][0]) for name in self.robots}
-        from .ik.curobo import acquire_solvers
-        self.ik_solvers = self._native_call(self.env, self._solver_factory or acquire_solvers)
-        self.description.metadata["goal_region_search"] = True
-        self._save_native_outcome()
         initial = self.read_state()
         self.initial_joints = {name: tuple(arm.joints) for name, arm in initial.arms.items()}
         return initial
 
     def _initialize_robot_geometry(self):
-        from .robot_geometry import load_robot_geometry
-        from .gripper_geometry import X5Gripper
-
         from .interarm import ArmCollisionModel, InterArm
 
-        models, mesh_sets, arms, collision_models, self.gripper_geometry = {}, {}, {}, {}, {}
-        for name, robot in self.robots.items():
-            key = str(Path(robot.urdf_path).resolve())
-            if key not in models:
-                mesh_sets[key] = []
-                models[key] = load_robot_geometry(robot.urdf_path, collision_meshes=mesh_sets[key])
-            geometry = models[key]
-            collision_models[name] = ArmCollisionModel(geometry, robot.arm_joints_name, mesh_sets[key])
-            limits = self._robot_key(robot).data.joint_pos_limits[
-                self.slot, robot.gripper_joint_indices].cpu().numpy()
-            gripper = X5Gripper(geometry, scale=robot.gripper_scale, limits=limits,
-                                mimic=robot.gripper_move["mimic"], sign=robot.gripper_move["sign"])
-            self.gripper_geometry[name] = gripper
-            model_id = geometry["asset_sha256"]["X5A.urdf"]
-            arms[name] = {"model_id": model_id, "hand": gripper.summary}
-        self.interarm = InterArm(collision_models)
+        robot = self.robots["left"]
+        model_id = robot.model["asset_sha256"]["X5A.urdf"]
+        self.interarm = InterArm({name: ArmCollisionModel(robot.model, robot.arm_joints_name, robot.meshes)
+                                  for name in self.robots})
         self.description.metadata.update({
             "gripper_opening_models": {name: g.model for name, g in self.gripper_geometry.items()},
             "robot_manual": "robodojo/robot-reference.md",
             "artifact_payloads": {"robot_calibration": {
-                "schema_version": 1, "arms": arms,
-                "models": {g["asset_sha256"]["X5A.urdf"]: g for g in models.values()},
+                "schema_version": 1, "models": {model_id: robot.model},
+                "arms": {name: {"model_id": model_id, "hand": robot.gripper.summary} for name in self.robots},
             }},
         })
 
         from twin_rua.integrations.robot_resources import add_robot_resources
         add_robot_resources(self.description)
 
-    def _robot_key(self, robot):
-        manager = self.env.robot_manager
-        return manager.robot_key[manager.robot_list.index(robot)]
-
-    def _gripper_limits(self):
-        limits = {}
-        for arm, robot in self.robots.items():
-            pair = self._robot_key(robot).data.joint_pos_limits[
-                self.slot, robot.gripper_joint_indices[0]
-            ].cpu().numpy()
-            if not np.isfinite(pair).all() or pair[1] <= pair[0]:
-                raise ValueError("Invalid physical gripper joint limits")
-            limits[arm] = pair.tolist()
-        return limits
-
     def _raw_joint_limits(self, arm):
-        robot = self.robots[arm]
-        return self._robot_key(robot).data.soft_joint_pos_limits[
-            self.slot, robot.arm_joint_indices
-        ].cpu().numpy()
+        return self.robots[arm].arm_limits
 
     def _joint_limits(self, arm):
         from .ik.recovery import x5_physical_joint_limits
@@ -234,38 +150,40 @@ class Adapter:
         return x5_physical_joint_limits(getattr(robot, "arm_joints_name", ()), self._raw_joint_limits(arm))
 
     def _active(self):
-        if not self.started or self.ended or self.sealed:
+        if not self.started or self.ended or self.bridge.sealed:
             raise RequestRejected("Native episode is not active")
+
+    def _observe(self, state):
+        from .gripper_geometry import estimate_opening
+        self.fk.update(state)
+        for name, gripper in self.gripper_geometry.items():
+            applied = float(state[f"{name}_ee_joint_state"][0])
+            previous = self.openings.get(name)
+            self.openings[name] = estimate_opening(
+                gripper, applied, self.gripper_commands[name], previous[0] if previous else None,
+            )
 
     def read_state(self) -> EnvironmentState:
         if not self.started:
-            raise RequestRejected("Native episode has not started")
-        manager, raw = self.env.robot_manager, self.env.get_obs()
+            raise RequestRejected("Episode has not started")
+        raw = self.bridge.obs
         native, arms = raw["state"], {}
-        for name, robot in self.robots.items():
-            link_pose = manager.get_real_endpose(robot, is_relative=True)[self.slot]
-            fingers = manager.get_end_effector_real_val(robot)[self.slot]
-            # The two parallel slides contribute equally to the measured pad gap.
-            joint = (float(fingers[0]) + float(fingers[1])) / 2 if len(fingers) >= 2 else fingers[0]
-            opening = physical_opening(robot, self.gripper_limits[name], joint)
-            control = grasp_pose(link_pose)
-            gripper = self.gripper_geometry[name]
-            bodies = {}
-            for link in ("link6", "link7", "link8"):
-                link_state = manager.get_link_pose(robot, link, env_idx_list=[self.slot], is_relative=True)[self.slot]
-                bodies[link] = transform(link_state[:3], link_state[3:])
+        for name, gripper in self.gripper_geometry.items():
+            control = grasp_pose(native[f"{name}_ee_pose"])
+            gap, deadband = self.openings[name]
+            opening = np.clip((gap - gripper.zero_gap) / (gripper.model["max_opening_m"] - gripper.zero_gap), 0., 1.)
             applied = float(native[f"{name}_ee_joint_state"][0])
             target = self.gripper_commands[name]
-            target_opening = gripper.target_opening(target)
             arms[name] = ArmState(
                 control_pose=Pose(position=control["position"], quaternion=control["quaternion_wxyz"]),
-                joints=np.asarray(manager.get_joint(robot)[self.slot], dtype=float).tolist(), gripper=opening,
+                joints=native[f"{name}_arm_joint_state"].tolist(), gripper=float(opening),
                 gripper_command=target,
-                metadata={"gripper_opening_m": gripper.measure(bodies),
-                          "gripper_target_opening_m": target_opening,
+                metadata={"gripper_opening_m": gap,
+                          "gripper_target_opening_m": gripper.target_opening(target),
                           "gripper_applied_command": applied,
                           "gripper_applied_target_opening_m": gripper.target_opening(applied),
-                          "T_world_from_root": self.fk.root(name).tolist()},
+                          "T_world_from_root": self.fk.root(name).tolist(),
+                          **deadband},
             )
         return EnvironmentState(
             arms=arms, state_version=self.steps, native_steps=self.steps, ended=self.ended,
@@ -334,66 +252,32 @@ class Adapter:
                         raise RequestRejected("EEF target exceeds 5 cm or 0.35 rad from measured grasp site")
 
     def _step(self, commands):
-        action, manager = {}, self.env.robot_manager
+        action = {}
         for name, command in commands.items():
-            robot = self.robots[name]
-            action[manager.process_name(robot.arm_name)] = command["joints"]
-            action[manager.process_name(robot.gripper_name)] = [
-                native_opening(robot, self.gripper_limits[name], command["gripper"]),
-            ]
-        # Preserve native interpolation, supporting arms, rewards, checks, and pool batching.
-        marker = self.output / "first-physical-action"
-        if not marker.exists():
-            with marker.open("w") as stream:
-                stream.write("Native action dispatch started\n")
-                stream.flush()
-                __import__("os").fsync(stream.fileno())
-        self.env.take_action(action)
-        self._save_native_outcome()
-        # Commit only after native execution: queued and rejected requests have no effect.
-        # Native slew limiting reports an intermediate target, not the intent to retain.
+            action[f"{name}_arm_joint_state"] = np.asarray(command["joints"], dtype=np.float32)
+            action[f"{name}_ee_joint_state"] = np.array([command["gripper"]], dtype=np.float32)
+        self.bridge.step(action)
         for name, command in commands.items():
             if command["gripper"] > self.gripper_commands[name] + .08:
                 self._last_open_step[name] = self.steps
         self.gripper_commands = {name: float(command["gripper"]) for name, command in commands.items()}
-        self.env.get_obs_batch(env_idx_list=[self.slot], last_frame=True)
+        if not self.ended:
+            self._observe(self.bridge.obs["state"])
 
     def _recovery(self, arm):
         from .ik.recovery import Recovery
         solver, model = self.ik_solvers[arm], self.fk.native_fk[arm]
-        robot, guard = self.robots[arm], self.ik_joint_delta_guard
-        origin = robot.entity_origin_pose
+        guard = self.ik_joint_delta_guard
+        root = self.fk.root(arm)
+        origin = pose_vector(root).tolist()
         site = self.fk.fk[arm]
         batch = getattr(self, "_batch_recoveries", None)
         if batch is None or batch[0] != get_ident():
-            return Recovery(solver, model, self._joint_limits(arm), self.fk.root(arm), origin, guard=guard, site_fk=site)
-
-        _, state, entries = batch
-        cached, previous_site, pinned, source, version = entries.get(arm, (None,) * 5)
-        measured = tensor = stamp = None
-        if type(self.fk) is DualKinematics:
-            # read_state measures this stationary base again at batch exit.
-            measured = state.arms[arm].metadata.get("T_world_from_root")
-            if getattr(self._joint_limits, "__func__", None) is Adapter._joint_limits:
-                tensor = self._robot_key(robot).data.soft_joint_pos_limits
-                try:
-                    if (revision := tensor._version) is not None:
-                        stamp = revision, self.slot, tuple(robot.arm_joint_indices)
-                except (AttributeError, RuntimeError):  # Inference tensors have no version.
-                    pass
-        root = measured if pinned is self.fk and measured is not None else self.fk.root(arm)
-        unchanged = stamp is not None and source is tensor and version == stamp
-        limits = cached.limits if unchanged else self._joint_limits(arm)
-        if (cached is not None and cached.solver is solver and cached.native_fk is model
-                and previous_site is site and cached.guard == guard and np.array_equal(cached.root, root)
-                and np.array_equal(cached.robot_origin, origin)
-                and (unchanged or np.array_equal(cached.limits, limits))):
-            return cached
-        recovery = Recovery(solver, model, np.array(limits, float, copy=True), np.array(root, copy=True),
-                            deepcopy(origin), guard=guard, site_fk=site)
-        pinned = self.fk if measured is not None and np.array_equal(root, measured) else None
-        entries[arm] = recovery, site, pinned, tensor, stamp
-        return recovery
+            return Recovery(solver, model, self._joint_limits(arm), root, origin, guard=guard, site_fk=site)
+        entries = batch[2]
+        if arm not in entries:
+            entries[arm] = Recovery(solver, model, self._joint_limits(arm), root, origin, guard=guard, site_fk=site)
+        return entries[arm]
 
     @contextmanager
     def _preview_batch(self, state):
@@ -410,7 +294,7 @@ class Adapter:
 
     def _solve_ik(self, arm, target, current, **tolerances):
         recovery = self._recovery(arm)
-        return self._native_call(self.env, lambda _: recovery.solve(target, current, **tolerances))
+        return recovery.solve(target, current, **tolerances)
 
     def solve_goal_region(self, request: GoalRegionRequest) -> GoalRegionReply:
         from .ik.goal_region import search
@@ -421,10 +305,10 @@ class Adapter:
         if request.arm not in self.robots:
             raise RequestRejected("Unknown arm")
         recovery = self._recovery(request.arm)
-        result = self._native_call(self.env, lambda _: search(
+        result = search(
             recovery, self.fk.fk[request.arm], state.arms[request.arm].joints, request.goal,
             request.position_tolerance_m, request.orientation_tolerance_rad,
-        ))
+        )
         return GoalRegionReply(state_version=state.state_version, **result)
 
     def step_pose(self, command: PoseCommand) -> StepReceipt:
@@ -440,36 +324,16 @@ class Adapter:
             if meas is not None:
                 dumped["joints"] = self._clamp_measured_hold(name, dumped["joints"], meas)
             clamped_holds[name] = dumped
-        if command.solver == "dls":
-            targets = {
-                name: {"position": list(target.pose.position), "quaternion_wxyz": list(target.pose.quaternion),
-                       "gripper_opening": target.gripper, "gripper_closed": target.gripper < .5}
-                for name, target in command.arms.items() if isinstance(target, ArmCommand)
-            }
-            try:
-                solved = self.fk.target(targets, joint_holds=clamped_holds)
-            except ValueError as error:
-                return StepReceipt(accepted=False, state=before, diagnostics={
-                    "reason": "bounded_ik_rejected", "solver": "dls", "message": str(error),
-                })
-            values = solved["action"]
-            commands = {name: {"joints": values[offset:offset + 6], "gripper": values[offset + 6]}
-                        for name, offset in (("left", 0), ("right", 7))}
-            diagnostic = {"arms": solved["diagnostics"], "solver": "dls"}
-        else:
-            action = {}
-            for name, target in command.arms.items():
-                if isinstance(target, ArmCommand):
-                    action[f"{name}_ee_pose"] = native_pose(target.pose.position, target.pose.quaternion)
-                    action[f"{name}_ee_joint_state"] = [target.gripper]
-            plan = plan_eef_step(
-                self.env, self.robots, action, ik_joint_delta_guard=self.ik_joint_delta_guard,
-                slot=self.slot, joint_holds=clamped_holds,
-                solve=self._solve_ik,
-            )
-            if not plan["accepted"]:
-                return StepReceipt(accepted=False, state=before, diagnostics=plan)
-            commands, diagnostic = plan.pop("commands"), plan
+        action = {}
+        for name, target in command.arms.items():
+            if isinstance(target, ArmCommand):
+                action[f"{name}_ee_pose"] = native_pose(target.pose.position, target.pose.quaternion)
+                action[f"{name}_ee_joint_state"] = [target.gripper]
+        plan = plan_eef_step(before, action, ik_joint_delta_guard=self.ik_joint_delta_guard,
+                             joint_holds=clamped_holds, solve=self._solve_ik)
+        if not plan["accepted"]:
+            return StepReceipt(accepted=False, state=before, diagnostics=plan)
+        commands, diagnostic = plan.pop("commands"), plan
         rejection = self._guard_interarm(before, commands)
         if rejection is not None:
             return rejection
@@ -1151,88 +1015,37 @@ class Adapter:
     def capture(self, cameras: list[str] | None = None, *, high_resolution: bool = False) -> CapturedObservation:
         if not self.started:
             raise RequestRejected("Native episode has not started")
-        selected = list(CAMERA_ALIASES) if cameras is None else cameras
-        if not selected or len(set(selected)) != len(selected) or not set(selected) <= CAMERA_ALIASES.keys():
+        selected = list(CAMERA_NAMES) if cameras is None else cameras
+        if not selected or len(set(selected)) != len(selected) or not set(selected) <= set(CAMERA_NAMES):
             raise RequestRejected("cameras must name distinct supported views")
-        if high_resolution or __import__("os").environ.get("TWIN_RUA_TWIN_CALIBRATED_RGB", "1").strip().casefold() not in ("0", "false", "off"):
-            frames = {name: CameraFrame(value["rgb"], value["depth"], value["intrinsic"],
-                                        value["extrinsic"], value["calibration"])
-                      for name, value in capture_geometry(self.env, slot=self.slot, cameras=selected,
-                                                          depth_enabled=self.depth_enabled,
-                                                          calibration_enabled=self.calibration_enabled,
-                                                          native_call=self._native_call).items()}
-        else:
-            raw = self.env.get_obs_batch(env_idx_list=[self.slot], last_frame=True)[0]
-            frames = {}
-            for name in selected:
-                source = next((alias for alias in CAMERA_ALIASES[name] if alias in raw["vision"]), None)
-                if source is None:
-                    raise RequestRejected(f"Camera {name!r} is absent")
-                rgb = np.asarray(raw["vision"][source]["color"], dtype=np.uint8)[..., :3].copy()
-                # Do not mutate the tiled render graph just to annotate an RGB record.
-                frames[name] = CameraFrame(rgb, calibration={
-                    "status": "unavailable" if self.calibration_enabled else "disabled",
-                    "reason": ("Use capture_scene for same-frame projection calibration"
-                               if self.calibration_enabled else "Camera calibration is disabled for this episode")})
+        frames = {name: camera_frame(self.bridge.obs, name, self.link6_from_optical) for name in selected}
         state = self.read_state()
-        truncated = self.ended and self.steps >= int(self.env.step_lim) and not self.env.success[self.slot]
         return CapturedObservation(
             self.episode_id, state.state_version, time.time(), state.model_dump(mode="json"), frames,
-            terminated=bool(self.ended and not truncated), truncated=bool(truncated),
+            terminated=self.ended, truncated=False,
         ).freeze()
 
     def outcome(self):
-        complete = self.ended
-        truncated = complete and self.steps >= self.env.step_lim and not self.env.success[self.slot]
-        success = bool(complete and self.env.success[self.slot])
-        # The native evaluator gates the last scoring tier on task success.
-        score = 1.0 if success else float(
-            self.env.reward_manager.get_score(reward_lst=[0.0])[self.slot]
-        ) / 100
         return {
-            "task_success": success if complete else None,
-            "native_score": score, "complete": complete,
-            "terminated": bool(complete and not truncated), "truncated": bool(truncated),
-            "steps": self.steps, "step_limit": int(self.env.step_lim), "finish_request": self.finish_request,
-            "stop_reason": self.stop_reason or ("native_terminal" if complete else None),
+            "task_success": None, "native_score": None, "complete": self.ended,
+            "terminated": self.ended, "truncated": False, "steps": self.steps,
+            "finish_request": self.finish_request,
+            "stop_reason": self.stop_reason or ("native_terminal" if self.ended else None),
         }
 
-    def _save_native_outcome(self, outcome=None):
-        from twin_rua.artifacts.run import write_json_atomic
-        from twin_rua.telemetry.logging import get_logger
-
-        # Keep the latest assessed step outside the planner process and its sandbox.
-        try:
-            write_json_atomic(self.output / "native_outcome.json",
-                              self.outcome() if outcome is None else outcome, allow_nan=False)
-        except OSError as error:
-            get_logger("robodojo").warning("Could not persist native score: %s", error)
-
     def finish(self, reason: str, status: str | None = None) -> dict[str, Any]:
-        if not self.sealed:
-            reason, final_check = finish_policy(self.output, reason, status)
-            if self.started and self.ended and reason == "agent_stopped_early":
+        if self.finish_request is None:
+            reason, _ = finish_policy(self.output, reason, status)
+            if self.ended and reason == "agent_stopped_early":
                 reason = "native_end"
-            self.sealed, self.stop_reason = True, reason
+            self.stop_reason = reason
             self.finish_request = {"reason": reason, "status": status}
-            if self.started and not self.ended:
-                # Refresh native partial scoring at shutdown, including planner errors.
-                reward = float(self.env.reward_manager.get_reward(final_check=True)[self.slot])
-                if final_check:
-                    self.env.success[self.slot] = reward > 1 - 1e-3
-                    self.env.end_flag[self.slot] = True
-            outcome = self.outcome()
-            self._save_native_outcome(outcome)
-            video_dir = self.output / "videos"
-            video_dir.mkdir(parents=True, exist_ok=True)
-            self.env.save_video(self.slot, str(video_dir / "episode.mp4"), reason)
-            return outcome
+            # Only the supervisor can confirm that the service completed finish.
+            with self.bridge.condition:
+                self.bridge.finish_requested = True
+                self.bridge.condition.notify_all()
         return self.outcome()
 
     def close(self) -> None:
-        for solver in self.ik_solvers.values():
-            self._native_call(self.env, lambda _: solver.release(), allow_released=True)
         self.ik_solvers.clear()
-        if not self.closed:
-            self.closed = True
-            self.env.close()
+        self.closed = True

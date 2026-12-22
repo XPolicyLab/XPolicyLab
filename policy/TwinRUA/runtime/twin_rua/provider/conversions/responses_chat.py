@@ -130,7 +130,8 @@ def _training_tool_choice(choice: Any) -> Any:
 def decode_response(response: bytes, decode_state: dict[str, Any]) -> DecodedResponse:
     from twin_rua.provider.contracts import DecodedResponse
 
-    training = response_json(parse_response(response))
+    body = parse_response(response)
+    training = response_json(body)
     search_name = decode_state.get("search_wire_name")
     if search_name:
         for item in training["output"]:
@@ -138,6 +139,9 @@ def decode_response(response: bytes, decode_state: dict[str, Any]) -> DecodedRes
                 item["name"] = "web_search"
                 item["id"] = item["call_id"] or item["id"]
     client = restore_response(training, decode_state["routes"])
+    # Keep provider-only metadata out of the Codex wire response.
+    if body.get("system_fingerprint") is not None:
+        training["system_fingerprint"] = body["system_fingerprint"]
     stream = decode_state["responses_stream"]
     return DecodedResponse(encode_response(client, stream=stream), encode_response(training, stream=stream))
 

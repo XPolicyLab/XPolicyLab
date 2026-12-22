@@ -2,21 +2,30 @@
 
 ## Policy and simulator environments
 
-Run the [policy installation](README.md#installation) in the policy environment. It installs
-XPolicyLab, the embedded [`twin-rua 0.2.0`](runtime/), the Codex SDK and `python-fcl`. On the evaluator host,
-`eval.sh` exports the policy interpreter as `TWIN_RUA_PLANNER_PYTHON`. For a separately
-launched client, set that variable to the absolute Python executable or configure `planner_python`.
-The evaluator interpreter is the last choice when it can import `openai_codex`.
+The [policy installation](README.md#installation) installs XPolicyLab, the embedded
+[`twin-rua 0.2.0`](runtime/), the Codex SDK, transforms3d and python-fcl on the policy host.
+The planner defaults to the server interpreter. Set `TWIN_RUA_PLANNER_PYTHON` or `planner_python`
+to select another local interpreter with the planner dependencies.
 
-Use RoboDojo's Isaac Lab environment with native cuRobo v2 and the X5 robot assets. The evaluator
-needs the runtime's native Python dependencies, including SciPy, Pillow, Pydantic 2, FastAPI,
-Uvicorn, trimesh and python-fcl. If FCL is missing, TwinRUA can append the planner's package
-directory when both interpreters share a Python minor version. For different versions, install
-`python-fcl>=0.7,<0.8` in the evaluator environment.
+Simulation requires GPU cuRobo v2 on the policy host. With CUDA PyTorch installed and the
+RoboDojo submodule at `../third_party/curobo`, `install.sh` installs the missing solver with
+the matching CUDA extra and `--no-build-isolation`. Alternatively, point
+`TWIN_RUA_CUROBO_PYTHON` at a local Python with CUDA PyTorch, cuRobo v2, NumPy, SciPy,
+PyYAML and transforms3d. The worker inherits the policy GPU selection. The evaluator runs
+in RoboDojo’s own environment and needs no access to the planner interpreter.
 
-Run the asset check from the XPolicyLab root. The script uses `--verify-x5` to check the URDF,
-cuRobo configuration and 11 meshes. The native adapter uses the URDF paths registered by
-RoboDojo's robot manager.
+Setting `TWIN_RUA_CUROBO_PYTHON` or `curobo_python` selects the worker directly. Otherwise,
+if in-process IK fails, the server tries the benchmark virtual environment and local Conda
+environments, prioritizing `RoboDojo` and `robodojo`.
+
+The Twin renderer needs `gcc` or another C99 compiler available as `cc` to compile `raster.c`
+on first use. Alternatively, install a prebuilt `raster.so` as `lib/twin-raster.so` under the
+planner Python prefix.
+
+An explicit `TWIN_RUA_X5_ASSETS_DIR` selects the only X5 directory to check. Otherwise, the
+server looks in `Assets/Robots/x5` under `ROBODOJO_ROOT` (defaulting to the parent of XPolicyLab),
+then in `policy/TwinRUA/calibration` staged by `tools/download_assets.py --stage-x5-from`.
+Check `X5A.urdf`, `robot_config.yml`, `curobo.yml` and all 11 meshes from the XPolicyLab root.
 
 ```bash
 bash policy/TwinRUA/download_checkpoint.sh
@@ -53,15 +62,17 @@ python -m twin_rua.services.perception.server \
   --max-batch-size 32 --batch-wait-ms 5
 ```
 
-Leave the service running. In the evaluator shell, set `TWIN_RUA_SAM_URL=http://127.0.0.1:18762`
+Leave the service running. In the policy server shell, set `TWIN_RUA_SAM_URL=http://127.0.0.1:18762`
 or supply `sam3_url` in [deploy.yml](deploy.yml). The environment variable takes precedence.
-Performance without SAM3 is unverified.
+With `perception_mode: twin`, a reachable SAM3 service is required. Before starting the planner,
+the server checks the URL with a three-second timeout. Any HTTP response, including 404 or 405
+on GET, confirms reachability. A missing URL or connection failure aborts the episode.
 
 ## API access
 
-The evaluator checks `TWIN_RUA_API_KEY`, `DEEPSEEK_API_KEY`, then the file named by
-`TWIN_RUA_API_KEY_FILE`. Keep that file outside the repository. The evaluator sends the key
-through a pipe to the supervised planner and removes key, token and secret variables from its environment.
+The policy server checks `TWIN_RUA_API_KEY`, `DEEPSEEK_API_KEY`, then the file named by
+`TWIN_RUA_API_KEY_FILE`. Keep that file outside the repository. The server sends the key
+through a pipe to the supervised planner and removes key, token and secret variables from the planner environment.
 
 To use a shared DeepSeek Files broker, set `TWIN_RUA_DEEPSEEK_FILES_BROKER_URL`, configure
 `files_broker_url`, or set `TWIN_RUA_BROKER_PORT` for localhost, in that order of precedence.

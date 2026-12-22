@@ -6,7 +6,7 @@ from twin_rua.provider.protocols.sse import decode_events, encode_events
 
 
 def response_usage(response: bytes) -> dict[str, Any] | None:
-    """Read usage from a normalized Responses JSON body or completed SSE event."""
+    """Read token counts and upstream identity from a JSON body or completed SSE event."""
     decoded = decode_events(response)
     if decoded is None:
         try:
@@ -20,8 +20,14 @@ def response_usage(response: bytes) -> dict[str, Any] | None:
              if event.get("type") in ("response.completed", "response.incomplete")),
             None,
         )
-    usage = payload.get("usage") if isinstance(payload, dict) else None
-    return usage if isinstance(usage, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    usage = payload.get("usage")
+    metrics = dict(usage) if isinstance(usage, dict) else {}
+    for source, key in (("model", "upstream_model"), ("system_fingerprint", "system_fingerprint")):
+        if isinstance(payload.get(source), str):
+            metrics[key] = payload[source]
+    return metrics or None
 
 
 def response_failure(response: bytes) -> dict[str, str] | None:

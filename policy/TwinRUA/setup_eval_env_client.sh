@@ -26,6 +26,7 @@ UTILS_DIR="${XPL_ROOT}/utils"
 policy_name="$(basename "${SCRIPT_DIR}")"
 yaml_file="${XPL_ROOT}/policy/${policy_name}/deploy.yml"
 
+unset TWIN_RUA_API_KEY DEEPSEEK_API_KEY TWIN_RUA_API_KEY_FILE
 export PYTHONDONTWRITEBYTECODE=1
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"

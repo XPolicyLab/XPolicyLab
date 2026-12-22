@@ -1,2 +1,1 @@
-Task: {{task}}
 Instruction: {{instruction}}

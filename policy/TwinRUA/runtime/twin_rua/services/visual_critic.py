@@ -1,7 +1,7 @@
-"""Unified zero-history, on-demand Visual Critic service (completion & Twin state_audit).
+"""Zero-history Visual Critic for completion, scene state and thin grasps.
 
 Design invariants:
-- Strictly stateless per call: EVERY invocation of ``completion()`` or ``state_audit()`` constructs a
+- Strictly stateless per call: each review constructs a
   brand-new ephemeral ``ModelClient`` with an identity ``ContextManager`` (zero conversation history,
   zero tools, zero cross-call memory) and closes it in ``finally:``.
 - Strict mode input separation:
@@ -12,6 +12,8 @@ Design invariants:
   * ``state_audit()`` (agent-callable via ``visual_audit`` when uncertain): receives current
     multi-view raw RGB photos, projected Twin UID wireframe/box overlay plates, magnified
     live focus-UID, changed-region or gripper crops, measured arm state, Twin state and the question.
+  * ``thin_grasp_audit()`` compares wrist and fixed-camera RGB across one test displacement.
+    Its verdict is advisory and has no authority over Twin attachment.
 - Strict General-Agent-Track compliance: zero task names, zero demo videos, zero simulator
   privileged state/scores/rewards/step limits; recursive allowlist scrubbing; fail-open on missing
   credentials, network errors, timeouts, preprocessing errors, or malformed model outputs.
@@ -100,6 +102,13 @@ _AUDIT_SYSTEM_PROMPT = (
     "Live measured arm positions and gripper_opening_m are authoritative sensor ground truth. "
     "Never describe closed or pinching jaws as open, or open jaws as closed, based on appearance. "
     "Normalized opening runs from 0 (closed) to 1 (open). A gap alone cannot prove possession. "
+    "When an arm reports gripper_in_close_deadband=true (with gripper_deadband_max_m ~0.0024 m), "
+    "the public gripper reading is clamped at its <=2.4 mm lower deadband: physical pad separation "
+    "lies anywhere in [0.8 mm, 2.4 mm], so gripper_opening_m (~0.0008 m) and normalized_opening "
+    "(0.0) cannot distinguish empty pad-on-pad contact from pinching a <=2.4 mm thin or compliant "
+    "item (such as a thin disc, plate, sheet, or fabric). Under gripper_in_close_deadband=true, never treat "
+    "gripper_opening_m or normalized_opening=0 as proof of empty jaws; judge possession from raw "
+    "wrist and scene RGB visibility, clearance, and co-motion. "
     "For visual claims inspect the raw multi-view RGB photos FIRST, then compare the "
     "projected Twin UID wireframe/box overlays and Twin state summary against what is visibly "
     "present in raw RGB. Treat coordinates, displacements, object counts, and state claims in the "
@@ -124,6 +133,26 @@ _AUDIT_SYSTEM_PROMPT = (
     '"held_by":"left"|"right"|null,"evidence":"..."}],'
     '"evidence":"2-4 factual sentences citing exact cameras",'
     '"recommended_check":"optional concise next observation or recovery step, else empty string"}.'
+)
+
+_THIN_GRASP_SYSTEM_PROMPT = (
+    "You are a skeptical, zero-history RGB co-motion auditor with no tools. Compare BEFORE_LIFT "
+    "and AFTER_LIFT for a thin or compliant grasp. The specified arm closed into the <= 2.4 mm "
+    "sensor deadband [0.8 mm, 2.4 mm] and moved from before_pose_xyz to after_pose_xyz by "
+    "delta_xyz_m during a test lift or displacement. Proprioception cannot distinguish empty "
+    "pad-on-pad contact from pinching a <= 2.4 mm rigid item or a compliant cloth fold. "
+    "Candidate descriptions are unverified hypotheses. Judge only visible RGB evidence. "
+    "In the moving wrist camera the pads stay at fixed pixels. A grasped item or fold stays locked "
+    "between them while the tabletop or holder recedes. A missed item shifts with the background. "
+    "In the fixed head camera a grasped rigid item rises or translates out of its slot or off its "
+    "surface. A compliant garment lifts or tensions at the pinch. An empty grasp leaves the item "
+    "undisturbed at its BEFORE_LIFT pixels. Never infer grasped from an item merely below the pads "
+    "without co-motion. Never guess empty when the pads or wrist occlude the edge. If neither "
+    "co-motion nor stationary retention is clearly visible, return uncertain. Cite only supplied views. "
+    "Return ONLY valid JSON matching "
+    '{"verdict":"grasped"|"empty"|"uncertain","confidence":0.0..1.0,"co_motion_observed":true|false|null,'
+    '"visual_evidence":"2-3 factual sentences comparing BEFORE vs AFTER wrist and head observations",'
+    '"recommended_action":"concise next step if empty or uncertain, else empty string"}.'
 )
 
 
@@ -459,6 +488,61 @@ def _live_zoom_plate(live: bytes, camera: str, calibration: dict, arms: dict, in
         for idx, box in enumerate(_detect_changed_rois(np.asarray(img), np.asarray(reference)), 1):
             tiles.append(_label_tile(img.crop(box), f"LIVE {camera.upper()} CHANGED ROI #{idx}"))
     return _to_jpeg_bytes(_make_grid(tiles), quality=92) if tiles else None
+
+
+def _grasp_pixel(size, calibration, xyz):
+    from twin_rua.services.twin.reconstruct import project
+
+    if xyz is None or not calibration or calibration.get("intrinsic_K") is None:
+        return None
+    tf = np.asarray(calibration.get("T_world_from_optical"), dtype=float)
+    if tf.shape != (4, 4) or (np.asarray(xyz) - tf[:3, 3]) @ tf[:3, 2] <= .01:
+        return None
+    return project({**calibration, "image_size": size[::-1]}, xyz)
+
+
+def _jaw_pad_box(size, calibration, xyz):
+    """Keep the whole pinch region in view, including when the site is off-camera."""
+    w, h = size
+    pixel = _grasp_pixel(size, calibration, xyz)
+    if pixel is not None:
+        y, x = pixel
+        dx, dy = round(.28 * w), round(.34 * h)
+        if dx <= x <= w - dx and dy <= y <= h - dy:
+            return x - dx, y - dy, x + dx, y + dy
+    # On both X5 wrists the site projects to (319.5, 311.3) at 640 x 480.
+    return round(.22 * w), round(.30 * h), round(.78 * w), round(.98 * h)
+
+
+def _zoom_tile(img, box, title):
+    crop = img.crop(box)
+    return _label_tile(crop, title, (round(crop.width * 2.4), round(crop.height * 2.4)))
+
+
+def _lift_zoom_plate(camera, frames, calibrations, poses):
+    before, after = (Image.open(BytesIO(data)).convert("RGB") for data in frames)
+    if before.size != after.size:
+        return None
+    w, h = before.size
+    if camera == "head":
+        pixels = [_grasp_pixel(before.size, cal, xyz) for cal, xyz in zip(calibrations, poses)]
+        if None in pixels:
+            boxes = _detect_changed_rois(np.asarray(after), np.asarray(before), max_rois=1)
+            if not boxes:
+                return None
+            box = boxes[0]
+        else:
+            ys, xs = zip(*pixels)
+            box = (max(0, min(xs) - 110), max(0, min(ys) - 90),
+                   min(w, max(xs) + 110), min(h, max(ys) + 90))
+        boxes = [box, box]
+        region = "HEAD GRASP ROI ZOOM"
+    else:
+        boxes = [_jaw_pad_box(before.size, cal, xyz) for cal, xyz in zip(calibrations, poses)]
+        region = f"{camera.upper()} JAW PAD ZOOM"
+    tiles = [_zoom_tile(before, boxes[0], f"BEFORE LIFT ({region})"),
+             _zoom_tile(after, boxes[1], f"AFTER LIFT ({region})")]
+    return _to_jpeg_bytes(_make_grid(tiles, cols=2), quality=92)
 
 
 def project_twin_overlay(
@@ -798,6 +882,26 @@ def _validate_completion_json(obj: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _validate_thin_grasp_json(obj: dict[str, Any]) -> dict[str, Any] | None:
+    fields = {"verdict", "confidence", "co_motion_observed", "visual_evidence", "recommended_action"}
+    if not isinstance(obj, dict) or obj.keys() != fields:
+        return None
+    verdict = obj["verdict"]
+    confidence = _valid_confidence(obj["confidence"])
+    motion = obj["co_motion_observed"]
+    evidence, action = obj["visual_evidence"], obj["recommended_action"]
+    if verdict not in ("grasped", "empty", "uncertain") or confidence is None:
+        return None
+    if motion is not None and not isinstance(motion, bool):
+        return None
+    if not isinstance(evidence, str) or not evidence.strip() or not isinstance(action, str):
+        return None
+    if bool(action.strip()) != (verdict != "grasped"):
+        return None
+    return dict(verdict=verdict, confidence=confidence, co_motion_observed=motion,
+                visual_evidence=evidence.strip()[:1200], recommended_action=action.strip()[:600])
+
+
 def _validate_audit_json(obj: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(obj, dict):
         return None
@@ -1066,6 +1170,11 @@ class VisualCritic:
         self._lock = threading.Lock()
         self._audit_count = 0
         self._last_audit_monotonic = 0.0
+        self._thin_grasp_audit_count = 0
+        try:
+            self.thin_grasp_audit_limit = int(os.environ.get("RD_THIN_CRITIC_LIMIT", "6") or 6)
+        except ValueError:
+            self.thin_grasp_audit_limit = 0
 
     def close(self) -> None:
         return None
@@ -1175,7 +1284,8 @@ class VisualCritic:
         client = None
         retry_timer = None
         log_fields: dict[str, Any] = {}
-        deadline = started + self.timeout_s
+        timeout_s = min(self.timeout_s, 30.0) if mode == "thin_grasp_audit" else self.timeout_s
+        deadline = started + timeout_s
 
         def _make_client(req_timeout_s: float) -> Any:
             if self._client_factory is not None:
@@ -1199,7 +1309,7 @@ class VisualCritic:
             )
 
         try:
-            client = _make_client(self.timeout_s)
+            client = _make_client(timeout_s)
             for attempt in range(2):
                 raw_responses: list[Any] = []
                 if isinstance(client, _REAL_MODEL_CLIENT):
@@ -1231,7 +1341,7 @@ class VisualCritic:
                     res = CriticResult(available=True, mode=mode, result=validated, latency_s=elapsed, model=self.model)
                     log_fields["attached_images"] = attached
                     break
-                if attempt or elapsed >= self.timeout_s * 0.75:
+                if mode == "thin_grasp_audit" or attempt or elapsed >= timeout_s * 0.75:
                     res = CriticResult(available=False, mode=mode, error="malformed_critic_json", latency_s=elapsed, model=self.model)
                     break
 
@@ -1250,12 +1360,12 @@ class VisualCritic:
                     client = None
                     elapsed_after_close = time.monotonic() - started
                     remaining_s = deadline - (started + elapsed_after_close)
-                    if remaining_s <= 0.0 or elapsed_after_close >= self.timeout_s * 0.75:
+                    if remaining_s <= 0.0 or elapsed_after_close >= timeout_s * 0.75:
                         res = CriticResult(available=False, mode=mode, error="malformed_critic_json", latency_s=elapsed_after_close, model=self.model)
                         break
                     client = _make_client(remaining_s)
                 else:
-                    remaining_s = self.timeout_s - elapsed
+                    remaining_s = timeout_s - elapsed
                 if hasattr(client, "cancel"):
                     retry_timer = threading.Timer(remaining_s, client.cancel)
                     retry_timer.start()
@@ -1332,6 +1442,72 @@ class VisualCritic:
             )
         except Exception as exc:
             return CriticResult(available=False, mode="completion", error=f"preprocess_{type(exc).__name__}")
+
+    def thin_grasp_audit(
+        self,
+        *,
+        arm: str,
+        before_images: dict[str, tuple[bytes, str]],
+        after_images: dict[str, tuple[bytes, str]],
+        before_calibration: dict[str, dict[str, Any]] | None = None,
+        after_calibration: dict[str, dict[str, Any]] | None = None,
+        before_pose_xyz: list[float] | None = None,
+        after_pose_xyz: list[float] | None = None,
+        deadband_max_m: float = 0.0024,
+        candidate_summary: list[dict[str, Any]] | None = None,
+    ) -> CriticResult:
+        """Compare one post-closure snapshot with the first test displacement."""
+        mode = "thin_grasp_audit"
+        try:
+            if not self.provider_url or not self.model:
+                return CriticResult(False, mode, error="critic_not_configured")
+            if not self._resolve_token():
+                return CriticResult(False, mode, error="missing_credentials")
+            with self._lock:
+                if self._thin_grasp_audit_count >= self.thin_grasp_audit_limit:
+                    return CriticResult(False, mode, error="thin_grasp_audit_limit_reached")
+                self._thin_grasp_audit_count += 1
+
+            live_att, aux_att = [], []
+            poses = (before_pose_xyz, after_pose_xyz)
+            for camera in (f"{arm}_wrist", "head"):
+                if camera not in after_images:
+                    continue
+                data, mime = after_images[camera]
+                live_att.append((f"AFTER LIFT {camera.upper()} RAW RGB", data, mime))
+                if camera not in before_images:
+                    continue
+                cals = ((before_calibration or {}).get(camera), (after_calibration or {}).get(camera))
+                if camera == "head" and not _is_fixed_camera(camera, cals[1], cals[0], require_cal=True):
+                    continue
+                plate = _lift_zoom_plate(camera, (before_images[camera][0], data), cals, poses)
+                if plate is not None:
+                    label = "HEAD GRASP ROI" if camera == "head" else f"{camera.upper()} JAW PAD"
+                    aux_att.append((f"BEFORE LIFT vs AFTER LIFT {label} ZOOM", plate, "image/jpeg"))
+            if not aux_att:
+                return CriticResult(False, mode, error="no_usable_lift_pair")
+
+            delta = None
+            if before_pose_xyz is not None and after_pose_xyz is not None:
+                delta = (np.asarray(after_pose_xyz) - np.asarray(before_pose_xyz)).round(5).tolist()
+            candidates = []
+            for row in (candidate_summary or [])[:6]:
+                label = str(row.get("label") or "")[:100]
+                if any(term in label.casefold() for term in _FORBIDDEN_SUBSTRINGS):
+                    label = ""
+                candidates.append(dict(label=label, xyz_m=_safe_float_list(row.get("xyz_m"), 3),
+                                       size_m=_safe_float_list(row.get("size_m"), 3, positive=True)))
+            evidence = _scrub_forbidden(dict(
+                arm=arm, deadband_max_m=deadband_max_m, before_pose_xyz=before_pose_xyz,
+                after_pose_xyz=after_pose_xyz, delta_xyz_m=delta, candidates=candidates,
+            ))
+            return self._run_fresh_request(
+                mode=mode, system_prompt=_THIN_GRASP_SYSTEM_PROMPT,
+                user_text=json.dumps(evidence, ensure_ascii=False, allow_nan=False),
+                live_attachments=live_att, aux_attachments=aux_att, validator=_validate_thin_grasp_json,
+            )
+        except Exception as exc:
+            return CriticResult(False, mode, error=f"preprocess_{type(exc).__name__}")
 
     def _audit_budget_error(self, now: float) -> str | None:
         if self._audit_count >= self.audit_limit:
@@ -1439,6 +1615,24 @@ class VisualCritic:
                         aux_att.insert(0, (f"LIVE {cam.upper()} MAGNIFIED REGIONS", plate, "image/jpeg"))
                         break
 
+            # Closed wrists need pad detail even when the head or a focus UID already has a zoom.
+            for name, arm in arms.items():
+                cam = f"{name}_wrist"
+                if cam not in live_map or cam not in cal_map:
+                    continue
+                try:
+                    opening = arm.get("normalized_opening")
+                    if arm.get("gripper_in_close_deadband") is not True and not (
+                            opening is not None and float(opening) <= .05):
+                        continue
+                    img = Image.open(BytesIO(live_map[cam][0])).convert("RGB")
+                    box = _jaw_pad_box(img.size, cal_map[cam], (arm.get("control_pose") or {}).get("position"))
+                    label = f"LIVE {cam.upper()} JAW PAD ZOOM"
+                    plate = _to_jpeg_bytes(_zoom_tile(img, box, label), quality=92)
+                    aux_att.insert(0, (label, plate, "image/jpeg"))
+                except (OSError, ValueError, TypeError, IndexError):
+                    continue
+
             sync_meta = _scrub_forbidden({
                 "twin_available": twin_avail,
                 "twin_busy": bool(tsnap.get("twin_busy", False)),
@@ -1468,7 +1662,7 @@ class VisualCritic:
                 system_prompt=_AUDIT_SYSTEM_PROMPT,
                 user_text=user_text,
                 live_attachments=live_att,
-                aux_attachments=aux_att,
+                aux_attachments=aux_att[:max(0, _MAX_IMAGES - len(live_att))],
                 validator=_validate_audit_json,
             )
         except Exception as exc:

@@ -1,16 +1,16 @@
-"""cuRobo v2 boundary for RoboDojo ee67a146; no global solver monkeypatches.
-
-The native planner owns the 32-seed solver. This wrapper owns only the lazy
-128-seed fallback and serializes shared planner access across room adapters.
-"""
+"""Standalone X5 cuRobo v2 IK and fixed-joint constraints."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from threading import RLock
 
 import numpy as np
+import yaml
 
-_REGISTRY_LOCK = RLock()
+from ..kinematics import pose_vector, transform
+from .recovery import X5_JOINT_NAMES
+
+
 _CONSTRAINT_BATCH = 32
 
 
@@ -35,40 +35,93 @@ def _joint_indices(native_names, active_names):
     return tuple(native_names.index(name) for name in active_names)
 
 
+def calculate_target_pose(real_pose, set_pose, native_pose):
+    real = transform(real_pose[:3], real_pose[3:])
+    inverse = np.eye(4)
+    inverse[:3, :3] = real[:3, :3].T
+    inverse[:3, 3] = -real[:3, :3].T @ real[:3, 3]
+    relative = inverse @ transform(native_pose[:3], native_pose[3:])
+    return pose_vector(transform(set_pose[:3], set_pose[3:]) @ relative)
+
+
+class X5CuroboPlanner:
+    def __init__(self, assets):
+        from curobo.types import DeviceCfg, GoalToolPose, JointState
+
+        self.device_cfg = DeviceCfg()
+        self.use_cuda_graph = True
+        self.robot_origin_pose = [0., 0., 0., 1., 0., 0., 0.]
+        self.active_joints_name = list(X5_JOINT_NAMES)
+        data = yaml.safe_load((assets / "curobo.yml").read_text())
+        self.frame_bias = data["planner"]["frame_bias"]
+        kin = data["robot_cfg"]["kinematics"]
+        kin.update(format_version=2.0, asset_root_path=str(assets), urdf_path=str(assets / "X5A.urdf"))
+        if kin.get("tool_frames") is None:
+            kin["tool_frames"] = [kin["ee_link"]]
+        space = kin.setdefault("cspace", {})
+        space.setdefault("joint_names", self.active_joints_name)
+        space.setdefault("default_joint_position", space.get("retract_config", [0.] * len(space["joint_names"])))
+        space_keys = {
+            "joint_names", "default_joint_position", "cspace_distance_weight", "null_space_weight",
+            "null_space_maximum_distance", "max_acceleration", "max_jerk", "velocity_scale",
+            "acceleration_scale", "jerk_scale", "position_limit_clip",
+        }
+        kin["cspace"] = {k: v for k, v in space.items() if k in space_keys}
+        keys = {
+            "format_version", "base_link", "tool_frames", "collision_link_names", "collision_spheres",
+            "collision_sphere_buffer", "extra_collision_spheres", "self_collision_ignore", "self_collision_buffer",
+            "asset_root_path", "mesh_link_names", "lock_joints", "extra_links", "cspace", "urdf_path",
+            "use_global_cumul", "grasp_contact_link_names",
+        }
+        self.robot_cfg = {"robot_cfg": {"kinematics": {k: v for k, v in kin.items() if k in keys}},
+                          "load_dynamics": bool(data.get("load_dynamics", False))}
+        self.scene_model = {"cuboid": {"table": {"dims": [3., 3., .05],
+                                                 "pose": [0., 0., -.05, 1., 0., 0., 0.]}}}
+        self.ik_solver = self.build_solver(32)
+        self.tool_frames = list(self.ik_solver.tool_frames)
+        self.ee_link = self.tool_frames[0]
+        self.cspace_joint_names = list(self.ik_solver.joint_names)
+        retract = dict(zip(space["joint_names"], space["default_joint_position"], strict=True))
+        self.cspace_retract_config = np.array([retract.get(n, 0.) for n in self.cspace_joint_names], np.float32)
+        self._active_to_cspace_idx = [self.cspace_joint_names.index(n) for n in self.active_joints_name]
+
+        default = self.ik_solver.default_joint_state.clone().unsqueeze(0)
+        state = JointState.from_position(default.position, joint_names=self.cspace_joint_names)
+        poses = self.ik_solver.compute_kinematics(state).tool_poses
+        goal = GoalToolPose.from_poses(poses.to_dict(), ordered_tool_frames=self.tool_frames, num_goalset=1)
+        self.ik_solver.solve_pose(goal_tool_poses=goal, current_state=state, return_seeds=1)
+
+    def build_solver(self, seeds):
+        from curobo.inverse_kinematics import InverseKinematics, InverseKinematicsCfg
+        return InverseKinematics(InverseKinematicsCfg.create(
+            robot=self.robot_cfg, scene_model=self.scene_model, device_cfg=self.device_cfg,
+            num_seeds=seeds, seed_solver_num_seeds=seeds,
+            position_tolerance=.001, orientation_tolerance=.02, self_collision_check=True,
+            use_cuda_graph=self.use_cuda_graph, max_batch_size=1, multi_env=False, max_goalset=1,
+        ))
+
+    def _build_cspace_joint_values(self, current):
+        result = self.cspace_retract_config.copy()
+        result[self._active_to_cspace_idx] = np.asarray(current, np.float32).reshape(-1)
+        return result
+
+    @staticmethod
+    def _trans_from_world_to_base(base, target):
+        from transforms3d.quaternions import mat2quat, quat2mat
+        rotation = quat2mat(base[3:]).T
+        return rotation @ (target[:3] - base[:3]), mat2quat(rotation @ quat2mat(target[3:]))
+
+
 class Curobo:
     def __init__(self, planner):
         self.planner = planner
         self.lock = RLock()
-        self.users = 0
         self.extra = None
         self._probe_costs = None
 
     def _activate_device(self):
         import torch
         torch.cuda.set_device(self.planner.device_cfg.device)
-
-    def _use_cuda_graph(self):
-        return self.planner.use_cuda_graph
-
-    @classmethod
-    def acquire(cls, planner):
-        with _REGISTRY_LOCK:
-            wrapper = getattr(planner, "_twin_rua_ik", None)
-            if wrapper is None:
-                wrapper = cls(planner)
-                planner._twin_rua_ik = wrapper
-            wrapper.users += 1
-            return wrapper
-
-    def release(self):
-        with _REGISTRY_LOCK, self.lock:
-            self.users -= 1
-            if self.users == 0:
-                if self.extra is not None:
-                    self._activate_device()
-                    self.extra.destroy()
-                    self.extra = None
-                del self.planner._twin_rua_ik
 
     @contextmanager
     def session(self):
@@ -88,32 +141,12 @@ class Curobo:
         if seeds != 128:
             raise ValueError("Only the native 32 and fallback 128 seed budgets are supported")
         if self.extra is None:
-            from curobo.inverse_kinematics import InverseKinematics, InverseKinematicsCfg
-            p = self.planner
-            self.extra = InverseKinematics(InverseKinematicsCfg.create(
-                robot=p.robot_cfg, scene_model=p.scene_model, device_cfg=p.device_cfg,
-                num_seeds=128, seed_solver_num_seeds=128,
-                position_tolerance=.001, orientation_tolerance=.02,
-                self_collision_check=True, use_cuda_graph=self._use_cuda_graph(),
-                max_batch_size=1, multi_env=False, max_goalset=1,
-            ))
+            self.extra = self.planner.build_solver(128)
         return self.extra
 
-    def _goal(self, native_pose, robot_origin):
-        from utils.transformer import calculate_target_pose
-        p = self.planner
-        target = calculate_target_pose(robot_origin, p.robot_origin_pose, list(native_pose))
-        position, orientation = p._trans_from_world_to_base(
-            np.asarray(p.robot_origin_pose, np.float32), np.asarray(target, np.float32),
-        )
-        return p._build_goal_pose(position + p.frame_bias, orientation)
-
     def _solve_inputs(self, native_pose, current, robot_origin):
-        if not hasattr(self.planner, 'cspace_joint_names'):
-            return self._goal(native_pose, robot_origin), self.planner._build_joint_state(current)
         import torch
         from curobo.types import GoalToolPose, JointState, Pose
-        from utils.transformer import calculate_target_pose
 
         p = self.planner
         target = calculate_target_pose(robot_origin, p.robot_origin_pose, list(native_pose))
@@ -300,8 +333,11 @@ class Curobo:
         return np.concatenate(chunks).astype(float, copy=False)
 
 
-def acquire_solvers(env):
-    """Borrow official native planners on the environment owner thread."""
-    manager = env.robot_manager
-    return {robot.arm_name.removesuffix("_arm"): Curobo.acquire(manager.ik_solver[robot.robot_name])
-            for robot in manager.robot_list if robot.type == "target"}
+def gpu_solver(assets):
+    import torch
+    import curobo.runtime
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("TwinRUA simulation requires CUDA for cuRobo v2 IK")
+    curobo.runtime.cuda_graph_reset = True
+    return Curobo(X5CuroboPlanner(assets))

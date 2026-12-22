@@ -1,1 +1,1 @@
-"""Single-episode Isaac service for robodojo."""
+"""Public observation and control bridge for RoboDojo."""

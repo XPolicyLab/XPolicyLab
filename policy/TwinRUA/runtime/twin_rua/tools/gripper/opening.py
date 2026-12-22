@@ -251,7 +251,10 @@ def closure_report(start_arm, end_arm, tracker, model, *, jaw_velocity_settled=N
     final, applied = _gap(end_arm), _gap(end_arm, "gripper_applied_target_opening_m")
     minimum = float(model["min_opening_m"])
     thin_fix = thin_grip_fix_enabled()
-    if final is None:
+    deadband = thin_fix and end_arm.metadata.get("gripper_in_close_deadband") is True
+    if deadband:
+        outcome = "still_closing" if jaw_velocity_settled is False else "thin_gap_retained"
+    elif final is None:
         outcome = "unknown"
     elif thin_fix and final <= minimum + TRUE_EMPTY_MARGIN_M:
         outcome = "closed_empty"
@@ -271,7 +274,15 @@ def closure_report(start_arm, end_arm, tracker, model, *, jaw_velocity_settled=N
     report = {"outcome": outcome, "commanded_gap_m": tracker.target_m, "start_gap_m": start,
               "final_gap_m": final, "min_gap_m": minimum,
               "final_minus_commanded_m": None if final is None else final - tracker.target_m}
-    if outcome == "thin_gap_retained":
+    if deadband and outcome == "thin_gap_retained":
+        report.update(in_close_deadband=True,
+                      deadband_max_gap_m=float(end_arm.metadata.get("gripper_deadband_max_m", minimum + .0016)))
+        report["thin_object_note"] = (
+            "Public gripper reading reached the 0.0 close deadband (physical pad gap <= 2.4 mm: either closed "
+            "empty at 0.8 mm or pinching a <= 2.4 mm thin/compliant item). Check wrist RGB co-motion during "
+            "a small lift before treating as empty or transporting. Use visual_audit if possession remains uncertain."
+        )
+    elif outcome == "thin_gap_retained":
         report["thin_object_note"] = (
             "Pad gap stopped 0.5-2.5 mm above physical minimum; a thin object may be held. "
             "Check wrist RGB co-motion during a small lift before treating as empty."
@@ -341,7 +352,10 @@ def hold_check(arm, uids, start_arm, end_arm, model):
     if pressed is False and _closed_applied_spike(start_arm, end_arm, model):
         pressed = None
     thin_fix = thin_grip_fix_enabled()
-    if end is None or minimum is None:
+    if thin_fix and end_arm.metadata.get("gripper_in_close_deadband") is True:
+        deadband_max = float(end_arm.metadata.get("gripper_deadband_max_m", (minimum or .0008) + .0016))
+        status = "collapsed_to_minimum" if start is not None and start > deadband_max + .001 else "thin_gap_held"
+    elif end is None or minimum is None:
         status = "unknown"
     elif thin_fix and end <= minimum + TRUE_EMPTY_MARGIN_M:
         status = "collapsed_to_minimum"

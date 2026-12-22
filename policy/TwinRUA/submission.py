@@ -1,6 +1,7 @@
-"""Run the native RoboDojo environment service and supervise the TwinRUA planner."""
+"""Policy-side X5 runtime and per-episode planner supervision."""
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import os
@@ -9,9 +10,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from importlib import import_module
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 POLICY_DIR = Path(__file__).resolve().parent
@@ -21,12 +23,16 @@ if RUNTIME not in sys.path:
 
 from twin_rua.artifacts.store import ArtifactStore
 from twin_rua.integrations.robodojo.environment.adapter import Adapter
-from twin_rua.integrations.robodojo.environment.native_compat import native_call
-from twin_rua.integrations.robodojo.environment.server import _OwnerThreadBackend
+from twin_rua.integrations.robodojo.environment.geometry import X5Geometry
+from twin_rua.integrations.robodojo.environment.ik.curobo import gpu_solver
+from twin_rua.integrations.robodojo.environment.ik.worker import GPUWorker
+from twin_rua.integrations.robodojo.environment.server import EpisodeBridge
 from twin_rua.services.environment.contracts import EpisodeInfo
 from twin_rua.services.environment.routes import build_router
 from twin_rua.services.environment.service import EnvironmentService
 from twin_rua.services.hosting import HttpServer, create_app
+
+from .tools.download_assets import WORKSPACE_ROOT, resolve_assets
 
 SWITCHES = {
     "RD_TOOL_MOVE_HELP": "1", "RD_FAST_PREVIEW": "1", "RD_TWIN_STALE_POSE": "1",
@@ -41,87 +47,78 @@ SWITCHES = {
     "RD_INTERARM_ESCAPE": "1", "RD_BATCH11_RECOVERY": "1",
     "RD_BATCH12_INTERMEDIATE_OFFER_SKIP": "1", "RD_BATCH12_SYNC_BYPASS": "1",
     "RD_GRIPPER_EARLY_STOP": "1", "RD_SKILL_DEDUP": "1", "RD_BATCH15_IK_CACHE": "1",
-    "RD_POST_RELEASE_LIFT_GUARD": "1", "RD_LIVELOCK_GUARD": "1",
+    "RD_POST_RELEASE_LIFT_GUARD": "1", "RD_LIVELOCK_GUARD": "1", "RD_THIN_GRASP_CRITIC": "1",
 }
 RUNTIME_SWITCHES = {
-    "TWIN_RUA_TWIN_CALIBRATED_RGB": "1", "TWIN_RUA_GUARD_LOG": "1",
+    "TWIN_RUA_GUARD_LOG": "1",
     "RD_SETTLE_MODE": "all", "RD_TWIN_RECOVERY": "on", "RD_TWIN_EFFECTS": "on",
     "RD_TWIN_GEOMETRY": "on", **SWITCHES,
 }
-PHYSX_ERRORS = ("PhysXBrokenError", "PhysXFatalError")
 
 
-class _EvalView:
-    """Expose robot, camera and episode controls without evaluator scores."""
-
-    step_lim = 10000
-
-    def __init__(self, task_env):
-        self._env = task_env
-
-    def __getattr__(self, name):
-        if name in {"dt", "robot_manager", "camera_manager", "render", "get_obs", "get_obs_batch",
-                    "take_action", "take_action_cnt", "end_flag"}:
-            return getattr(self._env, name)
-        raise AttributeError(name)
-
-    def call(self, operation, *, allow_released=False):
-        # cuRobo and camera projection require the original EvalEnv.
-        return native_call(self._env, operation, allow_released=allow_released)
+_planner_pids = set()
 
 
-class _AttachedAdapter(Adapter):
-    """Native adapter with evaluator-owned finish and close semantics."""
-
-    def outcome(self):
-        complete = self.ended
-        return {
-            "task_success": None,
-            "native_score": None,
-            "complete": complete,
-            "terminated": complete,
-            "truncated": False,
-            "steps": self.steps,
-            "finish_request": self.finish_request,
-            "stop_reason": self.stop_reason or ("native_terminal" if complete else None),
-        }
-
-    def finish(self, reason: str, status: str | None = None):
-        if not self.sealed:
-            from twin_rua.integrations.robodojo.environment.finalization import finish_policy
-            reason, _ = finish_policy(self.output, reason, status)
-            if self.started and self.ended and reason == "agent_stopped_early":
-                reason = "native_end"
-            self.sealed, self.stop_reason = True, reason
-            self.finish_request = {"reason": reason, "status": status}
-            outcome = self.outcome()
-            self._save_native_outcome(outcome)
-            return outcome
-        return self.outcome()
-
-    def close(self):
-        for solver in list(self.ik_solvers.values()):
-            self._native_call(self.env, lambda _: solver.release(), allow_released=True)
-        self.ik_solvers.clear()
-        self.closed = True
+@atexit.register
+def _kill_planners():
+    for pid in _planner_pids.copy():
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
-def _layout_for(task_env, env_dir: Path, task_name: str) -> tuple[Path, str, int]:
-    seed = int(getattr(task_env, "eval_seed", 0) or 0)
-    layout_id = int((getattr(task_env, "env_seeds", None) or [0])[0] or 0)
-    candidate = None
+def _exit_on_term(signum, frame):
+    # The evaluation launcher uses SIGTERM, which normally skips atexit.
+    raise SystemExit(128 + signum)
+
+
+def _worker_interpreters():
+    root = Path(os.environ.get("ROBODOJO_ROOT") or WORKSPACE_ROOT).expanduser()
+    yield root / ".venv/bin/python"
+    roots = []
+    if conda := os.environ.get("CONDA_EXE"):
+        roots.append(Path(conda).expanduser().parent.parent)
+    roots.extend(Path.home() / name for name in ("miniconda3", "miniforge3", "mambaforge", "anaconda3"))
+    roots.append(Path("/opt/conda"))
+    envs = [path / "envs" for path in dict.fromkeys(roots)]
+    for directory in envs:
+        for name in ("RoboDojo", "robodojo"):
+            yield directory / name / "bin/python"
+    for directory in envs:
+        for path in sorted(directory.glob("*/bin/python")):
+            if path.parent.parent.name not in ("RoboDojo", "robodojo"):
+                yield path
+
+
+def load_runtime(cfg):
+    os.environ.update(RUNTIME_SWITCHES)
+    if threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+        signal.signal(signal.SIGTERM, _exit_on_term)
+    assets = resolve_assets()
+    python = os.environ.get("TWIN_RUA_CUROBO_PYTHON") or cfg.get("curobo_python")
     try:
-        scene_info = task_env.seed_manager.get_seed_scene_info(layout_id)
-        if isinstance(scene_info, dict):
-            candidate = scene_info.get("scene_layout")
-    except Exception:
-        candidate = None
-    if isinstance(candidate, (str, os.PathLike)) and Path(candidate).is_file():
-        layout = Path(candidate).resolve()
-    else:
-        layout = env_dir / "layout.json"
-        layout.write_text(json.dumps({"task": task_name, "seed": seed, "layout_id": layout_id}) + "\n", encoding="utf-8")
-    return layout, hashlib.sha256(layout.read_bytes()).hexdigest(), seed
+        if python:
+            solver = GPUWorker(python, assets)
+        else:
+            try:
+                solver = gpu_solver(assets)
+            except Exception:
+                for path in _worker_interpreters():
+                    if path.is_file() and os.access(path, os.X_OK):
+                        try:
+                            solver = GPUWorker(str(path), assets)
+                        except Exception:
+                            continue
+                        break
+                else:
+                    raise
+    except Exception as error:
+        raise RuntimeError(
+            "TwinRUA simulation requires GPU cuRobo v2 InverseKinematics. "
+            f"Check CUDA and the policy interpreter or set TWIN_RUA_CUROBO_PYTHON. {error}"
+        ) from error
+    return X5Geometry(assets), solver
 
 
 def _resolve_api_key() -> str:
@@ -137,82 +134,23 @@ def _resolve_api_key() -> str:
     raise RuntimeError("TwinRUA requires TWIN_RUA_API_KEY, DEEPSEEK_API_KEY, or TWIN_RUA_API_KEY_FILE")
 
 
-def _resolve_planner_python(cfg, model_client=None):
+def _resolve_planner_python(cfg):
     candidate = os.environ.get("TWIN_RUA_PLANNER_PYTHON") or cfg.get("planner_python")
     if candidate:
         path = Path(candidate).expanduser().absolute()
         if not path.is_file() or not os.access(path, os.X_OK):
             raise RuntimeError(f"TWIN_RUA_PLANNER_PYTHON is not executable: {path}")
         return str(path)
-    if model_client is not None:
-        try:
-            info = model_client.call(func_name="planner_runtime")
-        except Exception:
-            info = None
-        if isinstance(info, dict) and info.get("planner_python"):
-            path = Path(info["planner_python"]).expanduser().absolute()
-            if path.is_file() and os.access(path, os.X_OK):
-                return str(path)
-    try:
-        import_module("openai_codex")
-    except ImportError as error:
-        raise RuntimeError(
-            "Set TWIN_RUA_PLANNER_PYTHON to the policy interpreter or run bash policy/TwinRUA/install.sh"
-        ) from error
     return sys.executable
 
 
-def _ensure_fcl(python, planner_env):
-    try:
-        import_module("fcl")
-        return
-    except ImportError:
-        pass
-    probe = subprocess.run(
-        [python, "-B", "-c",
-         "import sys, pathlib, fcl\nprint(*sys.version_info[:2], pathlib.Path(fcl.__file__).parent.parent)"],
-        env=planner_env, capture_output=True, text=True,
-    )
-    major_minor = f"{sys.version_info.major} {sys.version_info.minor} "
-    if probe.returncode == 0 and probe.stdout.startswith(major_minor):
-        site = probe.stdout.removeprefix(major_minor).strip()
-        if site not in sys.path:
-            sys.path.append(site)
-        import_module("fcl")
-        return
-    raise RuntimeError("Install python-fcl in the RoboDojo evaluator Python")
-
-
-class _EpisodeOwner(_OwnerThreadBackend):
-    """Dispatch requests on the simulator thread and retain the first PhysX failure."""
-
-    def __init__(self, adapter, task_env):
-        super().__init__(adapter)
-        self.physx_error = None
-        self.physx_types = tuple(
-            cls for name in PHYSX_ERRORS if isinstance(cls := getattr(task_env, "_" + name, None), type)
-        )
-
-    def _call(self, operation, *args, **kwargs):
-        def on_owner():
-            if self.physx_error is not None and operation not in (self.backend.finish, self.backend.close):
-                raise self.physx_error
-            try:
-                return operation(*args, **kwargs)
-            except BaseException as error:
-                if type(error).__name__ in PHYSX_ERRORS or isinstance(error, self.physx_types):
-                    self.physx_error = self.physx_error or error
-                raise
-
-        return super()._call(on_owner)
-
-
-def _planner_env(cfg, episode_dir, seed, layout_sha256, instruction_sha256):
+def _planner_env(cfg, episode_dir, instruction_sha256):
     env = {
         name: value for name, value in os.environ.items()
         if not any(part in name.upper() for part in ("KEY", "TOKEN", "SECRET"))
         and name not in ("PYTHONHOME", "PYTHONPATH", "TWIN_RUA_DEEPSEEK_FILES_STATE_DIR",
-                         "TWIN_RUA_DEEPSEEK_FILES_BROKER_URL")
+                         "TWIN_RUA_DEEPSEEK_FILES_BROKER_URL", "TASK_NAME", "ROBODOJO_TASK",
+                         "SEED", "EVAL_SEED", "TWIN_RUA_SKILLS_DIR", "TWIN_RUA_HARNESS", "MIBOT_RUA_HARNESS")
     }
     agent = episode_dir / "agent"
     home = episode_dir / "home"
@@ -223,8 +161,7 @@ def _planner_env(cfg, episode_dir, seed, layout_sha256, instruction_sha256):
         XDG_DATA_HOME=str(home / ".local/share"),
         TWIN_RUA_MAINTAINER_HOME=str(episode_dir / "maintainer-home"),
         TWIN_RUA_OFFICIAL_ONLY="1", TWIN_RUA_TWIN_AUDIT="1", TWIN_RUA_METRICS_ONLY="1",
-        TWIN_RUA_INSTRUCTION_SHA256=instruction_sha256, TWIN_SEED=str(seed),
-        TWIN_LAYOUT_SHA256=layout_sha256, RD_TWIN_ARCHIVE=str(agent / "tracking-archive"),
+        TWIN_RUA_INSTRUCTION_SHA256=instruction_sha256, RD_TWIN_ARCHIVE=str(agent / "tracking-archive"),
     )
     for name in ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
         Path(env[name]).mkdir(parents=True, exist_ok=True)
@@ -238,12 +175,27 @@ def _planner_env(cfg, episode_dir, seed, layout_sha256, instruction_sha256):
     return env
 
 
-def _planner_command(python, policy_dir, cfg, episode_dir, task, instruction, url):
-    sam_url = os.environ.get("TWIN_RUA_SAM_URL") or cfg.get("sam3_url") or ""
+def _check_sam3(cfg):
+    sam_url = str(os.environ.get("TWIN_RUA_SAM_URL") or cfg.get("sam3_url") or "").strip()
+    if cfg.get("perception_mode", "twin") == "twin":
+        if not sam_url:
+            raise RuntimeError("TwinRUA perception_mode='twin' requires TWIN_RUA_SAM_URL or sam3_url in deploy.yml")
+        try:
+            with urllib.request.urlopen(sam_url, timeout=3.0):
+                pass
+        except urllib.error.HTTPError as response:
+            # A POST-only service can reject GET even when it is listening.
+            response.close()
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"TwinRUA cannot reach SAM3 service at {sam_url}: {error}") from error
+    return sam_url
+
+
+def _planner_command(python, cfg, episode_dir, instruction, url, sam_url):
     return [
-        python, "-B", str(policy_dir / "supervised_planner.py"), "run",
-        "--integration", "robodojo", "--task", task, "--run-id", episode_dir.name,
-        "--instruction", instruction, "--env-url", url,
+        python, "-B", str(POLICY_DIR / "supervised_planner.py"), "run",
+        "--integration", "robodojo", "--run-id", episode_dir.name,
+        f"--instruction={instruction}", "--env-url", url,
         "--perception", cfg.get("perception_mode", "twin"), "--codex-native-tools", "robot",
         "--sam3-url", sam_url,
         "--tool-profile", "direct", "--tool-return-mode", "immediate",
@@ -259,60 +211,44 @@ def _planner_command(python, policy_dir, cfg, episode_dir, task, instruction, ur
     ]
 
 
-def _pump_episode(planner, owner, cfg):
-    adapter = owner.backend
-    last_progress = time.monotonic()
-    wall_deadline = last_progress + float(cfg.get("episode_timeout_s", 10800))
+def _wait_for_planner(planner, bridge, cfg):
+    progress = time.monotonic()
+    deadline = progress + float(cfg.get("episode_timeout_s", 10800))
     stall_limit = float(cfg.get("stall_limit_s", 1500))
     grace = float(cfg.get("trial_end_grace_s", 20))
-    last_steps, end_deadline = adapter.steps, None
+    last_steps, finish_deadline = 0, None
     while planner.poll() is None:
-        owner.pump(timeout=0.1)
-        if owner.physx_error is not None:
-            break
-        now = time.monotonic()
-        steps = adapter.steps
-        if steps > last_steps:
-            last_steps, last_progress = steps, now
-        if end_deadline is None and (adapter.sealed or adapter.ended):
-            end_deadline = now + grace
-        if end_deadline is not None and now >= end_deadline:
-            break
-        if now >= wall_deadline or (end_deadline is None and now - last_progress >= stall_limit):
-            break
+        with bridge.condition:
+            now = time.monotonic()
+            if bridge.steps != last_steps:
+                last_steps, progress = bridge.steps, now
+            if bridge.ended:
+                finish_deadline = min(finish_deadline or deadline, now + min(grace, 0.5))
+            elif (bridge.sealed or bridge.finish_requested) and finish_deadline is None:
+                finish_deadline = now + grace
+            if now >= deadline:
+                return "episode timeout exceeded"
+            if finish_deadline is not None:
+                if now >= finish_deadline:
+                    return None
+            elif now >= progress + stall_limit:
+                return "episode stalled without step progress"
+            bridge.condition.wait(.1)
+    return None
 
 
-def _stop_planner(planner, owner):
-    # Tool processes can outlive the planner.
-    for signum, seconds in ((signal.SIGINT, 20), (signal.SIGTERM, 2), (signal.SIGKILL, 0)):
-        if signum == signal.SIGINT and (planner.poll() is not None or owner.physx_error is not None):
-            continue
+def _stop_planner(planner):
+    for signum, seconds in ((signal.SIGINT, 2), (signal.SIGTERM, 2), (signal.SIGKILL, 0)):
         try:
             os.killpg(planner.pid, signum)
         except ProcessLookupError:
             break
-        deadline = time.monotonic() + seconds
-        while planner.poll() is None and time.monotonic() < deadline:
-            owner.pump(timeout=0.1)
-            if owner.physx_error is not None:
-                break
-    planner.wait()
-
-
-def _close_service(server, service, owner):
-    def close():
         try:
-            if server is not None:
-                server.stop(timeout_s=None)
-        finally:
-            service.close()
-
-    # Shutdown may wait for work on the Isaac thread.
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="episode-shutdown") as closer:
-        closed = closer.submit(close)
-        while not closed.done():
-            owner.pump(timeout=0.05)
-        closed.result()
+            planner.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            continue
+    planner.wait(timeout=5.0)
+    _planner_pids.discard(planner.pid)
 
 
 def _prune_episode_scratch(episode_dir):
@@ -325,91 +261,77 @@ def _prune_episode_scratch(episode_dir):
                 shutil.rmtree(session / name, ignore_errors=True)
 
 
-def _exit_on_setup_failure(task_env, error):
-    if callable(getattr(task_env, "persist_resume_manifest", None)):
-        print(f"[TwinRUA] Setup failure: {type(error).__name__}: {error}", file=sys.stderr)
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(1)
-
-
-def eval_one_episode(task_env, model_client=None, *, policy_dir=POLICY_DIR, deploy_cfg):
-    """Serve one already-reset layout, retaining EvalEnv for the next layout."""
-    os.environ.update(RUNTIME_SWITCHES)
+def supervise(bridge, cfg, robot, solver):
     try:
-        python = _resolve_planner_python(deploy_cfg, model_client)
-        key = _resolve_api_key()
+        _run_episode(bridge, cfg, robot, solver)
     except Exception as error:
-        _exit_on_setup_failure(task_env, error)
-        raise
-    task = str(getattr(task_env, "task_name", "") or deploy_cfg.get("task_name") or "robodojo_episode")
-    root = Path(deploy_cfg.get("output_root") or "runs/TwinRUA").expanduser()
+        bridge.seal(error)
+
+
+def _run_episode(bridge, cfg, robot, solver):
+    sam_url = _check_sam3(cfg)
+    python = _resolve_planner_python(cfg)
+    key = _resolve_api_key()
+    root = Path(cfg.get("output_root") or "runs/TwinRUA").expanduser()
     if not root.is_absolute():
-        root = policy_dir.parents[1] / root
+        root = POLICY_DIR.parents[1] / root
     episode_dir = root / ("twin-rua-" + secrets.token_hex(12))
     episode_dir.mkdir(mode=0o700, parents=True)
     env_dir = episode_dir / "env"
     for directory in (env_dir, episode_dir / "agent", episode_dir / "work"):
         directory.mkdir()
-    layout, layout_sha256, seed = _layout_for(task_env, env_dir, task)
-    obs = task_env.obs_manager
-    short, detailed = str(obs.instruction[0]), str(obs.detailed_instruction[0])
-    combined = f"{short}\n\n{detailed}"
+    short, detailed = bridge.obs["instruction"], bridge.obs["detailed_instruction"]
+    combined = f"{short}\n\n{detailed}" if detailed and detailed != short else short
     digest = hashlib.sha256(combined.encode("utf-8")).hexdigest()
-    (env_dir / "native-instruction.json").write_text(
-        json.dumps({"short": short, "detailed": detailed, "sha256": digest}, ensure_ascii=False), encoding="utf-8"
-    )
-    planner_env = _planner_env(deploy_cfg, episode_dir, seed, layout_sha256, digest)
-    try:
-        _ensure_fcl(python, planner_env)
-    except Exception as error:
-        shutil.rmtree(episode_dir, ignore_errors=True)
-        _exit_on_setup_failure(task_env, error)
-        raise
-    adapter = _AttachedAdapter(
-        _EvalView(task_env), env_dir, layout, layout_sha256, episode_id=episode_dir.name, native_call=_EvalView.call,
-        depth_enabled=False, calibration_enabled=True, ik_joint_delta_guard=True,
-    )
-    owner = _EpisodeOwner(adapter, task_env)
     service = server = None
     try:
-        initial = adapter.start(reset=False)
-        info = EpisodeInfo(
-            episode_id=episode_dir.name, task=task, environment=owner.description,
-            integration="robodojo", capabilities=["motion", "capture", "joint_prefix", "preview"],
-            metadata={"task_id": task, "seed": seed, "layout": str(layout), "layout_sha256": layout_sha256,
-                      "instruction_sha256": digest, "instruction": initial.metadata["instruction"],
-                      "skill_namespace": "robodojo"},
+        (env_dir / "native-instruction.json").write_text(
+            json.dumps({"short": short, "detailed": detailed, "sha256": digest}, ensure_ascii=False),
+            encoding="utf-8",
         )
-        service = EnvironmentService(owner, info, ArtifactStore(env_dir))
+        planner_env = _planner_env(cfg, episode_dir, digest)
+        adapter = Adapter(bridge, env_dir, robot, solver, episode_id=episode_dir.name)
+        adapter.start()
+        info = EpisodeInfo(
+            episode_id=episode_dir.name, task="robodojo_episode", environment=adapter.description,
+            integration="robodojo", capabilities=["motion", "capture", "joint_prefix", "preview"],
+            metadata={"instruction_sha256": digest, "instruction": short, "skill_namespace": "robodojo"},
+        )
+        service = EnvironmentService(adapter, info, ArtifactStore(env_dir))
         service.initialize()
+        if bridge.ended:
+            bridge.seal()
+            return
         server = HttpServer(create_app(build_router(service)), host="127.0.0.1", port=0)
         url = server.start_background()
         planner_env["TWIN_RUA_ENV_URL"] = url
-        command = _planner_command(python, policy_dir, deploy_cfg, episode_dir, task, combined, url)
+        command = _planner_command(python, cfg, episode_dir, combined, url, sam_url)
         with (episode_dir / "agent.log").open("wb") as log:
             planner = subprocess.Popen(
                 command, cwd=episode_dir / "work", env=planner_env, stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL, stderr=log, start_new_session=True,
             )
+            _planner_pids.add(planner.pid)
             try:
                 with planner.stdin as pipe:
                     pipe.write(key.encode("utf-8"))
-                _pump_episode(planner, owner, deploy_cfg)
+                wait_error = _wait_for_planner(planner, bridge, cfg)
             finally:
-                _stop_planner(planner, owner)
-        if planner.returncode:
-            print(f"[TwinRUA] Planner exited with status {planner.returncode}. See {episode_dir / 'agent.log'}",
-                  file=sys.stderr, flush=True)
+                _stop_planner(planner)
+        if not bridge.ended and getattr(service, "_lifecycle", None) != "finished":
+            reason = wait_error or f"planner exited with status {planner.returncode} without finish"
+            raise RuntimeError(f"TwinRUA {reason}. See {episode_dir / 'agent.log'}")
+    except Exception as error:
+        # Unblock in-flight motion before service.close() takes the motion lock and calls finish.
+        bridge.seal(error)
+    else:
+        bridge.seal()
     finally:
         try:
-            if service is None:
-                adapter.close()
-            else:
-                _close_service(server, service, owner)
+            if server is not None:
+                server.stop(timeout_s=5.0)
         finally:
-            if deploy_cfg.get("prune_episode_scratch", True):
+            if service is not None:
+                service.close()
+            if cfg.get("prune_episode_scratch", True):
                 _prune_episode_scratch(episode_dir)
-            if owner.physx_error is not None:
-                raise owner.physx_error
-    return adapter.outcome()

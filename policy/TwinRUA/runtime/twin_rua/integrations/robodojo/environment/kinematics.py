@@ -45,17 +45,6 @@ def native_pose(position, quaternion):
     return pose_vector(transform(position, quaternion) @ T_GRASP_FROM_NATIVE)
 
 
-def physical_opening(robot, limits, joint):
-    low, high = limits
-    fraction = (float(joint) - low) / (high - low)
-    return float(np.clip(fraction if robot.gripper_move["sign"] == 1 else 1 - fraction, 0, 1))
-
-
-def native_opening(robot, limits, fraction):
-    # Observation normalization must not remove the native closing command's preload range.
-    return float(np.clip(fraction, 0, 1))
-
-
 def transform(position, quaternion_wxyz):
     q = np.asarray(quaternion_wxyz, float)
     t = np.eye(4)
@@ -75,7 +64,7 @@ def pose(t):
 
 
 
-# Robot-only URDF FK and bounded local DLS; no planning or scene truth.
+# Robot-only URDF FK; no planning or scene truth.
 class ArmFK:
     def __init__(self, urdf, joint_names, base="base_link", tip="link6", *, extension=None):
         self.names = list(joint_names)
@@ -157,46 +146,11 @@ class ArmFK:
                 joint += 1
         return poses
 
-    def bounded_target(self, q, limits, root, target):
-        q = np.asarray(q, float)
-        now = root @ self.matrix(q)
-        goal = transform(target["position"], target["quaternion_wxyz"])
-        translation = goal[:3, 3] - now[:3, 3]
-        rotation = Rotation.from_matrix(goal[:3, :3] @ now[:3, :3].T).as_rotvec()
-        def bounded(x, cap):
-            return x * min(1.0, cap / max(np.linalg.norm(x), 1e-12))
-        error = np.r_[bounded(translation, 0.02), bounded(rotation, 0.1)]
-        jacobian = np.zeros((6, len(q)))
-        for i in range(len(q)):
-            shifted = q.copy()
-            shifted[i] += 1e-5
-            nxt = root @ self.matrix(shifted)
-            jacobian[:3, i] = (nxt[:3, 3] - now[:3, 3]) / 1e-5
-            jacobian[3:, i] = Rotation.from_matrix(nxt[:3, :3] @ now[:3, :3].T).as_rotvec() / 1e-5
-        delta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 0.05**2 * np.eye(6), error)
-        limits = np.asarray(limits, float)
-        low, high = np.maximum(limits[:, 0], q - 0.05), np.minimum(limits[:, 1], q + 0.05)
-        if np.any(low > high):
-            raise ValueError("Joint outside bounded valid interval")
-        result = np.clip(q + delta, low, high).astype(np.float32)
-        return result, {
-            "target_position_error_m": float(np.linalg.norm(translation)),
-            "target_rotation_error_rad": float(np.linalg.norm(rotation)),
-            "proposed_joint_delta": (result - q).tolist(),
-            "bounded_task_delta": error.tolist(),
-            "method": "robot_only_numerical_jacobian_dls",
-            "physical_tracking_verified": False,
-        }
-
 
 class DualKinematics:
-    def __init__(self, env, *, slot=0):
-        self.env, self.manager, self.slot = env, env.robot_manager, slot
-        self.robots = {r.arm_name.split("_")[0]: r for r in self.manager.robot_list if r.type == "target"}
-        if set(self.robots) != {"left", "right"}:
-            raise ValueError("Expected left/right target X5 arms")
-        if any(r.ee_link_name != NATIVE_FRAME for r in self.robots.values()):
-            raise ValueError("X5 grasp-site calibration requires the native link6 controller")
+    def __init__(self, robots):
+        self.robots = robots
+        self.roots = {}
         self.native_fk = {
             arm: ArmFK(r.urdf_path, r.arm_joints_name, r.base_link, r.ee_link_name)
             for arm, r in self.robots.items()
@@ -207,17 +161,29 @@ class DualKinematics:
             for arm, r in self.robots.items()
         }
 
+    def update(self, state):
+        for arm, x in (("left", -.30), ("right", .30)):
+            q, ee = state[f"{arm}_arm_joint_state"], state[f"{arm}_ee_pose"]
+            root = transform(ee[:3], ee[3:]) @ np.linalg.inv(self.native_fk[arm].matrix(q))
+            if np.linalg.norm(root[:3, 3] - [x, -.45, .765]) > .005:
+                raise ValueError(f"{arm} X5 root outside the 5 mm calibration tolerance")
+            if arm not in self.roots:
+                # The X5 bases are fixed and level. Reject sub-microradian FK tilt at reset.
+                if np.linalg.norm(root[2, :2]) < 1e-6:
+                    yaw = np.arctan2(root[1, 0], root[0, 0])
+                    root[:3, :3] = Rotation.from_euler("z", yaw).as_matrix()
+                self.roots[arm] = root
+        self.state = state
+
     def root(self, arm):
-        robot = self.robots[arm]
-        value = self.manager.get_link_pose(robot, robot.base_link, is_relative=True)[self.slot]
-        return transform(value[:3], value[3:])
+        return self.roots[arm]
 
     def check(self):
         checks = {}
-        for arm, r in self.robots.items():
-            q = self.manager.get_joint(r)[self.slot]
+        for arm in self.robots:
+            q = self.state[f"{arm}_arm_joint_state"]
             predicted = self.root(arm) @ self.native_fk[arm].matrix(q)
-            measured = self.manager.get_real_endpose(r, is_relative=True)[self.slot]
+            measured = self.state[f"{arm}_ee_pose"]
             error = np.linalg.norm(predicted[:3, 3] - measured[:3])
             angle = Rotation.from_matrix(
                 predicted[:3, :3] @ transform(measured[:3], measured[3:])[:3, :3].T
@@ -259,42 +225,3 @@ class DualKinematics:
             "control_frames": {arm: GRASP_SITE for arm in self.robots},
             "interpretation": "kinematic_targets_not_object_future",
         }
-
-    def target(self, targets, *, joint_holds=None):
-        joint_holds = joint_holds or {}
-        if set(targets) & set(joint_holds) or set(targets) | set(joint_holds) != {"left", "right"}:
-            raise ValueError("Exactly one pose or joint hold is required per arm")
-        self.check()
-        action, diagnostics = [], {}
-        for arm in ("left", "right"):
-            if arm in joint_holds:
-                hold = joint_holds[arm]
-                action.extend([*hold["joints"], hold["gripper"]])
-                diagnostics[arm] = {"held_joints": True}
-                continue
-            robot, target = self.robots[arm], targets[arm]
-            p, q = np.asarray(target["position"], float), np.asarray(target["quaternion_wxyz"], float)
-            if (
-                p.shape != (3,)
-                or q.shape != (4,)
-                or not np.isfinite(np.r_[p, q]).all()
-                or abs(np.linalg.norm(q) - 1) > 1e-4
-            ):
-                raise ValueError("Finite pose and unit wxyz required")
-            # Per-decision 5 cm / .35 rad bound is checked by the shared host;
-            # each real ACK recomputes this bounded robot-only IK update.
-            from .ik.recovery import x5_physical_joint_limits
-            key = self.manager.robot_key[self.manager.robot_list.index(robot)]
-            raw_limits = key.data.soft_joint_pos_limits[self.slot, robot.arm_joint_indices].cpu().numpy()
-            cur_joints = self.manager.get_joint(robot)[self.slot]
-            limits = x5_physical_joint_limits(getattr(robot, "arm_joints_name", ()), raw_limits, current=cur_joints)
-            joints, diagnostics[arm] = self.fk[arm].bounded_target(
-                cur_joints, limits, self.root(arm), target
-            )
-            if type(target["gripper_closed"]) is not bool:
-                raise ValueError("Explicit boolean gripper required")
-            opening = target.get("gripper_opening", float(not target["gripper_closed"]))
-            if not np.isfinite(opening) or not 0 <= opening <= 1:
-                raise ValueError("Invalid gripper opening")
-            action.extend([*joints.tolist(), opening])
-        return {"action": action, "diagnostics": diagnostics, "physical_steps": 0}

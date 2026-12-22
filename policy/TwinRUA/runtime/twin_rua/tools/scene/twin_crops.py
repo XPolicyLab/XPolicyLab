@@ -484,8 +484,9 @@ def rgb_crops(episode, snapshot_id, requests):
                 rotated_cw_deg_applied=cw_deg,
                 size_wh=[int(canvas.shape[1]), int(canvas.shape[0])],
             )
-        data = cv2.imencode('.png', cv2.cvtColor(canvas, cv2.COLOR_RGB2BGR))[1]
-        images.append(ImageAttachment(data.tobytes(), name=name))
+        buf = BytesIO()
+        Image.fromarray(canvas).save(buf, format="PNG")
+        images.append(ImageAttachment(buf.getvalue(), name=name))
         if ref := _height_reference(live, table, camera, box):
             meta["height_reference"] = ref
         crops.append(meta)

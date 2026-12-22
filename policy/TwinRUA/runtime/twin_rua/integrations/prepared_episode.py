@@ -45,6 +45,40 @@ def _dedup_twin_query_receipt(block: dict, extra: dict) -> dict:
         out["deduped_from_top_level"] = dropped
     return out
 
+
+def _thin_grasp_candidates(twin, position, deadband_max):
+    """None rules out a review. An empty list permits an as-yet unfitted target."""
+    from twin_rua.services.twin.attachment import _thin_at_deadband
+
+    cv = getattr(twin, "cv", None)
+    if cv is not None and not cv.acquire(timeout=.25):
+        return None
+    try:
+        rows = [(uid, row.get("label") or "", row.get("xyz_m"), row.get("size_m"))
+                for uid, row in getattr(twin, "rows", {}).items()
+                if not row.get("merged_into") and (row.get("admission") or {}).get("state") != "rejected"]
+    finally:
+        if cv is not None:
+            cv.release()
+
+    nearby_size = thick_at_pads = nearby_thin = False
+    candidates = []
+    for uid, label, xyz, size in rows:
+        distance = math.dist(position, xyz) if xyz is not None else math.inf
+        thickness = min(size) if size is not None and len(size) == 3 else None
+        if distance <= .12 and thickness is not None:
+            nearby_size = True
+        candidate = dict(uid=uid, label=label, xyz_m=xyz, size_m=size)
+        if thickness is None or _thin_at_deadband(candidate, deadband_max):
+            nearby_thin |= distance <= .12
+            candidates.append((distance, candidate))
+        elif distance <= .04 and thickness > .008:
+            thick_at_pads = True
+    if nearby_size and not nearby_thin and (thick_at_pads or not candidates):
+        return None
+    return [row for _, row in sorted(candidates, key=lambda item: item[0])[:6]]
+
+
 class _SameStateRetries:
     """Detect >=5 consecutive zero-step rejections at an unchanged state (ISS-E17)."""
 
@@ -77,6 +111,7 @@ class Episode:
     def __init__(self, env, description, output, *, artifacts):
         self.twin = None
         self.visual_critic = None
+        self._pending_thin_grasps = {}
         self.env, self.description, self.output = env, description, Path(output)
         self.artifacts = artifacts
         # Mirror service snapshots once for local image consumers.
@@ -300,6 +335,13 @@ class Episode:
             elif name == "move" and did_actuate:
                 from twin_rua.services.twin.reach import retire_translated_held_targets
                 retire_translated_held_targets(self, start_state, getattr(self, "state", None))
+            if (did_actuate and not policy_disallow and name in {"grasp", "release", "move"}
+                    and getattr(self, "visual_critic", None) is not None):
+                try:
+                    self._track_thin_grasps(name, output, fb_arms if name != "move" else (), after_step)
+                except Exception as exc:
+                    # An optional review must never turn an acknowledged action into a tool failure.
+                    logger.warning("Thin grasp review unavailable (%s)", type(exc).__name__)
             events = self.__dict__.setdefault("_tool_events", [])
             events.append({
                 "seq": len(events) + 1,
@@ -309,6 +351,81 @@ class Episode:
                 "success": bool(output.success),
             })
         return output
+
+    def _track_thin_grasps(self, name, output, targeted, step):
+        from twin_rua.services.visual_critic import CriticResult, visual_critic_enabled
+        from twin_rua.tools.scene.perception import snapshot_images, snapshot_metadata
+
+        pending = self.__dict__.setdefault("_pending_thin_grasps", {})
+        for arm in targeted:
+            pending.pop(arm, None)
+        if not enabled("RD_THIN_GRASP_CRITIC", "1") or not visual_critic_enabled():
+            pending.clear()
+            return
+        if name == "grasp":
+            feedback = output.extra.get("feedback") or {}
+            for arm, report in (feedback.get("arms") or {}).items():
+                closure = report.get("closure") or {}
+                if closure.get("outcome") != "thin_gap_retained" or closure.get("in_close_deadband") is not True:
+                    continue
+                state = self.state.arms[arm]
+                position = list(state.control_pose.position)
+                maximum = float(closure.get("deadband_max_gap_m") or state.metadata.get("gripper_deadband_max_m") or .0024)
+                candidates = _thin_grasp_candidates(self.twin, position, maximum)
+                if candidates is not None:
+                    pending[arm] = dict(snapshot=self.latest_snapshot, pose_xyz=position, step=step,
+                                        deadband_max_m=maximum, moves_seen=0, candidates=candidates)
+            return
+        if name != "move" or not pending:
+            return
+
+        def frames(snapshot, arm):
+            cameras = (snapshot or {}).get("cameras") or {}
+            names = [c for c in ("head", f"{arm}_wrist") if (cameras.get(c) or {}).get("rgb") is not None]
+            if not names:
+                return {}, {}
+            images = snapshot_images(self.env, snapshot, names, mirror=self.artifact_mirror)
+            meta = snapshot_metadata(snapshot, names, mirror=self.artifact_mirror)
+            return {im.name: (im.data, im.mime_type) for im in images}, meta["camera_calibration"]
+
+        for arm, entry in list(pending.items()):
+            state = self.state.arms.get(arm)
+            if (state is None or state.gripper_command > .05
+                    or (state.metadata or {}).get("gripper_in_close_deadband") is not True):
+                pending.pop(arm)
+                continue
+            position = list(state.control_pose.position)
+            dz = position[2] - entry["pose_xyz"][2]
+            dist = math.dist(position, entry["pose_xyz"])
+            if dz < .012 and dist < .018:
+                entry["moves_seen"] += 1
+                if entry["moves_seen"] >= 2:
+                    pending.pop(arm)
+                continue
+            pending.pop(arm)
+            before, after = entry["snapshot"], self.latest_snapshot
+            try:
+                before_images, before_cal = frames(before, arm)
+                after_images, after_cal = frames(after, arm)
+                review = self.visual_critic.thin_grasp_audit(
+                    arm=arm, before_images=before_images, after_images=after_images,
+                    before_calibration=before_cal, after_calibration=after_cal,
+                    before_pose_xyz=entry["pose_xyz"], after_pose_xyz=position,
+                    deadband_max_m=entry["deadband_max_m"], candidate_summary=entry["candidates"],
+                )
+            except Exception as exc:
+                review = CriticResult(False, "thin_grasp_audit", error=type(exc).__name__)
+            output.extra.setdefault("thin_grasp_critic", {})[arm] = {
+                **review.to_payload(), "before_snapshot_id": (before or {}).get("snapshot_id"),
+                "after_snapshot_id": (after or {}).get("snapshot_id"),
+                "lift_dz_m": round(dz, 4), "displacement_m": round(dist, 4),
+            }
+            if review.available and isinstance(review.result, dict):
+                result = review.result
+                evidence = " ".join(result["visual_evidence"].split())[:300]
+                feedback = output.extra.setdefault("feedback", {})
+                feedback.setdefault("thin_grasp_critic_summary", {})[arm] = (
+                    f"verdict={result['verdict']} (conf={result['confidence']}): {evidence}")
 
     def _motion_progress(self, output, before):
         extra = output.extra
@@ -371,11 +488,14 @@ class Episode:
                 continue
             closure = report.get("closure")
             outcome = closure.get("outcome") if isinstance(closure, dict) else None
+            deadband = outcome == "thin_gap_retained" and closure.get("in_close_deadband") is True
+            if not deadband:
+                self.__dict__.get("_deadband_grasps", {}).pop(arm, None)
             if report.get("closed_empty") or (jaws.get(arm) or {}).get("closed_empty"):
                 outcome = "closed_empty"
             if not outcome:
                 continue
-            if outcome != "closed_empty":
+            if not deadband and outcome != "closed_empty":
                 streaks.pop(arm, None)
                 continue
             count, near, last = streaks.get(arm, (0, 0, None))
@@ -383,6 +503,17 @@ class Episode:
             pos = (state.get("control_pose") or (state.get("metadata") or {}).get("control_pose") or {}).get("position")
             if not (isinstance(pos, (list, tuple)) and len(pos) == 3 and all(isinstance(x, (int, float)) and math.isfinite(x) for x in pos)):
                 pos = None
+            if deadband:
+                streaks.pop(arm, None)
+                poses = self.__dict__.setdefault("_deadband_grasps", {})
+                last = poses.pop(arm, None)
+                if pos:
+                    poses[arm] = tuple(pos)
+                    if last and math.dist(pos, last) <= .030:
+                        output.extra.setdefault("empty_grasp_guidance", {})[arm] = (
+                            "Repeated <= 2.4 mm close deadband near this pose. Either empty closure or a thin item. "
+                            "Verify wrist RGB co-motion with a small lift or adjust XY/Z/yaw. Do not repeat the identical grasp pose.")
+                continue
             near = near + 1 if pos and last and math.dist(pos, last) <= .030 else 1
             streaks[arm] = count + 1, near, tuple(pos) if pos else None
             prefix = f"STOP after {count+1} consecutive minimum-gap closures. " if count else ""

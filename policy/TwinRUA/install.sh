@@ -17,5 +17,12 @@ if [[ "${PIP_EXTRA_INDEX_URL:-}" != *"pypi.org/simple"* ]]; then
 fi
 python -m pip install --upgrade pip "packaging>=24.2" "setuptools>=77.0.3"
 python -m pip install -e "${XPL_ROOT}"
-python -m pip install -e "${TWIN_RUA_SRC}[xpolicylab,twin,robodojo,benchmarks]" "python-fcl>=0.7,<0.8"
+python -m pip install -e "${TWIN_RUA_SRC}[xpolicylab,twin,robodojo,benchmarks]" "python-fcl>=0.7,<0.8" transforms3d
+curobo_dir="${XPL_ROOT}/../third_party/curobo"
+if [[ -d "${curobo_dir}" ]] && ! python -c 'from curobo.inverse_kinematics import InverseKinematics' 2>/dev/null; then
+    cuda_version="$(python -c 'import torch; print(torch.version.cuda or "")' 2>/dev/null || true)"
+    if [[ -n "${cuda_version}" ]]; then
+        python -m pip install --no-build-isolation "${curobo_dir}[cu${cuda_version%%.*}]"
+    fi
+fi
 python -c "import twin_rua; print(twin_rua.__file__)"

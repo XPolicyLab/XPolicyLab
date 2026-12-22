@@ -1,9 +1,11 @@
 """Opt-in directions on copies of calibrated RGB views. All screen vectors use right/down axes."""
 
+from io import BytesIO
 import math
 
 import cv2
 import numpy as np
+from PIL import Image
 from scipy.spatial.transform import Rotation
 
 from twin_rua.services.environment.contracts import RequestRejected
@@ -808,8 +810,9 @@ def render_kinematics_direction_overlay(episode, manifest, kinematics_request, k
         h, w = cal[2]
         out, views[name] = draw_direction_overlay_on_canvas(
             rgb, (0, 0, w-1, h-1), (1, 1), cal, append_dashboard=True, **spec)
-        data = cv2.imencode('.png', cv2.cvtColor(out, cv2.COLOR_RGB2BGR))[1]
-        images.append(ImageAttachment(data.tobytes(), mime_type='image/png', name=f'direction_overlay_{name}'))
+        buf = BytesIO()
+        Image.fromarray(out).save(buf, format="PNG")
+        images.append(ImageAttachment(buf.getvalue(), mime_type='image/png', name=f'direction_overlay_{name}'))
     return dict(rendered=True, arm=arm, cameras_rendered=names, image_cameras=[im.name for im in images],
                 views=views, dashboard_appended=True,
                 pixel_coordinate_note='Bottom direction panel is appended below the native frame; '

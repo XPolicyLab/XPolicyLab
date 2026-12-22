@@ -11,7 +11,8 @@ def public_frame(m, instruction):
         meta = arm.get('metadata', {})
         arms[side] = {k:arm[k] for k in ('control_pose','joints','gripper','gripper_command') if k in arm}
         arms[side].update({k:meta[k] for k in ('T_world_from_root','gripper_opening_m',
-                          'gripper_target_opening_m','gripper_applied_target_opening_m') if k in meta})
+                          'gripper_target_opening_m','gripper_applied_target_opening_m',
+                          'gripper_in_close_deadband','gripper_deadband_max_m') if k in meta})
     return dict(instruction=instruction, arms=arms,
                 cameras={name:{k:cam.get(k) for k in ('image_size','intrinsic_K','T_world_from_optical')}
                          for name,cam in m['cameras'].items()})

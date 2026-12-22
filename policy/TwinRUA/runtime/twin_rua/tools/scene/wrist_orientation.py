@@ -400,11 +400,10 @@ def evaluate_wrist_orientation_tool(
             cropped = np.asarray(src.crop((x0, y0, x1 + 1, y1 + 1)))
             cw_deg = int(info["upright_rotate_cw_deg"])
             upright = rotate_rgb_cw(cropped, cw_deg)
-            ok, enc = cv2.imencode(".png", cv2.cvtColor(upright, cv2.COLOR_RGB2BGR))
-            if not ok:
-                raise RequestRejected("Failed to encode upright wrist PNG.")
+            buf = BytesIO()
+            Image.fromarray(upright).save(buf, format="PNG")
             att_name = f"upright_{cam_name}"
-            images.append(ImageAttachment(enc.tobytes(), mime_type="image/png", name=att_name))
+            images.append(ImageAttachment(buf.getvalue(), mime_type="image/png", name=att_name))
             report.update(
                 image_camera=att_name,
                 source_box_xyxy=[x0, y0, x1, y1],

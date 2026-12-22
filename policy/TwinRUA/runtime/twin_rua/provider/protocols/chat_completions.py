@@ -26,8 +26,8 @@ def _aggregate_chunks(chunks: list[dict[str, Any]]) -> dict[str, Any]:
     response_id, usage, finish_reason = "resp_chat", None, None
     metadata = {}
     for chunk in chunks:
-        for field in ('created', 'model'):
-            if field in chunk:
+        for field in ('created', 'model', 'system_fingerprint'):
+            if chunk.get(field) is not None:
                 metadata[field] = chunk[field]
         response_id = chunk.get("id") or response_id
         usage = chunk.get("usage") or usage

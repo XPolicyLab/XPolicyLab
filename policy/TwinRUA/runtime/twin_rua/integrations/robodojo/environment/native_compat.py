@@ -1,10 +1,4 @@
-"""Pinned external RoboDojo boundary.
-
-Supported native revision: 87c83151bcd040c9d22dfeb81873321b60e4f477.
-The evaluator expects a policy client even for externally supplied joint actions.
-Replace only its reset-only client during construction; never implement actor calls.
-"""
-
+"""Validate X5 cuRobo IK targets before dispatch."""
 from pathlib import Path
 import subprocess
 
@@ -13,84 +7,19 @@ NATIVE_COMMIT = "87c83151bcd040c9d22dfeb81873321b60e4f477"
 MAX_IK_JOINT_DELTA_RAD = 1.0
 
 
-class NoPolicy:
-    def __init__(self, **kwargs):
-        pass
-
-    def call(self, func_name, **kwargs):
-        if func_name != "reset":
-            raise RuntimeError("The native environment cannot call the Pi actor")
-
-    def close(self):
-        pass
-
-
-def create_native(task, app, output, *, root, seed=0):
-    import yaml
-    from omegaconf import OmegaConf
-    from src.eval_client import eval_env
-    from utils.pipeline_utils import process_config, process_randomization
-
-    root = Path(root)
-
-    def load(path):
-        return yaml.safe_load(path.read_text())
-
-    config_root = root / "env_cfg"
-    evaluation = load(config_root / "arx_x5.yml")
-    evaluation.update(
-        task_name=task,
-        num_envs=1,
-        device_id=0,
-        eval_batch=False,
-        policy_name="direct",
-        additional_info="twin_rua",
-        seed=seed,
-        eval_num=1,
-        physx_monitor_enabled=True,
-    )
-    cfg = {
-        name: load(config_root / name / (evaluation["config"][name] + ".yml"))
-        for name in ("sim", "scene", "robot", "camera")
-    }
-    cfg.update(
-        task_env=load(root / "task/RoboDojo/config" / (task + ".yml")),
-        eval_cfg=evaluation,
-        deploy_cfg={"port": 1, "host": "127.0.0.1"},
-    )
-    cfg = OmegaConf.create(cfg)
-    cfg = process_randomization(cfg)
-    cfg, _ = process_config(cfg, task_name=task)
-    cfg.sim.scene.num_envs = 1
-    cfg.sim.seed = [seed]
-    cfg.camera.default_frequency = 25
-    cfg.eval_cfg.observation.collect_freq = 25
-    original = eval_env.WsModelClient
-    eval_env.WsModelClient = NoPolicy
-    try:
-        env = eval_env.create_eval_env(cfg, app)
-    finally:
-        eval_env.WsModelClient = original
-    env.save_dir = str(Path(output) / "native")
-    env.obs_manager.obs_config["save_dir"] = env.save_dir
-    return env
-
-
-def plan_eef_step(env, robots, action, *, ik_joint_delta_guard=False, slot=0, joint_holds=None, solve=None):
+def plan_eef_step(state, action, *, solve, ik_joint_delta_guard=False, joint_holds=None):
     """Validate native IK targets, optionally rejecting large joint deltas before physics."""
     import numpy as np
 
     commands, diagnostics = {}, {}
     joint_holds = joint_holds or {}
-    for arm, robot in robots.items():
+    for arm, reading in state.arms.items():
         if arm in joint_holds:
             commands[arm] = joint_holds[arm]
             diagnostics[arm] = {"held_joints": True}
             continue
-        manager = env.robot_manager
-        current = np.asarray(manager.get_joint(robot)[slot], dtype=float)
-        result = (solve(arm, action[f"{arm}_ee_pose"], current) if solve is not None else
-                  manager.solve_ik(target_pose=action[f"{arm}_ee_pose"], env_idx=slot, robot=robot))
+        current = np.asarray(reading.joints, dtype=float)
+        result = solve(arm, action[f"{arm}_ee_pose"], current)
         diagnostics[arm] = {"ik_status": result["status"], "current_joints": current.tolist(),
                             "ik_joint_delta_guard": ik_joint_delta_guard}
         if "recovery" in result:
@@ -114,11 +43,6 @@ def plan_eef_step(env, robots, action, *, ik_joint_delta_guard=False, slot=0, jo
         commands[arm] = {"joints": target.tolist(), "gripper": float(action[f"{arm}_ee_joint_state"][0])}
     # Preserve native dual-arm solve order; execute only if both succeed, never reuse stale targets.
     return {"accepted": True, "commands": commands, "arms": diagnostics}
-
-
-def native_call(env, operation, *, allow_released=False):
-    """Execute on the standalone native owner selected by the caller."""
-    return operation(env)
 
 
 def resolve_native_root(root):
@@ -147,8 +71,3 @@ def resolve_native_root(root):
     if not (root / "env_cfg/arx_x5.yml").is_file():
         raise ValueError("RoboDojo env_cfg/arx_x5.yml is missing")
     return root
-
-
-def create_adapter(*args, **kwargs):
-    from .adapter import Adapter
-    return Adapter(*args, **kwargs)

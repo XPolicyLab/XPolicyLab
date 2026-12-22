@@ -173,6 +173,11 @@ class _RobotMcpServer(_HttpMcpServer):
         def encode() -> str:
             return json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
 
+        # Reserve the short post-lift verdict even if the full motion feedback cannot fit.
+        feedback = payload.get("feedback")
+        if isinstance(feedback, dict) and feedback.get("thin_grasp_critic_summary"):
+            summary["feedback"] = {"thin_grasp_critic_summary": feedback["thin_grasp_critic_summary"]}
+
         priorities = ("call_ok", "success", "execution_status", "no_execution", "execution_uncertain",
                       "snapshot_id", "version", "state_version", "historical", "twin_scope", "snapshots_used",
                       "partial_motion", "acknowledged_native_steps", "recovery", "state", "feedback", "error",
@@ -201,6 +206,8 @@ class _RobotMcpServer(_HttpMcpServer):
                 if key == "state" and isinstance(payload[key], dict):
                     summary[key] = {k: payload[key][k] for k in ("native_steps", "state_version", "ended")
                                     if k in payload[key]}
+                if key == "feedback" and isinstance(feedback, dict) and feedback.get("thin_grasp_critic_summary"):
+                    summary[key] = {"thin_grasp_critic_summary": feedback["thin_grasp_critic_summary"]}
                 if key == "objects" and isinstance(payload[key], list) and all(isinstance(row, dict) for row in payload[key]):
                     summary[key] = [{k: v for k, v in row.items() if k not in {"asset", "local_vertices_m"}}
                                     for row in payload[key]]

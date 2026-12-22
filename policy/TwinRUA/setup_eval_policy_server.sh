@@ -12,6 +12,7 @@ ckpt_name="${3}"
 env_cfg_type="${4}"
 action_type="${5}"
 seed="${6}"
+policy_gpu_id="${7}"
 policy_conda_env="${8}"
 policy_server_port="${9}"
 policy_server_host="${10:-localhost}"
@@ -30,14 +31,20 @@ mode="$(resolve_eval_env_type)"
 debug_mode=False
 if [[ "${mode}" == "debug" ]]; then
     debug_mode=True
+    export CUDA_VISIBLE_DEVICES=""
+else
+    export CUDA_VISIBLE_DEVICES="${policy_gpu_id}"
+    for lib in "${TWINRUA_ACTIVE_PREFIX}"/lib/python3*/site-packages/nvidia/*/lib; do
+        if [[ -d "${lib}" ]]; then
+            export LD_LIBRARY_PATH="${lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+        fi
+    done
 fi
 
 export PYTHONPATH="${BENCH_ROOT}:${XPL_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONDONTWRITEBYTECODE=1
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
-export CUDA_VISIBLE_DEVICES=""
-unset TWIN_RUA_API_KEY DEEPSEEK_API_KEY TWIN_RUA_API_KEY_FILE
 
 echo "[SERVER] policy=${policy_name}, mode=${mode}, task=${task_name}, host=${policy_server_host}, port=${policy_server_port}"
 

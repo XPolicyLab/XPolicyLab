@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 from pathlib import Path
 
@@ -13,6 +14,7 @@ WORKSPACE_ROOT = POLICY_DIR.parents[2]
 REQUIRED_X5_FILES = (
     "X5A.urdf",
     "curobo.yml",
+    "robot_config.yml",
     "meshes/base_link.STL",
     "meshes/link1.STL",
     "meshes/link2.STL",
@@ -25,6 +27,18 @@ REQUIRED_X5_FILES = (
     "meshes/camera_base.glb",
     "meshes/camera.glb",
 )
+
+
+def resolve_assets(bench_root=WORKSPACE_ROOT):
+    override = os.environ.get("TWIN_RUA_X5_ASSETS_DIR")
+    root = Path(os.environ.get("ROBODOJO_ROOT") or bench_root).expanduser()
+    candidates = [Path(override).expanduser()] if override else [
+        root / "Assets/Robots/x5", POLICY_DIR / "calibration",
+    ]
+    for assets in candidates:
+        if all((assets / name).is_file() for name in REQUIRED_X5_FILES):
+            return assets.resolve()
+    raise RuntimeError(f"Missing X5 robot assets in {candidates}. Set TWIN_RUA_X5_ASSETS_DIR")
 
 
 def verify_x5_assets(urdf_dir: Path) -> None:
@@ -71,13 +85,12 @@ def main() -> int:
         "--stage-x5-from",
         type=Path,
         default=None,
-        help="Copy the 13 ARX-X5 files into policy/TwinRUA/calibration for local verification",
+        help="Copy the 14 ARX-X5 files into policy/TwinRUA/calibration for local verification",
     )
     parser.add_argument(
         "--verify-x5",
         action="store_true",
-        help="Check the URDF, cuRobo configuration and 11 meshes in RoboDojo Assets/Robots/x5 "
-             "or in policy/TwinRUA/calibration if it contains X5A.urdf",
+        help="Check the URDF, robot and cuRobo configurations and 11 meshes in the selected X5 directory",
     )
     args = parser.parse_args()
 
@@ -91,10 +104,7 @@ def main() -> int:
         verify_x5_assets(dst)
 
     if args.verify_x5:
-        cal = POLICY_DIR / "calibration"
-        ws_x5 = WORKSPACE_ROOT / "Assets" / "Robots" / "x5"
-        target_dir = cal if (cal / "X5A.urdf").is_file() else ws_x5
-        verify_x5_assets(target_dir)
+        verify_x5_assets(POLICY_DIR / "calibration" if args.stage_x5_from else resolve_assets())
 
     if args.sam3:
         download_sam3(args.sam3_out, args.sam3_repo, args.sam3_file, args.sam3_revision)

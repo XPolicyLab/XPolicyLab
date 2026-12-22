@@ -109,3 +109,32 @@ class X5Gripper:
     def target_opening(self, command):
         return float(np.clip(self.model["command_offset_m"] + self.model["command_scale_m"] * command,
                              self.model["min_opening_m"], self.model["max_opening_m"]))
+
+
+GRIPPER_EPS = .2
+MAX_FINGER_STEP_M = .019
+
+
+def estimate_opening(gripper, applied, command, previous):
+    """Invert clamped drive telemetry once per observation, bounding unobserved motion."""
+    model = gripper.model
+    minimum, maximum = gripper.zero_gap, model["max_opening_m"]
+    offset, span = model["command_offset_m"], model["command_scale_m"]
+    deadband_max = float(offset + span * GRIPPER_EPS)
+    in_deadband = False
+    if previous is None:
+        gap = gripper.target_opening(applied)
+        in_deadband = applied <= 1e-5 and command <= .01
+    elif applied > command + 1e-4 or (command == 0. and applied > 1e-5):
+        gap = np.clip(deadband_max + span * applied, minimum, maximum)
+    elif applied < command - 1e-4:
+        gap = np.clip(offset + span * (applied - GRIPPER_EPS), minimum, maximum)
+    elif command <= .01:
+        gap = max(minimum, previous - MAX_FINGER_STEP_M)
+        if gap <= deadband_max + 1e-6:
+            gap, in_deadband = minimum, True
+    else:
+        delta = gripper.target_opening(command) - previous
+        gap = previous + np.clip(delta, -MAX_FINGER_STEP_M, MAX_FINGER_STEP_M)
+    return float(gap), ({"gripper_in_close_deadband": True, "gripper_deadband_max_m": deadband_max}
+                        if in_deadband else {})

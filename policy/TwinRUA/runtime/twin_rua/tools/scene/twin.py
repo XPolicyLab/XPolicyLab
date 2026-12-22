@@ -955,7 +955,8 @@ class TwinSceneTools(SceneTools):
                             **{k: a[k] for k in ("control_pose", "joints", "gripper", "gripper_command") if k in a},
                             **{
                                 k: a.get("metadata", {})[k]
-                                for k in ("T_world_from_root", "gripper_opening_m", "gripper_target_opening_m", "gripper_applied_target_opening_m")
+                                for k in ("T_world_from_root", "gripper_opening_m", "gripper_target_opening_m", "gripper_applied_target_opening_m",
+                                          "gripper_in_close_deadband", "gripper_deadband_max_m")
                                 if isinstance(a.get("metadata"), dict) and k in a["metadata"]
                             },
                             **{k: a[k] for k in ("T_world_from_root", "gripper_opening_m") if k in a},
@@ -1217,6 +1218,9 @@ class TwinSceneTools(SceneTools):
                         and metadata.get("gripper_opening_status") != "unknown"):
                     reading["gripper_opening_m"] = metadata.get("gripper_opening_m", arm.get("gripper_opening_m"))
                     reading["normalized_opening"] = arm.get("gripper")
+                    for key in ("gripper_in_close_deadband", "gripper_deadband_max_m"):
+                        if key in metadata:
+                            reading[key] = metadata[key]
                 measured_arms[name] = reading
             twin_snap = snapshot_twin_for_critic(
                 getattr(ep, "twin", None),

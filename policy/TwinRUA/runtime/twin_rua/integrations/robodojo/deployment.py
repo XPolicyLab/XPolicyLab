@@ -1,9 +1,8 @@
-"""Prepare the pinned official runtime and resolve one frozen RoboDojo episode."""
+"""Prepare the pinned RoboDojo installation for the XPolicyLab evaluator."""
 from pathlib import Path
 
-from twin_rua.services.deployment.config import LaunchPlan, Recipe
+from twin_rua.services.deployment.config import Recipe
 from twin_rua.services.deployment.runtime import check_python, query_python
-from twin_rua.services.deployment.setup import file_hash
 
 
 def recipe(args):
@@ -11,12 +10,8 @@ def recipe(args):
 
 
 def validate(args):
-    if getattr(args, 'seed', None) not in (None, 0):
-        raise ValueError('Official RoboDojo currently supports seed 0 with an explicit frozen layout')
-    if args.command != 'setup' and not args.task:
-        raise ValueError('Local RoboDojo deployment requires --task')
-    if getattr(args, 'camera_calibration', None) is False and getattr(args, 'depth', None) is not False:
-        raise ValueError('--no-camera-calibration requires --no-depth')
+    if args.command != 'setup':
+        raise ValueError('TwinRUA episodes must be launched through XPolicyLab eval.sh')
     if getattr(args, 'runtime_profile', None):
         raise ValueError('RoboDojo does not use --runtime-profile')
 
@@ -83,7 +78,7 @@ def verify(runtime):
     native, assets = Path(runtime.data['native_root']), Path(runtime.data['assets_dir'])
     if (native / 'Assets').resolve() != assets.resolve():
         raise ValueError('The official checkout must resolve Assets to the prepared assets')
-    for directory in ('Robots', 'Object', 'Material', 'Eval_Layout'):
+    for directory in ('Robots', 'Object', 'Material'):
         if not (assets / directory).is_dir():
             raise ValueError(f'Missing RoboDojo asset directory: {assets / directory}')
     verify_robot_configs(assets)
@@ -109,27 +104,4 @@ def verify(runtime):
 
 
 def plan(args, runtime, output, run_id):
-    native, assets = Path(runtime.data['native_root']), Path(runtime.data['assets_dir'])
-    task = args.task
-    if not task or Path(task).name != task or task in ('.', '..'):
-        raise ValueError('RoboDojo task must be a native task name')
-    if not (native / 'task/RoboDojo/config' / (task + '.yml')).is_file():
-        raise ValueError(f'Unknown RoboDojo task: {task}')
-    layout = (args.layout or assets / 'Eval_Layout/RoboDojo/arx_x5/0' / f'{task}_0.json').resolve()
-    if not layout.is_file():
-        raise ValueError(f'Frozen layout not found: {layout}; prepare assets or pass --layout')
-    digest = file_hash(layout)
-    if args.layout_sha256 and digest != args.layout_sha256:
-        raise ValueError('Layout SHA256 mismatch')
-    port = args.port or 18760
-    command = [runtime.python, '-m', 'twin_rua.integrations.robodojo.environment.server',
-        '--native-root', str(native), '--task', task, '--layout', str(layout), '--layout-sha256', digest,
-        '--output-dir', str(output / 'environment'), '--run-id', run_id, '--host', args.host, '--port', str(port)]
-    if args.depth is False:
-        command.append('--no-depth')
-    if getattr(args, 'camera_calibration', None) is False:
-        command.append('--no-camera-calibration')
-    connect_host = '127.0.0.1' if args.host == '0.0.0.0' else args.host
-    return LaunchPlan(tuple(command), f'http://{connect_host}:{port}',
-                      {'integration': 'robodojo', 'episode_id': run_id, 'task': task,
-                       'environment.metadata.layout_sha256': digest}, runtime.environment, output)
+    raise ValueError('TwinRUA episodes must be launched through XPolicyLab eval.sh')

@@ -6,6 +6,7 @@ import copy
 import gzip
 import hashlib
 import json
+import os
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -110,7 +111,11 @@ class ExchangeStore:
         self._update_record(exchange)
 
     def finish(self, exchange: dict[str, Any]) -> None:
-        exchange["usage"] = self._usage_reader(exchange.get("response") or b"")
+        usage = self._usage_reader(exchange.get("response") or b"") or {}
+        for key in ("upstream_model", "system_fingerprint"):
+            if key in usage:
+                exchange[key] = usage.pop(key)
+        exchange["usage"] = usage or None
         if self._trace_dir is not None:
             def write(directory: Path) -> None:
                 if self._save_exchanges:
@@ -131,10 +136,16 @@ class ExchangeStore:
 
         record = _record(exchange, self._exchange_dir(exchange), self._client_name)
         if self._trace_dir is not None:
-            self._persist(
-                exchange,
-                lambda directory: _write_json(directory / "meta.json", record),
-            )
+            def write_metadata(directory: Path) -> None:
+                _write_json(directory / "meta.json", record)
+                # Episode pruning removes codex_responses. Retain only metrics in telemetry.
+                if os.environ.get("TWIN_RUA_METRICS_ONLY") and self._trace_dir.name == "codex_responses":
+                    telemetry = self._trace_dir.parent / "telemetry"
+                    telemetry.mkdir(exist_ok=True)
+                    fields = ("index", "upstream_model", "system_fingerprint", "usage")
+                    _write_json(telemetry / f"{directory.name}.json", {k: record[k] for k in fields})
+
+            self._persist(exchange, write_metadata)
             record = _record(exchange, self._exchange_dir(exchange), self._client_name)
         self._set_record(exchange["index"], record)
 
@@ -331,6 +342,8 @@ def _record(
         "finished_at": exchange.get("finished_at"),
         "persistence_error": exchange.get("persistence_error"),
         "usage": exchange.get("usage"),
+        "upstream_model": exchange.get("upstream_model"),
+        "system_fingerprint": exchange.get("system_fingerprint"),
         "request_path": _existing_name(directory, "request.json.gz"),
         "response_path": _existing_name(directory, "response.body.gz"),
         f"response_{client_name}_path": _existing_name(
@@ -358,7 +371,7 @@ def _write_optional_gzip(path: Path, value: Any) -> None:
 
 
 def _write_gzip(path: Path, data: bytes) -> None:
-    if __import__("os").environ.get("TWIN_RUA_METRICS_ONLY"):
+    if os.environ.get("TWIN_RUA_METRICS_ONLY"):
         return
     temporary = path.with_name(path.name + ".tmp")
     with gzip.open(temporary, "wb", compresslevel=1) as stream:

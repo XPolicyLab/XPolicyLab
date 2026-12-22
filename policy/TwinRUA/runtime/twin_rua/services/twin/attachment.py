@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import math
+import re
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -65,10 +66,24 @@ def _visual_scores(binding: dict) -> dict | None:
         return None
     return scores
 
+def _thin_at_deadband(row, deadband_max):
+    size = tuple(float(x) for x in row['size_m'])
+    thickness = min(size)
+    if thickness <= deadband_max + .0025:
+        return True
+    if thickness <= .025 and max(size) >= 5.0 * max(thickness, 1e-4):
+        return True
+    label = row.get('label') or ''
+    return object_kind(label) is None and re.search(r'\b(cloth|garment|fabric|textile)\b', label, re.I) is not None
+
 def contact_conflict(arm, binding, releasing=False):
     opening = arm.get('gripper_opening_m')
     minimum = arm.get('min_opening_m') or .0008
-    if arm.get('closed_empty') or opening is not None and opening <= minimum + .0005:
+    if arm.get('gripper_in_close_deadband') is True:
+        deadband_max = float(arm.get('gripper_deadband_max_m') or (minimum + .0016))
+        if float(binding.get('opening_m') or 0.) > deadband_max + .001:
+            return 'closed_empty'
+    elif arm.get('closed_empty') or opening is not None and opening <= minimum + .0005:
         return 'closed_empty'
     if arm.get('wedged_zero_travel'):
         return 'wedged_zero_travel'
@@ -692,6 +707,15 @@ def predict(rows: dict, frame: dict, prior: dict | None, *, thin_grip: bool = Fa
                 min_gap = float(arm.get('min_opening_m') or .0008)
                 obstructed = opening > command + .004 and slew < .003
                 narrow = command <= min_gap+.0015 and min_gap+.0005 <= opening <= command+.004 and slew < .0015
+                slip_threshold = min_gap + .0032
+                if thin_grip and arm.get('gripper_in_close_deadband') is True and row.get('size_m'):
+                    deadband_max = float(arm.get('gripper_deadband_max_m') or (min_gap + .0016))
+                    if _thin_at_deadband(row, deadband_max):
+                        narrow = command <= min_gap + .0015 and slew < .0015
+                        slip_threshold = deadband_max + .0016
+                    elif min(float(x) for x in row['size_m']) > deadband_max + .0035:
+                        narrow = False
+                        a.pop('thin_contact_observed', None)
                 for prefix, contact in [('', obstructed), ('thin_', narrow)]:
                     if prefix and not thin_grip:
                         continue
@@ -716,7 +740,7 @@ def predict(rows: dict, frame: dict, prior: dict | None, *, thin_grip: bool = Fa
                     conflict = conflict or 'opening_drift'
                 a['release_frames'] = a.get('release_frames', 0) + 1 if releasing else 0
                 empty_margin = .0005 if thin_grip else .0012
-                passive_slip = (not a.get('release_requested') and float(a.get('opening_m') or 0.) >= min_gap+.0032
+                passive_slip = (not a.get('release_requested') and float(a.get('opening_m') or 0.) >= slip_threshold
                                 and command <= min_gap+.0015 and opening <= min_gap+empty_margin)
                 released = explicit_release and (a.get('release_requested') or opening > a['opening_m'] + .003)
                 if conflict in ('wedged_zero_travel', 'opening_drift', 'relative_pose_drift') and not (passive_slip or released):
@@ -850,7 +874,10 @@ def predict(rows: dict, frame: dict, prior: dict | None, *, thin_grip: bool = Fa
                     row.pop('attachment', None)
                 continue
             # Proximity alone cannot confirm a grasp.
-            if closing or settled_reacquire:
+            thin_close = (thin_grip and arm.get('gripper_in_close_deadband') is True
+                          and target <= min_gap + .0015 and opening is not None and prev_opening > opening + .003
+                          and _thin_at_deadband(row, float(arm.get('gripper_deadband_max_m') or (min_gap + .0016))))
+            if closing or settled_reacquire or thin_close:
                 if opening is not None:
                     maximum = arm.get('max_opening_m')
                     if closing and maximum and prev_opening >= .85*maximum and prev_opening-opening < .0015:
