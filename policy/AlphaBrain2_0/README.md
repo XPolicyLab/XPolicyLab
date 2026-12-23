@@ -1,8 +1,8 @@
 # AlphaBrain2_0
 
-**Contributor:** AlphaBrain Team | **Paper:** Not released | **arXiv:** Not released | **Original code:** Self-contained under `policy/AlphaBrain2_0/src/`
+**Contributor:** AlphaBrain Team | **Paper:** Not released | **arXiv:** Not released | **Original code:** Self-contained under `policy/AlphaBrain2_0/`
 
-AlphaBrain 2.0 is an embodied foundation model that pairs a Qwen3-VL backbone with a flow-matching action expert operating in a unified, robot-centric state–action space. This adapter supports single-environment and batched joint-space evaluation over WebSocket on RoboTwin 2.0 (`env_cfg_type: aloha_agilex`, `action_type: joint`).
+AlphaBrain 2.0 is an embodied foundation model. This adapter supports RoboTwin 2.0 post-training and evaluation (`aloha_agilex`, `joint`).
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard) and [RoboTwin Leaderboard](https://robotwin-platform.github.io/leaderboard).
 
@@ -17,55 +17,64 @@ cd RoboTwin/XPolicyLab/policy/AlphaBrain2_0
 bash install.sh
 ```
 
+## Checkpoints
+
+```bash
+# RoboTwin 2.0 checkpoint
+bash download_checkpoint.sh
+
+# Pretrained checkpoint for post-training
+bash download_checkpoint.sh AlphaBrain2/AlphaBrain2_0-lite-preview checkpoints/AlphaBrain2_0-pretrained
+```
+
 ## Data Processing
 
-Not applicable — eval-only adapter.
+Convert RoboTwin 2.0 `demo_clean` demonstrations to **LeRobot v3.0** with two additional 16-dimensional end-effector features: `observation.state_ee` and `action_ee`.
 
-## Training
+```bash
+bash process_data.sh RoboTwin robotwin aloha_agilex joint
+```
 
-Eval-only release (no `train.sh`). Pretrained weights and post-training scripts are planned for release before March 2027.
+Set `INPUT_DATA_DIR` and `OUTPUT_DATA_DIR` to override the default input and output directories.
+
+## Post-Training
+
+The released checkpoint was trained with stationary frames removed. Run the following command on each of the 4 nodes (8 GPUs per node), setting `NODE_RANK` from 0 to 3.
+
+```bash
+NNODES=4 NODE_RANK=0 MASTER_ADDR=<node0_ip> MASTER_PORT=29500 \
+bash train.sh RoboTwin robotwin aloha_agilex joint 42 0,1,2,3,4,5,6,7
+```
 
 ## Evaluation
 
-Download the checkpoint directory (`model.safetensors`, `normalization.json`, `processor/`):
+Single-task evaluation:
 
 ```bash
-cd RoboTwin/XPolicyLab/policy/AlphaBrain2_0
-bash download_checkpoint.sh
+bash eval.sh RoboTwin adjust_bottle AlphaBrain2_0-robotwin \
+  aloha_agilex joint 0 0 0 alphabrain2 robotwin
 ```
 
-For a local checkpoint, pass its directory path as `ckpt_name`. For a bare name, XPolicyLab first looks in `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action_type>-<seed>/`, then in `checkpoints/<ckpt_name>/`.
-
-Standard single-task evaluation:
-
-```bash
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
-  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
-
-# Example
-bash eval.sh RoboTwin adjust_bottle checkpoints/robotwin aloha_agilex joint 0 0 0 alphabrain2 robotwin
-```
-
-Set `EVAL_ENV_TYPE=debug` for the offline wiring check (no simulator).
-
-For full 50-task RoboTwin 2.0 evaluation from `RoboTwin/`:
+Full 50-task evaluation from `RoboTwin/`:
 
 ```bash
 bash scripts/eval_policy.sh multitask \
   --config env_cfg/eval/all_tasks.yml \
   --policy-name AlphaBrain2_0 \
-  --ckpt-name checkpoints/robotwin \
+  --ckpt-name AlphaBrain2_0-robotwin \
   --env-cfg-type aloha_agilex \
   --policy-conda-env alphabrain2 \
   --eval-env-conda-env robotwin \
   --task-config demo_clean
 ```
 
+Use `demo_randomized` for randomized evaluation.
+
 ## Configuration
 
 Additional `deploy.yml` keys:
 
 - `checkpoint_path`: Optional explicit checkpoint directory that takes precedence over `ckpt_name`.
-- `execution_horizon` (default `8`): Action steps executed per inference chunk.
+- `execution_horizon` (default `16`): Action steps executed per inference chunk.
 - `denoising_steps` (default `20`): Euler flow-matching integration steps during inference.
 - `attn_implementation` (default `sdpa`): Attention backend for the Qwen3-VL backbone (`sdpa` or `flash_attention_2`).

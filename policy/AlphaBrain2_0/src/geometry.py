@@ -24,6 +24,39 @@ GRIPPER_SLOTS = (16, 45)
 ROT6D_SLOTS = frozenset(range(10, 16)) | frozenset(range(39, 45))
 
 
+def rotation_vectors(matrices: np.ndarray) -> np.ndarray:
+    """Principal SO(3) logarithm: rotation matrices [..., 3, 3] -> axis-angle radians [..., 3]."""
+    matrices = np.asarray(matrices, dtype=np.float64)
+    flat = matrices.reshape(-1, 3, 3)
+    cosine = np.clip((np.trace(flat, axis1=1, axis2=2) - 1.0) / 2.0, -1.0, 1.0)
+    angle = np.arccos(cosine)
+    skew = np.stack(
+        (
+            flat[:, 2, 1] - flat[:, 1, 2],
+            flat[:, 0, 2] - flat[:, 2, 0],
+            flat[:, 1, 0] - flat[:, 0, 1],
+        ),
+        axis=-1,
+    )
+    result = 0.5 * skew
+    regular = (angle >= 1e-7) & (np.pi - angle >= 1e-5)
+    result[regular] = skew[regular] * (angle[regular] / (2.0 * np.sin(angle[regular])))[:, None]
+    for index in np.flatnonzero(np.pi - angle < 1e-5):
+        symmetric = (flat[index] + np.eye(3)) / 2.0
+        axis = np.sqrt(np.maximum(np.diag(symmetric), 0.0))
+        largest = int(np.argmax(axis))
+        if axis[largest] < 1e-8:
+            raise ValueError("Cannot recover pi rotation axis")
+        for other in range(3):
+            if other != largest:
+                axis[other] = symmetric[largest, other] / axis[largest]
+        axis /= np.linalg.norm(axis)
+        if np.dot(axis, skew[index]) < 0:
+            axis = -axis
+        result[index] = axis * angle[index]
+    return result.reshape((*matrices.shape[:-2], 3))
+
+
 def pose_matrices(eef: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Convert [..., 16] world EEF poses (left xyz+wxyz+grip, right xyz+wxyz+grip) to scene FLU positions & rotations."""
     eef = np.asarray(eef, dtype=np.float64)
@@ -57,6 +90,29 @@ def physical_state(joint14: np.ndarray, world_ee16: np.ndarray) -> tuple[np.ndar
     return values, mask
 
 
+def physical_action(
+    joint14: np.ndarray,
+    world_ee16: np.ndarray,
+    anchor_ee16: np.ndarray,
+    valid: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pack [..., H, 14] target joints and [..., H, 16] target EEFs relative to anchor [..., 16] into [..., H, 80]."""
+    joint = np.asarray(joint14, dtype=np.float32)
+    positions, rotations = pose_matrices(world_ee16)
+    anchor_p, anchor_r = pose_matrices(anchor_ee16)
+    values = np.zeros((*joint.shape[:-1], 80), dtype=np.float32)
+    values[..., list(JOINT_SLOTS)] = joint
+    for arm, start in enumerate((7, 36)):
+        values[..., start : start + 3] = positions[..., arm, :] - anchor_p[..., None, arm, :]
+        relative = rotations[..., arm, :, :] @ np.swapaxes(anchor_r[..., None, arm, :, :], -1, -2)
+        values[..., start + 3 : start + 6] = rotation_vectors(relative)
+    mask = np.zeros_like(values, dtype=bool)
+    mask[..., list(ACTION_SLOTS)] = True
+    if valid is not None:
+        mask &= np.asarray(valid, dtype=bool)[..., None]
+    return np.where(mask, values, 0.0).astype(np.float32), mask
+
+
 def _unpack_bounds(raw: dict[str, Any], kind: str, pack_slots: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
     if "q01" not in raw or "q99" not in raw:
         raise ValueError(f"Missing 'q01' or 'q99' keys for {kind} normalization")
@@ -85,6 +141,108 @@ def load_norm_stats(path: str | Path) -> dict[str, Any]:
     return {
         "state": {"q01": s_low, "q99": s_high},
         "action": {"q01": a_low, "q99": a_high},
+    }
+
+
+def train_episode_range(info: dict[str, Any]) -> range:
+    """LeRobot v3 represents the training split as a half-open episode range."""
+    start, stop = info["splits"]["train"].split(":")
+    return range(int(start), int(stop))
+
+
+def compute_norm_stats(dataset_root: str | Path, horizon: int = 50) -> dict[str, dict[str, list[float]]]:
+    """Compute minimal q01/q99 normalization bounds (32D state, 26D action) from a LeRobot v3.0 dataset."""
+    import pyarrow.parquet as pq
+
+    root = Path(dataset_root)
+    episodes = train_episode_range(json.loads((root / "meta/info.json").read_text(encoding="utf-8")))
+    filters = [("episode_index", ">=", episodes.start), ("episode_index", "<", episodes.stop)]
+    parquets = sorted((root / "data").glob("chunk-*/file-*.parquet"))
+    if not parquets:
+        raise FileNotFoundError(f"No parquet files found under {root / 'data'}")
+
+    ep_ids, obs_states, obs_ees, acts, act_ees = [], [], [], [], []
+    cols = ["episode_index", "observation.state", "observation.state_ee", "action", "action_ee"]
+    for path in parquets:
+        table = pq.read_table(path, columns=cols, filters=filters)
+        if not table.num_rows:
+            continue
+        ep_ids.append(table["episode_index"].to_numpy(zero_copy_only=False))
+        obs_states.append(np.stack(table["observation.state"].to_numpy(zero_copy_only=False)))
+        obs_ees.append(np.stack(table["observation.state_ee"].to_numpy(zero_copy_only=False)))
+        acts.append(np.stack(table["action"].to_numpy(zero_copy_only=False)))
+        act_ees.append(np.stack(table["action_ee"].to_numpy(zero_copy_only=False)))
+
+    if not ep_ids:
+        raise ValueError(f"No training frames in {root}")
+    ep_ids = np.concatenate(ep_ids)
+    obs_states = np.concatenate(obs_states).astype(np.float32)
+    obs_ees = np.concatenate(obs_ees).astype(np.float32)
+    acts = np.concatenate(acts).astype(np.float32)
+    act_ees = np.concatenate(act_ees).astype(np.float32)
+
+    pos_s, rot_s = pose_matrices(obs_ees)
+    pos_a, rot_a = pose_matrices(act_ees)
+    s_q01 = np.zeros(80, dtype=np.float64)
+    s_q99 = np.zeros(80, dtype=np.float64)
+    gripper_set = frozenset(GRIPPER_SLOTS)
+    for j, slot in enumerate(JOINT_SLOTS):
+        if slot in gripper_set:
+            s_q01[slot], s_q99[slot] = 0.0, 1.0
+        else:
+            s_q01[slot], s_q99[slot] = np.quantile(obs_states[:, j], [0.01, 0.99])
+    for slot in ROT6D_SLOTS:
+        s_q01[slot], s_q99[slot] = -1.0, 1.0
+    # Translate the quantiles to the robot base before rounding to float32.
+    for arm, start in enumerate((7, 36)):
+        bounds = np.quantile(pos_s[:, arm], [0.01, 0.99], axis=0) - BASE_ORIGIN_IN_SCENE
+        s_q01[start : start + 3], s_q99[start : start + 3] = bounds
+
+    anchors, targets = [], []
+    for offset in range(horizon):
+        if offset == 0:
+            idx = np.arange(len(ep_ids), dtype=np.int64)
+            anchors.append(idx)
+            targets.append(idx)
+        else:
+            valid = ep_ids[:-offset] == ep_ids[offset:]
+            a_idx = np.flatnonzero(valid)
+            anchors.append(a_idx)
+            targets.append(a_idx + offset)
+    a_all = np.concatenate(anchors)
+    t_all = np.concatenate(targets)
+
+    a_q01 = np.zeros(80, dtype=np.float64)
+    a_q99 = np.zeros(80, dtype=np.float64)
+    for j, slot in enumerate(JOINT_SLOTS):
+        if slot in gripper_set:
+            a_q01[slot], a_q99[slot] = 0.0, 1.0
+        else:
+            a_q01[slot], a_q99[slot] = np.quantile(acts[t_all, j], [0.01, 0.99])
+
+    chunk = 2_000_000
+    for arm, start in enumerate((7, 36)):
+        dp_all = np.empty((len(a_all), 3), dtype=np.float32)
+        dr_all = np.empty((len(a_all), 3), dtype=np.float32)
+        for i in range(0, len(a_all), chunk):
+            a_c = a_all[i : i + chunk]
+            t_c = t_all[i : i + chunk]
+            dp_all[i : i + chunk] = (pos_a[t_c, arm] - pos_s[a_c, arm]).astype(np.float32)
+            rel_r = np.matmul(rot_a[t_c, arm], np.swapaxes(rot_s[a_c, arm], -1, -2))
+            dr_all[i : i + chunk] = rotation_vectors(rel_r).astype(np.float32)
+        for k in range(3):
+            a_q01[start + k], a_q99[start + k] = np.quantile(dp_all[:, k], [0.01, 0.99])
+            a_q01[start + 3 + k], a_q99[start + 3 + k] = np.quantile(dr_all[:, k], [0.01, 0.99])
+
+    return {
+        "state": {
+            "q01": [float(s_q01[s]) for s in STATE_PACK_SLOTS],
+            "q99": [float(s_q99[s]) for s in STATE_PACK_SLOTS],
+        },
+        "action": {
+            "q01": [float(a_q01[s]) for s in ACTION_PACK_SLOTS],
+            "q99": [float(a_q99[s]) for s in ACTION_PACK_SLOTS],
+        },
     }
 
 
@@ -120,6 +278,17 @@ def denormalize_action(values: np.ndarray, stats: dict[str, Any], clip: bool = F
 def encode_state(joint14: np.ndarray, world_ee16: np.ndarray, stats: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     values, mask = physical_state(joint14, world_ee16)
     return normalize_q01_q99(values, stats, "state", mask, clip=False), mask
+
+
+def encode_actions(
+    joint14: np.ndarray,
+    world_ee16: np.ndarray,
+    anchor_ee16: np.ndarray,
+    stats: dict[str, Any],
+    valid: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    values, mask = physical_action(joint14, world_ee16, anchor_ee16, valid=valid)
+    return normalize_q01_q99(values, stats, "action", mask, clip=False), mask
 
 
 def decode_joints(packed_action: np.ndarray, stats: dict[str, Any]) -> np.ndarray:

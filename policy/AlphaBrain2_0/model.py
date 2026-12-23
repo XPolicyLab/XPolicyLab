@@ -134,7 +134,7 @@ class Model(ModelTemplate):
 
         self.seed = int(model_cfg.get("seed", 0) or 0)
         self.case_seed = self.seed
-        self.execution_horizon = int(model_cfg.get("execution_horizon", 8))
+        self.execution_horizon = int(model_cfg.get("execution_horizon", 16))
         self.denoising_steps = int(model_cfg.get("denoising_steps", 20))
         if self.execution_horizon <= 0:
             raise ValueError(f"execution_horizon must be positive, got {self.execution_horizon}")
@@ -143,6 +143,8 @@ class Model(ModelTemplate):
         self.device = torch.device("cuda")
 
         ckpt_dir = resolve_checkpoint_root(model_cfg, POLICY_DIR / "checkpoints", policy_dir=POLICY_DIR)
+        if not (ckpt_dir / "model.safetensors").is_file() and (ckpt_dir / "latest" / "model.safetensors").is_file():
+            ckpt_dir = ckpt_dir / "latest"
         self.norm_stats = load_norm_stats(ckpt_dir / "normalization.json")
         self.model = AlphaBrain2Model.from_pretrained(
             ckpt_dir,

@@ -6,6 +6,7 @@ from typing import Any, Sequence
 
 import torch
 from torch import nn
+from torch.distributions import Beta
 
 from .dit import DiT
 
@@ -17,12 +18,27 @@ class FastTokens:
     time_range: torch.Tensor   # [B, K, 2] float
     token_type: torch.Tensor   # [B, K] long
 
+    def repeat_batch(self, k: int) -> "FastTokens":
+        return FastTokens(
+            tokens=self.tokens.repeat(k, 1, 1),
+            token_valid=self.token_valid.repeat(k, 1),
+            time_range=self.time_range.repeat(k, 1, 1),
+            token_type=self.token_type.repeat(k, 1),
+        )
+
 
 @dataclass
 class TaskContext:
     layer_features: list[torch.Tensor | None]
     attention_mask: torch.Tensor
     time_condition: torch.Tensor | None = None
+
+    def repeat_batch(self, k: int) -> "TaskContext":
+        return TaskContext(
+            layer_features=[None if f is None else f.repeat(k, 1, 1) for f in self.layer_features],
+            attention_mask=self.attention_mask.repeat(k, 1),
+            time_condition=None if self.time_condition is None else self.time_condition.repeat(k, 1),
+        )
 
 
 def sinusoidal_features(values: torch.Tensor, width: int) -> torch.Tensor:
@@ -85,12 +101,17 @@ class LayerwiseFlowMatchingHead(nn.Module):
         self.action_horizon = int(action_cfg["action_horizon"])
         self.num_inference_timesteps = int(action_cfg["num_inference_timesteps"])
         self.num_timestep_buckets = int(action_cfg.get("num_timestep_buckets", 1000))
+        self.noise_s = float(action_cfg.get("noise_s", 0.999))
         self.strict_dim_mask = bool(action_cfg.get("strict_dim_mask", True))
+        self.gripper_slots = tuple(int(i) for i in action_cfg.get("gripper_slots", (16, 45)))
+        self.gripper_weight = float(action_cfg.get("gripper_weight", 2.0))
 
         self.model = DiT(
             num_attention_heads=dit_hidden_dim // int(dit_cfg["attention_head_dim"]),
             attention_head_dim=int(dit_cfg["attention_head_dim"]),
             num_layers=int(dit_cfg["num_layers"]),
+            dropout=float(dit_cfg.get("dropout", 0.2)),
+            final_dropout=bool(dit_cfg.get("final_dropout", True)),
             norm_type=str(dit_cfg["norm_type"]),
             positional_embeddings=dit_cfg.get("positional_embeddings"),
             interleave_self_attention=bool(dit_cfg["interleave_self_attention"]),
@@ -103,13 +124,21 @@ class LayerwiseFlowMatchingHead(nn.Module):
         nn.init.normal_(self.future_tokens.weight, mean=0.0, std=0.02)
         self.position_embedding = None
         if action_cfg.get("add_pos_embed", True):
-            self.position_embedding = nn.Embedding(int(action_cfg.get("max_seq_len", 1024)), dit_hidden_dim)
+            self.position_embedding = nn.Embedding(self.action_horizon, dit_hidden_dim)
             nn.init.normal_(self.position_embedding.weight, mean=0.0, std=0.02)
+        self.beta_dist = Beta(
+            float(action_cfg.get("noise_beta_alpha", 1.5)),
+            float(action_cfg.get("noise_beta_beta", 1.0)),
+        )
         self.fast_token_types = tuple(fast_token_types)
         if self.fast_token_types:
             self.fast_type_embedding = nn.Embedding(len(self.fast_token_types), dit_hidden_dim)
             nn.init.normal_(self.fast_type_embedding.weight, mean=0.0, std=0.02)
             self.fast_time_embedding = FastTimeEmbedding(dit_hidden_dim)
+
+    def _sample_tau(self, batch_size: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+        u = self.beta_dist.sample([batch_size]).to(device=device, dtype=dtype)
+        return (self.noise_s - u) / self.noise_s
 
     def _fast_part(self, fast_tokens: FastTokens) -> torch.Tensor:
         return (
@@ -152,6 +181,34 @@ class LayerwiseFlowMatchingHead(nn.Module):
             time_condition=context.time_condition,
         )
         return self.action_decoder(hidden[:, prefix : prefix + horizon])
+
+    def loss(
+        self,
+        context: TaskContext,
+        actions: torch.Tensor,
+        fast_tokens: FastTokens | None = None,
+        action_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        noise = torch.randn_like(actions)
+        tau = self._sample_tau(actions.shape[0], actions.device, actions.dtype)
+        noisy_actions = (1.0 - tau[:, None, None]) * noise + tau[:, None, None] * actions
+        velocity = actions - noise
+        dims = None
+        if self.strict_dim_mask and action_mask is not None:
+            dims = action_mask.any(dim=1, keepdim=True)
+            noisy_actions = noisy_actions.masked_fill(~dims, 0.0)
+
+        timestep = (tau * self.num_timestep_buckets).long()
+        pred_velocity = self._predict_velocity(context, noisy_actions, timestep, fast_tokens)
+        if dims is not None:
+            pred_velocity = pred_velocity.masked_fill(~dims, 0.0)
+
+        error = (pred_velocity - velocity) ** 2
+        if action_mask is None:
+            return error.mean()
+        valid = error * action_mask
+        extra = (self.gripper_weight - 1.0) * valid[..., list(self.gripper_slots)].sum()
+        return (valid.sum() + extra) / action_mask.sum().clamp_min(1)
 
     @torch.no_grad()
     def sample(

@@ -94,6 +94,10 @@ class QwenVLInterface(nn.Module):
         return {k: v.to(device, non_blocking=True) for k, v in inputs.items()}
 
     def forward(self, inputs: dict[str, torch.Tensor] | BatchFeature) -> tuple[torch.Tensor, ...]:
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        device_type = next(self.model.parameters()).device.type
+        if device_type == "cuda":
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                outputs = self.model.model(**inputs, output_hidden_states=True, return_dict=True)
+        else:
             outputs = self.model.model(**inputs, output_hidden_states=True, return_dict=True)
         return outputs.hidden_states

@@ -11,6 +11,6 @@ action_type: null
 gpu_id: null
 eval_batch: false
 checkpoint_path: null
-execution_horizon: 8
+execution_horizon: 16
 denoising_steps: 20
 attn_implementation: sdpa

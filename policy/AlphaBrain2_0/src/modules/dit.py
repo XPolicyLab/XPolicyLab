@@ -37,6 +37,7 @@ class DiTBlock(nn.Module):
         width: int,
         heads: int,
         head_dim: int,
+        dropout: float = 0.0,
         context_dim: int | None = None,
         activation_fn: str = "geglu",
         attention_bias: bool = False,
@@ -44,6 +45,7 @@ class DiTBlock(nn.Module):
         norm_elementwise_affine: bool = True,
         norm_type: str = "layer_norm",
         norm_eps: float = 1e-5,
+        final_dropout: bool = False,
         positional_embeddings: str | None = None,
         max_positions: int | None = None,
     ) -> None:
@@ -64,11 +66,13 @@ class DiTBlock(nn.Module):
             cross_attention_dim=context_dim,
             heads=heads,
             dim_head=head_dim,
+            dropout=dropout,
             bias=attention_bias,
             upcast_attention=upcast_attention,
         )
         self.norm3 = nn.LayerNorm(width, norm_eps, norm_elementwise_affine)
-        self.ff = FeedForward(width, activation_fn=activation_fn)
+        self.ff = FeedForward(width, dropout=dropout, activation_fn=activation_fn, final_dropout=final_dropout)
+        self.final_dropout = nn.Dropout(dropout) if final_dropout else None
 
     def forward(
         self,
@@ -85,6 +89,8 @@ class DiTBlock(nn.Module):
             encoder_hidden_states=encoder_hidden_states,
             attention_mask=encoder_attention_mask,
         )
+        if self.final_dropout is not None:
+            update = self.final_dropout(update)
         residual = update + hidden_states
         return self.ff(self.norm3(residual)) + residual
 
@@ -96,6 +102,7 @@ class DiT(nn.Module):
         attention_head_dim: int = 64,
         output_dim: int = 1024,
         num_layers: int = 16,
+        dropout: float = 0.2,
         attention_bias: bool = True,
         activation_fn: str = "gelu-approximate",
         upcast_attention: bool = False,
@@ -103,6 +110,7 @@ class DiT(nn.Module):
         norm_elementwise_affine: bool = False,
         norm_eps: float = 1e-5,
         max_num_positional_embeddings: int = 512,
+        final_dropout: bool = True,
         positional_embeddings: str | None = None,
         interleave_self_attention: bool = True,
         cross_attention_dim: int | None = 1024,
@@ -112,6 +120,7 @@ class DiT(nn.Module):
         self.inner_dim = num_attention_heads * attention_head_dim
         self.timestep_encoder = DenoiseTimeEmbedding(embedding_dim=self.inner_dim)
         block_options = dict(
+            dropout=dropout,
             activation_fn=activation_fn,
             attention_bias=attention_bias,
             upcast_attention=upcast_attention,
@@ -120,6 +129,7 @@ class DiT(nn.Module):
             norm_eps=norm_eps,
             positional_embeddings=positional_embeddings,
             max_positions=max_num_positional_embeddings,
+            final_dropout=final_dropout,
         )
         self.transformer_blocks = nn.ModuleList(
             DiTBlock(

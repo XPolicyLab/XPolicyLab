@@ -54,14 +54,19 @@ class StateEncoder(nn.Module):
         dit_hidden_dim: int,
         token_type: int = 0,
         hidden_dim: int = 1024,
+        state_dropout: float = 0.0,
     ) -> None:
         super().__init__()
         self.token_type = token_type
+        self.state_dropout = float(state_dropout)
         self.layer1 = nn.Linear(state_dim, hidden_dim)
         self.layer2 = nn.Linear(hidden_dim, dit_hidden_dim)
 
     def forward(self, state: torch.Tensor, relative_time: torch.Tensor, valid: torch.Tensor) -> FastTokens:
         tokens = self.layer2(F.relu(self.layer1(state)))
+        if self.training and self.state_dropout > 0.0:
+            keep = torch.rand((state.shape[0], 1), device=state.device) >= self.state_dropout
+            valid = valid & keep
         time_range = relative_time[..., None].expand(-1, -1, 2)
         token_type = torch.full(tokens.shape[:2], self.token_type, dtype=torch.long, device=tokens.device)
         return FastTokens(tokens=tokens, token_valid=valid, time_range=time_range, token_type=token_type)
