@@ -46,6 +46,30 @@ Run from this directory. The last two arguments accept Conda names or absolute P
 bash eval.sh RoboDojo TASK BUNDLE arx_x5 ee SEED POLICY_GPU ENV_GPU POLICY_ENV SIM_ENV
 ```
 
+### Quick Start
+
+After [installation](#installation) and [downloading the posttrain bundle](#model-assets), run the following from `XPolicyLab/policy/HoloAgent_1_preview`. Set `PLANNER_PROVIDER_URL` to your vision-capable Responses API base URL and supply `HORIZON_ROBOT_AGENT_API_KEY` through your secret manager. The example uses GPU 0 for HWM0 and GPU 1 for RoboDojo. Replace `sim_env` with your SDK environment.
+
+```bash
+export AGENT_PYTHON="$PWD/.venv/bin/python"
+export PLANNER_MODEL=gpt-6.2-astra
+export PLANNER_REASONING_EFFORT=medium
+: "${PLANNER_PROVIDER_URL:?Export your Responses API base URL}"
+: "${HORIZON_ROBOT_AGENT_API_KEY:?Export your planner API key}"
+
+BUNDLE="$(cd ../HWM0 && pwd)/HWM-0-RoboDojo"
+POLICY_ENV="$(cd ../HWM0 && pwd)/.venv/bin/python"
+SIM_ENV=sim_env
+EVAL_ENV_TYPE=sim EVAL_NUM=1 bash eval.sh \
+  RoboDojo insert_tubes "$BUNDLE" arx_x5 ee 0 0 1 "$POLICY_ENV" "$SIM_ENV"
+```
+
+This runs one `insert_tubes` episode from seed 0. Use a fresh SDK result directory and check `layout_id` and `success` in the SDK's `_result.json`. The model and reasoning effort above are evaluation settings, not built-in defaults.
+
+The SDK must provide both `obs.instruction` and `obs.extra_info.detailed_instruction`. The planner monitors progress and normally calls HWM0, which plans from the original task instruction. The planner can use direct motion tools for targeted corrections before returning control to HWM0.
+
+### Debug without the planner
+
 Check the real HWM0 model and WebSocket path without Isaac Sim or planner credentials. The debug client lacks the SDK episode lifecycle, so these commands use HWM0's single-environment rollout, not the planner or its `infer_context` bridge.
 
 ```bash
@@ -55,15 +79,23 @@ EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls "$BUNDLE" arx_x5 ee 0 0 0 
 EVAL_ENV_TYPE=debug DEBUG_OBS_ENCODED=1 bash eval.sh RoboDojo stack_bowls "$BUNDLE" arx_x5 ee 0 0 0 "$POLICY_ENV" "$SIM_ENV"
 ```
 
-For a single simulated episode, export the [planner settings](#configuration) and run with a fresh SDK result directory:
+### Full RoboDojo evaluation
 
-```bash
-EVAL_ENV_TYPE=sim EVAL_NUM=1 bash eval.sh RoboDojo insert_tubes "$BUNDLE" arx_x5 ee 0 0 1 "$POLICY_ENV" "$SIM_ENV"
-```
+HoloAgent-1 + HWM-0 used `PLANNER_MODEL=gpt-6.2-astra` and `PLANNER_REASONING_EFFORT=medium`. Across all five dimensions, adding the planner raised the overall success rate from 41.72% to 51.18% (+9.46 percentage points).
 
-The custom callback starts the bundled Agent and loopback services inside the SDK episode. The planner receives short and detailed instructions, not the official step limit. HWM0 plans internally using the short instruction. Use the SDK result for the score, not the Agent receipt.
+| Dimension | Episodes | Standalone HWM-0 PS | Standalone HWM-0 SR (%) | HoloAgent-1 + HWM-0 PS | HoloAgent-1 + HWM-0 SR (%) | Tokens (M) |
+|:--|--:|--:|--:|--:|--:|--:|
+| Generalization | 600 | 44.48 | 37.67 | 53.96 | 47.00 | 0.554 |
+| Precision | 400 | 40.55 | 32.75 | 46.98 | 39.75 | 0.402 |
+| Long-Horizon | 400 | 60.83 | 47.00 | 63.46 | 50.50 | 0.512 |
+| Memory | 300 | 65.93 | 65.67 | 80.05 | 78.67 | 0.395 |
+| Open | 400 | 30.25 | 25.50 | 46.76 | 40.00 | 0.477 |
+| Overall (excluding Open) | 1,700 | 52.95 | 45.77 | 61.11 | 53.98 | — |
+| **Overall (including Open)** | **2,100** | **48.41** | **41.72** | **58.24** | **51.18** | **0.479** |
 
-### Simulator validation
+Overall PS and SR give each included dimension equal weight, regardless of episode count. Tokens (M) reports the average total tokens per episode in millions for HoloAgent-1 + HWM-0 only.
+
+### Single-episode simulator validation
 
 The RoboDojo SDK reported success on `insert_tubes` (seed 0, layout 0, `arx_x5`, `ee`): 1 episode, 311 of 500 steps, 10 HWM0 predictions. This is a single integration check, not a benchmark success rate.
 
