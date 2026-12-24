@@ -10,7 +10,7 @@ if [[ $# -eq 0 || "${1:-}" == "--in-place" ]]; then
         echo 'Usage: install.sh [/path/to/XPolicyLab | --in-place]' >&2
         exit 2
     fi
-    pkg_source="${LONGMECH_SRC_DIR:-git+https://github.com/LongShine-AI-Research/LongRua-Mech.git@freeze/freeze08-astra63-20261215}"
+    pkg_source="${LONGMECH_SRC_DIR:-git+https://github.com/LongShine-AI-Research/LongRua-Mech.git@freeze/freeze08-astra63-20261224}"
     python -m pip install -e "$xpl_root"
     python -m pip install "$pkg_source" numpy pillow pyyaml 'mcp>=1.9,<2' uvicorn
     exit 0

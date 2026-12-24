@@ -119,7 +119,7 @@ Beyond the shared XPolicyLab fields (`policy_name`, `protocol`, `host`, `port`, 
 
 `deploy.py` extends `demo_policy/deploy.py` to enforce the RoboDojo Agent Track §2/§6 boundary:
 
-- Projects every `TASK_ENV.get_obs()` through `ObservationEnvelope.from_raw` (`policy_observation`) so unwhitelisted fields (depth, ground-truth poses, task metadata) never cross to the model server, and forwards `action_receipt` (`step`, `step_limit`, `pictures_behind`).
+- Projects every `TASK_ENV.get_obs()` through `ObservationEnvelope.from_raw` (`policy_observation`) so unwhitelisted fields (depth, ground-truth poses, task metadata) never cross to the model server, and forwards only host-counted `action_receipt` (`step`, `pictures_behind`) without reading internal evaluator attributes.
 - Polls `get_action` asynchronously (`None` while the episode agent executes) and converts an early completion sentinel (`[]`) into bounded joint-hold steps until `TASK_ENV.is_episode_end()`, ensuring the evaluator alone owns episode termination.
 - Sends no outcome payload on `close_episode`.
 
