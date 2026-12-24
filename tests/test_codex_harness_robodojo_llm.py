@@ -28,7 +28,7 @@ import urllib.request
 import numpy as np
 import yaml
 
-from XPolicyLab.policy.codex_harness_robodojo_llm import app_server, chat_api, settings
+from XPolicyLab.policy.codex_harness_robodojo_llm import app_server, chat_api, environment, settings
 from XPolicyLab.policy.codex_harness_robodojo_llm.agent import CodexFailed
 from XPolicyLab.policy.codex_harness_robodojo_llm.chat_api import ChatApi
 from XPolicyLab.policy.codex_harness_robodojo_llm.deploy import eval_one_episode
@@ -164,21 +164,21 @@ class Robot:
     """RoboDojo's TASK_ENV with two arms, open grippers and a camera. Keeps every action it runs.
 
     An arm reaches an ee_pose target at once and stays there, unless it is in ``blocked``. Joints
-    and grippers stay put. ``success_at`` ends the episode after that step. It has nothing about its
-    configuration, which the policy has to take from its own file.
+    and grippers stay put. ``success_at`` ends the episode after that step. It does not tell its
+    configuration or step limit, which the policy has to take from its own files.
     """
 
     env_seeds = [3]
 
-    def __init__(self, step_lim=4, **values):
-        self.step_lim, self.actions, self.frames, self.blocked = step_lim, [], 0, set()
+    def __init__(self, ends_after=4, **values):
+        self.ends_after, self.actions, self.frames, self.blocked = ends_after, [], 0, set()
         self.poses = {"left": LEFT_POSE, "right": RIGHT_POSE}
         self.success_at, self.broken, self.encoded = None, False, False
         self.instruction, self.detailed = "Align the blocks.", "## Scoring\n\n- 100: aligned"
         vars(self).update(values)
 
     def is_episode_end(self):
-        return len(self.actions) >= self.step_lim or len(self.actions) == self.success_at
+        return len(self.actions) >= self.ends_after or len(self.actions) == self.success_at
 
     def get_obs(self):
         self.frames += 1
@@ -211,8 +211,14 @@ def config(**values):
     return {**yaml.safe_load((POLICY / "deploy.yml").read_text()), **case, **values}
 
 
+def step_limit_of(robot):
+    """Make the policy's table agree with ``robot``, whose episodes are short."""
+    return patch.object(environment, "load_step_limit", lambda case: robot.ends_after)
+
+
 def tools_on(robot, **values):
-    return RobotTools(Environment(robot, config()), Settings.from_deployment(config(**values)))
+    with step_limit_of(robot):
+        return RobotTools(Environment(robot, config()), Settings.from_deployment(config(**values)))
 
 
 def act(tools, *waypoints, **arguments):
@@ -237,7 +243,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(schema["get_obs"], tools.specs[2]["inputSchema"])
 
     def test_reading_tools_show_the_environment(self):
-        tools = tools_on(Robot(step_lim=3))
+        tools = tools_on(Robot(ends_after=3))
         doc, images = tools.call("get_doc", {})
         for text in ("Align the blocks.\n\n## Scoring", "25 Hz control, step budget 3 steps",
                      "| `action/left_ee/joint_state` | [1] | normalized | - | [opening] | [0, 1] |",
@@ -257,6 +263,7 @@ class ToolTests(unittest.TestCase):
             "name": "joint7", "type": "prismatic", "parent": "link6", "child": "link7",
             "origin_xyz": [0.0866, 0.0249, -0.0002], "origin_rpy": [0.0, 0.0, 0.0],
             "axis": [0.0, 1.0, 0.0], "limit": [0.0, 0.044]})
+        self.assertIn("no effective limit", robot["urdf"]["X5A.urdf"]["note"])
         named = {name for part in robot["parts"].values() for name in part["joint_names"]}
         self.assertLessEqual(named, set(joints))
         observed, images = tools.call("get_obs", {})
@@ -278,11 +285,8 @@ class ToolTests(unittest.TestCase):
                 self.assertNotIn(secret, text)
 
     def test_the_debug_client_has_one_action_type(self):
-        robot = Robot(action_type="ee", episode_step_limit=20)
-        del robot.step_lim
-        robot.is_episode_end = lambda: False
+        robot = Robot(action_type="ee")
         tools = tools_on(robot)
-        self.assertEqual(tools.steps()["limit"], 20)
         doc = tools.call("get_doc", {})[0]
         self.assertNotIn("action/left_arm/joint_state", doc)
         act(tools, ({}, 1))
@@ -353,8 +357,18 @@ class ToolTests(unittest.TestCase):
         robot.instruction = "Now open the gripper."
         self.assertEqual(act(tools, ({}, 1))["instruction"], "Now open the gripper.")
 
+    def test_the_step_limits_are_those_of_robodojo(self):
+        self.assertEqual(environment.load_step_limit(config()), 200)
+        tasks = POLICY.parents[2] / "task" / "RoboDojo" / "tasks"
+        if not tasks.is_dir():
+            self.skipTest("XPolicyLab is not inside RoboDojo")
+        limits = {path.stem: re.findall(r"^\s*self\.step_lim = (\d+)", path.read_text(), re.M)
+                  for path in tasks.glob("*.py") if path.stem != "__init__"}
+        table = yaml.safe_load(environment.STEP_LIMITS.read_text())["RoboDojo"]
+        self.assertEqual({task: [str(limit)] for task, limit in table.items()}, limits)
+
     def test_the_episode_ends_at_the_step_budget_or_at_success(self):
-        for robot, steps in ((Robot(), 4), (Robot(success_at=4, step_lim=9), 4)):
+        for robot, steps in ((Robot(), 4), (Robot(success_at=4, ends_after=9), 4)):
             tools = tools_on(robot)
             result = act(tools, ({}, 3), ({}, 3), ({}, 3))
             self.assertEqual((result["executed_steps"], result["done"], tools.ended), (steps, True, True))
@@ -401,7 +415,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual((robot.actions, tools.steps()["used"]), ([], 0))
 
     def test_the_final_hold_uses_up_the_budget_and_keeps_the_grip(self):
-        robot = Robot(step_lim=9)
+        robot = Robot(ends_after=9)
         tools = tools_on(robot)
         act(tools, ({"left_ee": {"joint_state": [0.0]}, "left_arm": {"ee_pose": RIGHT_POSE}}, 1))
         tools.call("finish", {"status": "done", "summary": "ok"})
@@ -447,7 +461,7 @@ class PolicyTests(unittest.TestCase):
         before = set(self.records.glob("*"))
         try:
             with redirect_stdout(io.StringIO()), patch.object(atexit, "register") as self.at_exit, \
-                    patch.object(settings, "DEPLOY_YML", deploy_yml):
+                    patch.object(settings, "DEPLOY_YML", deploy_yml), step_limit_of(self.robot):
                 eval_one_episode(self.robot, client)
         finally:
             self.folder = next(iter(set(self.records.glob("*")) - before), None)
@@ -714,6 +728,7 @@ class PolicyTests(unittest.TestCase):
             ({"chat_timeout_s": 0}, ValueError, "finite and positive"),
             ({"eval_batch": True}, ValueError, "eval_batch: false"),
             ({"env_cfg_type": "other_robot"}, FileNotFoundError, "robots/RoboDojo_other_robot.yml"),
+            ({"task_name": "other_task"}, KeyError, "no step limit for the task other_task of RoboDojo"),
             # Codex and its access belong to the evaluation client.
             ({"auth_file": "missing/auth.json"}, CodexFailed, "No Codex login at missing/auth.json"),
             ({"auth": "api_key", "api_base": "https://models.example/v1", "api_key_env": "UNSET_TEST_KEY"},

@@ -6,10 +6,10 @@ The client hands ``deploy.py`` a ``TASK_ENV`` whose values are named by arm, suc
 steps, and writes the document and the robot description that the model reads.
 
 It drives the client as the loops of other policies do, with ``get_obs``, ``take_action`` and
-``is_episode_end``, and reads the step limit. Everything about the robot and the cameras comes from
-a file in ``robots``. The model gets these, but not the task's name, objects, the layout, rewards or
-the success flag. For the record of the episode, the layout and the client's result folder are read
-as well.
+``is_episode_end``. The step limit comes from ``step_limits.yml``, and everything about the robot and
+the cameras from a file in ``robots``. The model gets these, but not the task's name, objects, the
+layout, rewards or the success flag. For the record of the episode, the layout and the client's
+result folder are read as well.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from XPolicyLab.utils.load_file import load_yaml
 from XPolicyLab.utils.process_data import decode_image_bit, get_robot_state_schema
 
 ROBOTS = Path(__file__).with_name("robots")
+STEP_LIMITS = Path(__file__).with_name("step_limits.yml")
 
 POSE = ["x", "y", "z", "qw", "qx", "qy", "qz"]
 
@@ -50,12 +51,21 @@ def load_robot(case: Mapping[str, Any]) -> dict[str, Any]:
     return load_yaml(path)
 
 
+def load_step_limit(case: Mapping[str, Any]) -> int:
+    """How many control steps the task of ``case`` has."""
+    bench, task = case.get("bench_name"), case.get("task_name")
+    try:
+        return load_yaml(STEP_LIMITS)[bench][task]
+    except KeyError:
+        raise KeyError(f"{STEP_LIMITS.name} has no step limit for the task {task} of {bench}") from None
+
+
 class Environment:
     """The running episode of ``task_env``. ``case`` names its bench, task and robot."""
 
     def __init__(self, task_env: Any, case: Mapping[str, Any]) -> None:
         self._env, self._case, self._robot = task_env, case, load_robot(case)
-        self.limit = _step_limit(task_env)
+        self.limit = load_step_limit(case)
         self.used = 0
         # RoboDojo takes joint or pose targets at any step, the debug client one of them only.
         fixed = getattr(task_env, "action_type", None)
@@ -182,14 +192,6 @@ class Environment:
 
 
 # ---- the client's names ----------------------------------------------------------------------
-
-
-def _step_limit(task_env: Any) -> int:
-    """The step budget, which RoboDojo and the debug client name differently."""
-    for name in ("step_lim", "episode_step_limit"):
-        if hasattr(task_env, name):
-            return int(getattr(task_env, name))
-    raise AttributeError(f"{type(task_env).__name__} has no step limit")
 
 
 def _path(name: str) -> tuple[str, str]:

@@ -130,11 +130,12 @@ Codex plans with the step limit. It gets no score, success flag, task name, seed
 | Read from `TASK_ENV` | For |
 | --- | --- |
 | `get_obs()`, `take_action()`, `is_episode_end()` | The episode, as in other policies. `done` in a result is `is_episode_end()`, and Codex can do nothing after it. |
-| `step_lim`, or `episode_step_limit` of the debug client | The step budget in the document and in every result |
 | `action_type` of the debug client | The one kind of action that it takes |
 | `env_seeds`, `save_dir` | The record on disk: which layout it was, and where it goes. Codex never gets them. |
 
-What `get_doc` and `get_robot_description` say about the robot and the cameras comes from [robots/RoboDojo_arx_x5.yml](robots/RoboDojo_arx_x5.yml): joint and link names, field sizes, the joints of the URDF, and where the arms and cameras are mounted. These facts are the same in every task. The file is copied from RoboDojo's configuration and names its sources. Another robot needs its own `robots/<bench_name>_<env_cfg_type>.yml`. Without one, the policy server stops before the simulator starts.
+What `get_doc` and `get_robot_description` say about the robot and the cameras comes from [robots/RoboDojo_arx_x5.yml](robots/RoboDojo_arx_x5.yml): joint and link names, field sizes, the joints of the URDF, and where the arms and cameras are mounted. These facts are the same in every task. The file is copied from RoboDojo's configuration and names its sources. Another robot needs its own `robots/<bench_name>_<env_cfg_type>.yml`.
+
+The step limit of each task is in [step_limits.yml](step_limits.yml), which is copied from RoboDojo as well. A new task has to be added there. When the robot or the task is missing, the policy server stops before the simulator starts. The debug client ends every episode after 20 steps, whatever limit the model was told.
 
 ### Records
 

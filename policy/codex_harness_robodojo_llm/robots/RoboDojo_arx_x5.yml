@@ -3,6 +3,9 @@
 #
 # Copied from RoboDojo: env_cfg/robot/dual_x5.yml, env_cfg/camera/camera_config.yml, and
 # robot_config.yml and X5A.urdf in Assets/Robots/x5. Change this file when RoboDojo changes those.
+#
+# The limits of +-10 rad are RoboDojo's own. ARX.usd, which the simulator loads, has the same. The real
+# arm moves less, but RoboDojo's demonstrations go beyond that range, so it would be wrong here.
 embodiment: dual_arm
 is_mobile: false
 base_frame: env
@@ -18,6 +21,7 @@ parts:
 urdf:
   X5A.urdf:
     units: m, rad
+    note: joint1 to joint5 have no effective limit. The simulator allows the same +-10 rad.
     joints:
       - {name: joint1, type: revolute, parent: base_link, child: link1,
          origin_xyz: [0.0, 0.0, 0.0605], origin_rpy: [0.0, 0.0, 0.0],
