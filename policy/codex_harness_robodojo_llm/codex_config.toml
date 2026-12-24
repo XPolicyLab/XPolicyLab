@@ -1,0 +1,31 @@
+# Codex settings of every episode. They switch off Codex's own tools and
+# prompts, so the model gets our instructions, our five tools and the task only.
+#
+# Write one `key = value` per line with a dotted key, and comments on lines of
+# their own. Each line reaches Codex as `-c key=value`. Codex runs with
+# `--strict-config`, so a key that its version does not know stops the run
+# before the first step instead of being ignored.
+features.shell_tool = false
+features.unified_exec = false
+features.view_image = false
+features.multi_agent = false
+features.multi_agent_v2 = false
+features.image_generation = false
+features.goals = false
+features.apps = false
+features.sleep_tool = false
+# Plugins that are installed in the login's account.
+features.plugins = false
+skills.bundled.enabled = false
+tools.experimental_request_user_input.enabled = false
+web_search = "disabled"
+project_doc_max_bytes = 0
+# The model's thinking, for the record. OpenAI gives a summary at most, and only
+# when asked. Remove this line if your API refuses it. For models that Codex
+# does not list, nothing is asked.
+model_reasoning_summary = "detailed"
+# Codex's texts about its sandbox and about its directory, shell and date.
+include_permissions_instructions = false
+include_environment_context = false
+# Usage reports to OpenAI.
+analytics.enabled = false

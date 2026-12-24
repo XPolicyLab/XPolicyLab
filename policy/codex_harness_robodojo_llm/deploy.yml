@@ -1,0 +1,72 @@
+policy_name: codex_harness_robodojo_llm
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+# The third argument of eval.sh: the model's name, or a label for the results if `model` is set.
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: null
+gpu_id: null
+eval_batch: false
+
+# The settings of the policy. This file is the only place that sets their values.
+
+# The model's name as its API knows it. Null uses ckpt_name. RoboDojo puts ckpt_name into the
+# path of the results, so a name with a slash or a colon has to be given here. It is not checked.
+model: null
+# The reasoning effort, such as low, medium or high. For Codex's own models `codex debug models`
+# lists the values. Null sends none for another model, which may not know the setting.
+effort: medium
+
+# How Codex reaches the model:
+#   subscription  with the Codex login in auth_file
+#   api_key       with the API at api_base, of OpenAI or another vendor, and the key in the
+#                 variable api_key_env
+auth: subscription
+# Null uses the login of `codex login`: $CODEX_HOME/auth.json, by default ~/.codex/auth.json.
+auth_file: null
+# The API's address without its last part, /responses or /chat/completions.
+api_base: null
+# Which of OpenAI's two formats the API speaks, responses or chat (Chat Completions).
+api_format: responses
+api_key_env: OPENAI_API_KEY
+# The Codex executable.
+codex_bin: codex
+# Codex's own settings. A relative path starts at this directory.
+codex_config: codex_config.toml
+
+# The factor on RoboDojo's step limit of each task, which step_limits.yml lists. 2 doubles it. RoboDojo
+# has to read this value too and end the episode by it. Otherwise it still ends at its own limit.
+step_limit_scale: 2
+# Codex's own time per episode in seconds. Tool calls, and so the simulation, do not count.
+time_limit_s: 1800
+# Seconds that one answer of a chat API may take. It comes in one piece, so a longer wait is taken
+# for a lost connection, and the request is sent again.
+chat_timeout_s: 600
+# Seconds that Codex gets after the episode to report the usage of its last request, and to exit.
+end_wait_s: 30
+# At how many tokens Codex has the model summarize the conversation and goes on with the summary alone.
+# Earlier images, documents and tool results are then gone. Null never does this, and a conversation
+# that outgrows the model's context window ends the turn. For a model with a small window, set it well
+# below the window, such as 80 %, but far above the tokens of a few images.
+auto_compact_tokens: null
+# When a model request fails for good, such as at a rate limit, how often Codex is asked to go
+# on, and the seconds before each time. They count as Codex's own time.
+retries: 5
+retry_wait_s: 30
+
+# Control steps and waypoints that one take_action call may have.
+max_steps_per_call: 200
+max_waypoints: 20
+# JPEG quality of the images, and decimal places of the numbers, that Codex receives.
+jpeg_quality: 95
+decimals: 4
+
+# Ask Codex to say what it sees and intends before each tool call, for debugging.
+narrate: false
+# Where each episode's record goes. Null uses codex/ in the evaluation's result folder. A
+# relative path starts at the working directory.
+record_dir: null
