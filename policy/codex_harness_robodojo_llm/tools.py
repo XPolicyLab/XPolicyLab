@@ -52,6 +52,11 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
         "properties": {
             "action": {
                 "type": "object",
+                # Some APIs drop the content of an object whose schema does not say what it holds.
+                "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": {"type": "array", "items": {"type": "number"}},
+                },
                 "description": "{part: {field: [numbers]}} with fields of get_doc's Action section",
             },
             "steps": {"type": "integer", "minimum": 1, "maximum": settings.max_steps_per_call},
@@ -74,7 +79,9 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
             "description": (
                 "Return the robot description: name, base frame, parts with their joints and "
                 "links, camera mount links, and the joint or link each state and action "
-                "component belongs to."
+                "component belongs to. `urdf` holds the joints of each arm's URDF, with the gripper "
+                "and the wrist camera: the links they connect, the origin in the parent link, the "
+                "axis and the limits."
             ),
             "inputSchema": empty,
         },

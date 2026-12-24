@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import numpy as np
 
@@ -116,7 +117,7 @@ class Environment:
     # ---- what the model reads about it -------------------------------------------------------
 
     def describe_robot(self) -> dict[str, Any]:
-        """The parts with their joints and links, and what each component of a field belongs to."""
+        """The parts with their joints and links, the arms' URDFs, and what each component of a field belongs to."""
         arms = _arms(self._env)
         parts: dict[str, dict[str, Any]] = {}
         for part, fields in self.action_spec.items():
@@ -126,7 +127,8 @@ class Environment:
                 if arm is not None:
                     entry.update(joint_names=list(arm.arm_joints_name), base_link=arm.base_link,
                                  ee_link=arm.ee_link_name, base_position=_floats(arm.default_root_pos),
-                                 base_rotation_wxyz=_floats(arm.default_root_rot))
+                                 base_rotation_wxyz=_floats(arm.default_root_rot),
+                                 urdf=Path(arm.urdf_path).name)
             else:
                 kind = "gripper" if self.is_gripper(part) else "hand"
                 entry = {"kind": kind, "control_dim": fields["joint_state"]}
@@ -141,6 +143,7 @@ class Environment:
             "is_mobile": False,
             "base_frame": "env",
             "parts": parts,
+            "urdf": {Path(arm.urdf_path).name: _urdf(arm.urdf_path) for arm in arms.values()},
             "camera_links": links,
             "control_mapping": [
                 _mapping(part, field, parts[part], self.action_spec[part])
@@ -177,6 +180,8 @@ class Environment:
                    [(f"`{name}`", *(part.get(key) for key in
                                     ("kind", "joint_names", "base_link", "base_position", "ee_link")))
                     for name, part in robot["parts"].items()]),
+            robot["urdf"] and "`get_robot_description` returns the joints of the URDF, which also show where the "
+            "fingers and the wrist camera sit relative to the EE link.",
             *(f"`{name}` is nominally at {_floats(camera['pos'])} m in `env`, with XYZ Euler angles "
               f"{_floats(camera['ori'])} degrees in the USD mount convention."
               for name, camera in _camera_config(self._env).items() if not camera.get("mount_link")),
@@ -223,6 +228,25 @@ def _arms(task_env: Any) -> dict[str, Any]:
     """The policy's arms by name, without those that play an opponent. The debug client has none."""
     manager = getattr(task_env, "robot_manager", None)
     return {} if manager is None else {arm.arm_name: arm for arm in manager.robot_list if arm.type == "target"}
+
+
+def _urdf(path: str) -> dict[str, Any]:
+    """The joints of a URDF file: which links they connect, where, and how they move."""
+    robot = ElementTree.parse(path).getroot()
+    joints = []
+    for node in robot.findall("joint"):
+        joint = {"name": node.get("name"), "type": node.get("type"),
+                 "parent": node.find("parent").get("link"), "child": node.find("child").get("link")}
+        # What a file leaves out has these values by the URDF specification.
+        origin, axis, limit = (getattr(node.find(tag), "attrib", {}) for tag in ("origin", "axis", "limit"))
+        joint["origin_xyz"] = _floats(origin.get("xyz", "0 0 0").split())
+        joint["origin_rpy"] = _floats(origin.get("rpy", "0 0 0").split())
+        if joint["type"] != "fixed":
+            joint["axis"] = _floats(axis.get("xyz", "1 0 0").split())
+        if limit:
+            joint["limit"] = _floats((limit.get("lower", 0), limit.get("upper", 0)))
+        joints.append(joint)
+    return {"units": "m, rad", "joints": joints}
 
 
 def _camera_config(task_env: Any) -> dict[str, Mapping[str, Any]]:

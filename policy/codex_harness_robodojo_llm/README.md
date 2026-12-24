@@ -114,7 +114,7 @@ The key is only read from the environment. It is in no command line, file or rec
 | Tool | What Codex gets |
 | --- | --- |
 | `get_doc()` | The task, the control rate and step budget, every state, camera and action field with its shape, unit and frame, and where the arms and the head camera are mounted. |
-| `get_robot_description()` | The robot's parts with their joints and links, the cameras' mount links, and the joint or link that each component of a field belongs to. |
+| `get_robot_description()` | The robot's parts with their joints and links, the joints of its URDF (parent, child, origin, axis and limits), the cameras' mount links, and the joint or link that each component of a field belongs to. |
 | `get_obs(cameras)` | RGB images of the chosen cameras, by default all, the robot state, and the steps used and remaining. Does not advance the simulation. |
 | `take_action(waypoints, get_obs)` | Runs a list of waypoints. Each has an `action`, `{part: {field: [numbers]}}`, and the `steps` for which it is held. Returns the state after the last step, the steps used and remaining, and images if `get_obs` is given. |
 | `finish(status, summary)` | Ends Codex's turn with `done` or `give_up`. |
@@ -132,7 +132,7 @@ Codex plans with the step limit. It gets no score, success flag, task name, seed
 | `get_obs()`, `take_action()`, `is_episode_end()` | The episode, as in other policies. `done` in a result is `is_episode_end()`, and Codex can do nothing after it. |
 | `robot_action_dim_info`, and `action_type` of the debug client | The names and sizes of the action fields |
 | `step_lim`, or `episode_step_limit` of the debug client | The step budget in the document and in every result |
-| `robot_manager`, `camera_config` | The configuration in the document: joint and link names, and where the arms and cameras are mounted. No values of the running simulation are read there. |
+| `robot_manager`, `camera_config` | The configuration for `get_doc` and `get_robot_description`: joint and link names, the URDF file, and where the arms and cameras are mounted. No values of the running simulation are read there. |
 | `env_seeds`, `save_dir` | The record on disk: which layout it was, and where it goes. Codex never gets them. |
 
 ### Records
