@@ -33,6 +33,7 @@ class Settings:
     time_limit_s: float
     chat_timeout_s: float
     end_wait_s: float
+    auto_compact_tokens: int | None
     retries: int
     retry_wait_s: float
     max_steps_per_call: int
@@ -70,8 +71,8 @@ class Settings:
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model:
             raise ValueError("ckpt_name, the third argument of eval.sh, or model must name the model")
-        kinds = {"str": (str,), "str | None": (str, type(None)), "int": (int,), "float": (int, float),
-                 "bool": (bool,)}
+        kinds = {"str": (str,), "str | None": (str, type(None)), "int": (int,), "int | None": (int, type(None)),
+                 "float": (int, float), "bool": (bool,)}
         for item in fields(self):
             value = getattr(self, item.name)
             if item.type in kinds and type(value) not in kinds[item.type]:
@@ -89,6 +90,8 @@ class Settings:
             raise ValueError("api_format must be responses or chat")
         if self.api_format == "chat" and self.auth != "api_key":
             raise ValueError("api_format chat needs auth api_key")
+        if self.auto_compact_tokens is not None and self.auto_compact_tokens < 1:
+            raise ValueError("auto_compact_tokens must be at least 1, or null")
         if min(self.max_steps_per_call, self.max_waypoints) < 1:
             raise ValueError("max_steps_per_call and max_waypoints must be at least 1")
         if not 1 <= self.jpeg_quality <= 100:

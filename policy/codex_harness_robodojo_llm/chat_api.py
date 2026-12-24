@@ -121,12 +121,18 @@ class ChatApi:
         images: list[dict[str, Any]] = []  # of the tool results since the last assistant message
         answer = None
 
-        def add(message: dict[str, Any]) -> None:
+        def add(message: dict[str, Any] | None) -> None:
             # A tool message may hold text only, and all of them have to follow their calls.
             if images:
                 messages.append({"role": "user", "content": images.copy()})
                 images.clear()
-            messages.append(message)
+            if message is None:
+                return
+            if message["role"] == "user" and messages and messages[-1]["role"] == "user":
+                # Around a summary of the conversation. Some vendors want the roles to alternate.
+                messages[-1] = {"role": "user", "content": _parts(messages[-1]) + _parts(message)}
+            else:
+                messages.append(message)
 
         for item in items:
             if item["type"] == "message":
@@ -144,8 +150,7 @@ class ChatApi:
                 text, pictures = _tool_result(item["output"])
                 messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": text})
                 images += pictures
-        if images:
-            messages.append({"role": "user", "content": images})
+        add(None)
         return messages
 
     # ---- Chat Completions to Responses -------------------------------------------------------
@@ -185,6 +190,12 @@ def _events(answer: Mapping[str, Any], items: Sequence[Mapping[str, Any]]) -> by
         {"type": "response.completed", "response": {**response, **usage}},
     ]
     return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
+
+
+def _parts(message: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The content of a user message as a list of texts and images."""
+    content = message["content"]
+    return [{"type": "text", "text": content}] if isinstance(content, str) else content
 
 
 def _tool_result(output: str | Sequence[Mapping[str, Any]]) -> tuple[str, list[dict[str, Any]]]:

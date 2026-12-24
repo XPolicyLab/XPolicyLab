@@ -309,7 +309,8 @@ def _private_codex(
         include_plugin_usage_instructions=False,
         context_window=None,
         max_context_window=None,
-        auto_compact_token_limit=None,
+        # With no window known, this alone decides when Codex compacts. None never does.
+        auto_compact_token_limit=settings.auto_compact_tokens,
     )
     catalog = root / "models.json"
     catalog.write_text(json.dumps({"models": models}), encoding="utf-8")
@@ -401,7 +402,8 @@ def run_turn(
     new text, ``settings.retries`` times and ``settings.retry_wait_s`` apart.
 
     ``said(kind, text)`` receives what Codex writes besides its tool calls: each
-    ``message``, and the model's ``reasoning`` or ``reasoning_summary``, whichever its API gives.
+    ``message``, the model's ``reasoning`` or ``reasoning_summary``, whichever its API gives, and a
+    note at each ``compaction``.
 
     The existing folder ``record`` receives the rollout however the turn ends:
     ``codex_messages.jsonl`` (see ``AppServer``), Codex's own ``rollout-*.jsonl``
@@ -411,7 +413,7 @@ def run_turn(
     started = time.monotonic()
     tool_time = 0.0
     usage: dict[str, dict] = {}  # running total per Codex thread
-    usage_updates = tool_calls = retries = 0
+    usage_updates = tool_calls = retries = compactions = 0
     stop_reason, error, codex, actual_model = "model_stopped", None, None, None
     # Why the model is not answering, or None while it does. Time that runs out
     # meanwhile says nothing about the agent.
@@ -533,6 +535,9 @@ def run_turn(
                                             ("reasoning_summary", item.get("summary"))):
                             if texts:
                                 said(kind, "\n\n".join(texts))
+                    elif item["type"] == "contextCompaction":
+                        compactions += 1
+                        said("compaction", "The conversation up to here was replaced by a summary.")
                 elif method == "error":  # Codex tries the request again, or its turn fails next
                     trouble = str(params.get("error"))
                 elif method == "turn/completed" and params["turn"]["id"] == turn_id:
@@ -605,6 +610,8 @@ def run_turn(
         "usage_updates": usage_updates,
         # Times that Codex was asked to go on after a failed model request.
         "retries": retries,
+        # Times that Codex replaced the conversation with a summary. See auto_compact_tokens.
+        "compactions": compactions,
         # Tool calls that Codex made, those returned with an error included.
         "tool_calls": tool_calls,
         # Seconds that count toward time_limit_s: the turn without the time inside tool calls.

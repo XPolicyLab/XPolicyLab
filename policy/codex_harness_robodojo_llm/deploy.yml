@@ -45,6 +45,11 @@ time_limit_s: 1800
 chat_timeout_s: 600
 # Seconds that Codex gets after the episode to report the usage of its last request, and to exit.
 end_wait_s: 30
+# At how many tokens Codex has the model summarize the conversation and goes on with the summary alone.
+# Earlier images, documents and tool results are then gone. Null never does this, and a conversation
+# that outgrows the model's context window ends the turn. For a model with a small window, set it well
+# below the window, such as 80 %, but far above the tokens of a few images.
+auto_compact_tokens: null
 # When a model request fails for good, such as at a rate limit, how often Codex is asked to go
 # on, and the seconds before each time. They count as Codex's own time.
 retries: 5

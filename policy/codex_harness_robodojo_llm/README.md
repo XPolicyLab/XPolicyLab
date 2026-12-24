@@ -101,11 +101,13 @@ api_key_env: GEMINI_API_KEY
 
 Codex itself speaks only the Responses API. For `chat`, [chat_api.py](chat_api.py) converts its requests and the answers inside the evaluation client, on a local port that is open during the episode. Images follow the tool results in a user message, because a tool message can only hold text. Fields that a vendor adds to its tool calls, such as Gemini's thought signatures, are sent back unchanged. Answers are not streamed, so a model that only streams cannot be used with `chat`, and one answer may take `chat_timeout_s` at most.
 
+**Long conversations.** By default nothing is cut, and a conversation that outgrows the model's context window ends the turn. For a model with a small window, set `auto_compact_tokens` in `deploy.yml`. When a request reaches that many tokens, Codex has the model write a summary and goes on with the task and the summary alone, so earlier images and documents are gone. The request for the summary and the sentence before it are Codex's own texts. `compact_prompt` in [codex_config.toml](codex_config.toml) replaces the first one. `report.json` counts the `compactions`.
+
 `model` overrides the third argument of `eval.sh`, which is then only a label. It is needed for names with a slash or a colon, because RoboDojo puts the argument into the path of the results. The name is not checked. If the API does not know it, the first request fails and the evaluation stops without a score.
 
 The key is only read from the environment. It is in no command line, file or record, and an `api_base` with a login or a query is refused. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. Settings for the whole machine in `/etc/codex` still do. [codex_config.toml](codex_config.toml) switches off Codex's shell, web search and other tools, the plugins of the login's account and usage reports.
 
-**What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), the five tools, the task and the tool results. The task is RoboDojo's `instruction` followed by its `detailed_instruction`. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is the summary it would write when a conversation gets long. A conversation that outgrows the model's context window therefore ends the turn. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
+**What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), the five tools, the task and the tool results. The task is RoboDojo's `instruction` followed by its `detailed_instruction`. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is its automatic compaction unless you set `auto_compact_tokens`. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
 
 ## Notes
 
@@ -133,7 +135,7 @@ Codex plans with the step limit. It gets no score, success flag, task name, seed
 | `action_type` of the debug client | The one kind of action that it takes |
 | `env_seeds`, `save_dir` | The record on disk: which layout it was, and where it goes. Codex never gets them. |
 
-What `get_doc` and `get_robot_description` say about the robot and the cameras comes from [robots/RoboDojo_arx_x5.yml](robots/RoboDojo_arx_x5.yml): joint and link names, field sizes, the joints of the URDF, and where the arms and cameras are mounted. These facts are the same in every task. The file is copied from RoboDojo's configuration and names its sources. Another robot needs its own `robots/<bench_name>_<env_cfg_type>.yml`.
+What `get_doc` and `get_robot_description` say about the robot and the cameras comes from [robots/RoboDojo_arx_x5.yml](robots/RoboDojo_arx_x5.yml): joint and link names, field sizes, the joints of the URDF, and where the arms and cameras are mounted. These facts are the same in every task. The file is copied from RoboDojo's configuration and names its sources. Only the joint limits come from ARX, the maker of the arm, because RoboDojo's URDF has placeholders there. The simulator does not enforce them. Another robot needs its own `robots/<bench_name>_<env_cfg_type>.yml`.
 
 The step limit of each task is in [step_limits.yml](step_limits.yml), which is copied from RoboDojo as well. A new task has to be added there. When the robot or the task is missing, the policy server stops before the simulator starts. The debug client ends every episode after 20 steps, whatever limit the model was told.
 

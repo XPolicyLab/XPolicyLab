@@ -263,7 +263,9 @@ class ToolTests(unittest.TestCase):
             "name": "joint7", "type": "prismatic", "parent": "link6", "child": "link7",
             "origin_xyz": [0.0866, 0.0249, -0.0002], "origin_rpy": [0.0, 0.0, 0.0],
             "axis": [0.0, 1.0, 0.0], "limit": [0.0, 0.044]})
-        self.assertIn("no effective limit", robot["urdf"]["X5A.urdf"]["note"])
+        self.assertIn("does not enforce", robot["urdf"]["X5A.urdf"]["note"])
+        self.assertEqual([joints[f"joint{i}"]["limit"] for i in range(1, 7)], [
+            [-2.0944, 3.1416], [0.0, 3.665], [0.0, 3.1416], [-1.571, 1.571], [-1.571, 1.571], [-2.0944, 2.094]])
         named = {name for part in robot["parts"].values() for name in part["joint_names"]}
         self.assertLessEqual(named, set(joints))
         observed, images = tools.call("get_obs", {})
@@ -524,6 +526,16 @@ class PolicyTests(unittest.TestCase):
                     "max_context_window", "auto_compact_token_limit"):
             self.assertIsNone(entry[key], key)
 
+    def test_a_conversation_is_summarized_only_when_asked(self):
+        self.script({"tool": "get_obs", "says": [{"type": "contextCompaction", "id": "c"}]}, FINISH)
+        report = self.play(auto_compact_tokens=100_000)
+        self.assertEqual(report["compactions"], 1)
+        self.assertIn("**Compaction** (", (self.folder / "transcript.md").read_text())
+        entry = json.loads((self.folder / "codex_setup.json").read_text())["catalog_entry"]
+        # A window would make Codex compact at a limit of its own.
+        self.assertEqual((entry["auto_compact_token_limit"], entry["context_window"], entry["max_context_window"]),
+                         (100_000, None, None))
+
     def test_the_time_inside_tool_calls_is_not_the_agents(self):
         simulated = 0.0
 
@@ -726,6 +738,8 @@ class PolicyTests(unittest.TestCase):
             ({"narrate": "false"}, ValueError, "narrate must be of type bool"),
             ({"time_limit_s": float("inf")}, ValueError, "finite and positive"),
             ({"chat_timeout_s": 0}, ValueError, "finite and positive"),
+            ({"auto_compact_tokens": 0}, ValueError, "auto_compact_tokens must be at least 1"),
+            ({"auto_compact_tokens": 0.8}, ValueError, "auto_compact_tokens must be of type int"),
             ({"eval_batch": True}, ValueError, "eval_batch: false"),
             ({"env_cfg_type": "other_robot"}, FileNotFoundError, "robots/RoboDojo_other_robot.yml"),
             ({"task_name": "other_task"}, KeyError, "no step limit for the task other_task of RoboDojo"),
@@ -884,6 +898,22 @@ class ChatApiTests(unittest.TestCase):
             *after_two_calls,
             {"role": "assistant", "content": None, "tool_calls": [self.call("get_doc", id="c")]},
             {"role": "tool", "tool_call_id": "c", "content": "# Doc"}])
+
+    def test_the_roles_alternate_around_a_summary(self):
+        self.answers = [self.message(content=None, tool_calls=[self.call("get_obs", id="a")]),
+                        self.message(content="SUMMARY"), self.message(content="Done.")]
+        first, _ = self.ask(self.TASK)
+        picture = [{"type": "input_text", "text": "{}"}, {"type": "input_text", "text": "Image from cam_head:"},
+                   {"type": "input_image", "image_url": "data:image/jpeg;base64,AA=="}]
+        wish = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Summarize."}]}
+        self.ask([*self.TASK, *first, {"type": "function_call_output", "call_id": "a", "output": picture}, wish])
+        self.ask([*self.TASK, wish])  # Codex puts the summary into another user message
+        with_images, after = self.requests[1][2]["messages"], self.requests[2][2]["messages"]
+        self.assertEqual([message["role"] for message in with_images],
+                         ["system", "user", "assistant", "tool", "user"])
+        self.assertEqual([part["type"] for part in with_images[-1]["content"]], ["text", "image_url", "text"])
+        self.assertEqual(after, [self.TOLD[0], {"role": "user", "content": [
+            {"type": "text", "text": "Align the blocks."}, {"type": "text", "text": "Summarize."}]}])
 
     def test_calls_without_an_id_of_their_own_get_one(self):
         calls = [self.call("get_obs", id="0"), self.call("get_doc", arguments="", id="0"), self.call("get_doc", id="")]

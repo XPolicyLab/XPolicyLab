@@ -28,8 +28,9 @@ class Transcript:
         self._write(f"# {folder.name}", quoted)
 
     def said(self, kind: str, text: str) -> None:
-        """Add a ``message`` of Codex, or the ``reasoning`` or ``reasoning_summary`` before it."""
-        speaker = {"reasoning": "Reasoning", "reasoning_summary": "Reasoning, summarized"}.get(kind, "Codex")
+        """Add what ``run_turn`` hands over: a ``message`` of Codex, its ``reasoning`` or a ``compaction``."""
+        speaker = {"reasoning": "Reasoning", "reasoning_summary": "Reasoning, summarized",
+                   "compaction": "Compaction"}.get(kind, "Codex")
         self._write(f"**{speaker}** ({self._now()}): {text.strip()}")
 
     def calling(self, number: int, name: str, arguments: Any) -> None:
