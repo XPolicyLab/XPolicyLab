@@ -130,10 +130,11 @@ Codex plans with the step limit. It gets no score, success flag, task name, seed
 | Read from `TASK_ENV` | For |
 | --- | --- |
 | `get_obs()`, `take_action()`, `is_episode_end()` | The episode, as in other policies. `done` in a result is `is_episode_end()`, and Codex can do nothing after it. |
-| `robot_action_dim_info`, and `action_type` of the debug client | The names and sizes of the action fields |
 | `step_lim`, or `episode_step_limit` of the debug client | The step budget in the document and in every result |
-| `robot_manager`, `camera_config` | The configuration for `get_doc` and `get_robot_description`: joint and link names, the URDF file, and where the arms and cameras are mounted. No values of the running simulation are read there. |
+| `action_type` of the debug client | The one kind of action that it takes |
 | `env_seeds`, `save_dir` | The record on disk: which layout it was, and where it goes. Codex never gets them. |
+
+What `get_doc` and `get_robot_description` say about the robot and the cameras comes from [robots/RoboDojo_arx_x5.yml](robots/RoboDojo_arx_x5.yml): joint and link names, field sizes, the joints of the URDF, and where the arms and cameras are mounted. These facts are the same in every task. The file is copied from RoboDojo's configuration and names its sources. Another robot needs its own `robots/<bench_name>_<env_cfg_type>.yml`. Without one, the policy server stops before the simulator starts.
 
 ### Records
 
@@ -141,13 +142,15 @@ Each episode gets a folder in `record_dir`, by default `codex/` next to RoboDojo
 
 | File | Content |
 | --- | --- |
-| `transcript.md` | The episode for reading: what Codex said, each tool call with its result, and the images. |
+| `transcript.md` | The episode for reading: what the model thought and said, each tool call with its result, and the images. |
 | `report.json` | Layout, Codex version, model, settings, stop reason, tokens, steps and times. [agent.py](agent.py) and the end of [app_server.py](app_server.py) explain each key. |
 | `calls.jsonl`, `NNN_*.jpg`, `001_get_doc.md` | Every tool call up to the end of the episode with its full result, and the images Codex saw. |
 | `codex_messages.jsonl`, `rollout-*.jsonl` | Every message exchanged with Codex, and Codex's own record of the thread. |
 | `codex_setup.json`, `codex_stderr.log` | The command and model entry that Codex ran with, and its log. |
 
-The score is RoboDojo's and is not here. Match a report to it by `layout_id`. Set `narrate: true` to have Codex say what it sees and intends before each tool call.
+The model's thinking is kept as far as its API gives it. Other vendors usually return the whole text, as `reasoning_content` or `reasoning` with `api_format: chat`. OpenAI returns the text only encrypted, which is kept in `rollout-*.jsonl`, and a summary that can be as short as a few headings. `model_reasoning_summary` in [codex_config.toml](codex_config.toml) asks for it. If that is not enough, set `narrate: true` to have the model say what it sees and intends before each tool call.
+
+The score is RoboDojo's and is not here. Match a report to it by `layout_id`.
 
 Check a record before you share it. `codex_messages.jsonl` and `rollout-*.jsonl` can contain account identifiers, and several files contain paths of your machine.
 

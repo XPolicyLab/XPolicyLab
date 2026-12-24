@@ -98,7 +98,7 @@ class ChatApi:
                 status = 502  # an answer without a message, which Codex may ask for again
             else:
                 reason = choice.get("finish_reason")
-                if items or reason in ("stop", None):
+                if any(item["type"] != "reasoning" for item in items) or reason in ("stop", None):
                     return 200, "text/event-stream", _events(answer, items)
                 # Such as content_filter. An empty answer would look like the model's own decision to stop.
                 status, body = 400, f"The model gave no answer: {reason}".encode()
@@ -154,6 +154,11 @@ class ChatApi:
         message = {key: value for key, value in given.items() if value is not None}
         message.update(role="assistant", content=given.get("content"))
         items: list[dict[str, Any]] = []
+        # The model's thinking, for the record. Its name is not part of the API and differs by vendor.
+        thinking = message.get("reasoning_content") or message.get("reasoning")
+        if isinstance(thinking, str) and thinking.strip():
+            items.append({"type": "reasoning", "id": f"rs_{uuid.uuid4().hex}", "summary": [],
+                          "content": [{"type": "reasoning_text", "text": thinking}]})
         text = message["content"] or message.get("refusal")
         if text:
             part = {"type": "output_text", "text": text, "annotations": []}

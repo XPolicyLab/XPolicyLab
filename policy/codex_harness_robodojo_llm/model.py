@@ -6,6 +6,7 @@ robot in the evaluation client. See deploy.py.
 
 from XPolicyLab.model_template import ModelTemplate
 
+from .environment import load_robot
 from .settings import Settings
 
 
@@ -13,7 +14,9 @@ class Model(ModelTemplate):
     def __init__(self, model_cfg):
         if model_cfg.get("eval_batch"):
             raise ValueError("codex_harness_robodojo_llm drives one environment; keep eval_batch: false")
-        Settings.from_deployment(model_cfg)  # a bad setting fails before the simulator starts
+        # A bad setting or an unknown robot fails before the simulator starts.
+        Settings.from_deployment(model_cfg)
+        load_robot(model_cfg)
         self.model_cfg = dict(model_cfg)
 
     def get_case(self):

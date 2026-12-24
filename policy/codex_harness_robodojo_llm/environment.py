@@ -6,9 +6,9 @@ The client hands ``deploy.py`` a ``TASK_ENV`` whose values are named by arm, suc
 steps, and writes the document and the robot description that the model reads.
 
 It drives the client as the loops of other policies do, with ``get_obs``, ``take_action`` and
-``is_episode_end``. Besides that it reads the step limit and the configuration of the robot and
-the cameras. The model gets these, but not the task's name, objects, the layout, rewards or the
-success flag. For the record of the episode, the layout and the client's result folder are read
+``is_episode_end``, and reads the step limit. Everything about the robot and the cameras comes from
+a file in ``robots``. The model gets these, but not the task's name, objects, the layout, rewards or
+the success flag. For the record of the episode, the layout and the client's result folder are read
 as well.
 """
 
@@ -17,11 +17,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree
 
 import numpy as np
 
+from XPolicyLab.utils.load_file import load_yaml
 from XPolicyLab.utils.process_data import decode_image_bit, get_robot_state_schema
+
+ROBOTS = Path(__file__).with_name("robots")
 
 POSE = ["x", "y", "z", "qw", "qx", "qy", "qz"]
 
@@ -40,11 +42,19 @@ NOTES = {
 State = dict[str, dict[str, np.ndarray]]
 
 
+def load_robot(case: Mapping[str, Any]) -> dict[str, Any]:
+    """The fixed facts about the robot of ``case``."""
+    path = ROBOTS / f"{case.get('bench_name')}_{case.get('env_cfg_type')}.yml"
+    if not path.is_file():
+        raise FileNotFoundError(f"This policy does not know the robot: there is no {ROBOTS.name}/{path.name}")
+    return load_yaml(path)
+
+
 class Environment:
     """The running episode of ``task_env``. ``case`` names its bench, task and robot."""
 
     def __init__(self, task_env: Any, case: Mapping[str, Any]) -> None:
-        self._env, self._case = task_env, case
+        self._env, self._case, self._robot = task_env, case, load_robot(case)
         self.limit = _step_limit(task_env)
         self.used = 0
         # RoboDojo takes joint or pose targets at any step, the debug client one of them only.
@@ -52,8 +62,11 @@ class Environment:
         self._names: dict[str, tuple[str, str]] = {}
         # The size of each field that an action may have.
         self.action_spec: dict[str, dict[str, int]] = {}
+        parts = self._robot["parts"]
+        sizes = {"arm_dim": [part["joint_dim"] for name, part in parts.items() if is_arm(name)],
+                 "ee_dim": [part["control_dim"] for name, part in parts.items() if not is_arm(name)]}
         for action_type in ("joint", "ee"):
-            schema = get_robot_state_schema(action_type, task_env.robot_action_dim_info)
+            schema = get_robot_state_schema(action_type, sizes)
             for name, size in schema.items():
                 part, field = self._names[name] = _path(name)
                 if fixed in (None, action_type):
@@ -117,39 +130,11 @@ class Environment:
     # ---- what the model reads about it -------------------------------------------------------
 
     def describe_robot(self) -> dict[str, Any]:
-        """The parts with their joints and links, the arms' URDFs, and what each component of a field belongs to."""
-        arms = _arms(self._env)
-        parts: dict[str, dict[str, Any]] = {}
-        for part, fields in self.action_spec.items():
-            arm = arms.get(_arm(part))
-            if is_arm(part):
-                entry = {"kind": "arm", "joint_dim": self.state[part]["joint_state"].size}
-                if arm is not None:
-                    entry.update(joint_names=list(arm.arm_joints_name), base_link=arm.base_link,
-                                 ee_link=arm.ee_link_name, base_position=_floats(arm.default_root_pos),
-                                 base_rotation_wxyz=_floats(arm.default_root_rot),
-                                 urdf=Path(arm.urdf_path).name)
-            else:
-                kind = "gripper" if self.is_gripper(part) else "hand"
-                entry = {"kind": kind, "control_dim": fields["joint_state"]}
-                if arm is not None:
-                    entry["joint_names"] = list(arm.gripper_joints_name)
-            parts[part] = entry
-        links = {name: camera["mount_link"].split("/", 1)[-1]
-                 for name, camera in _camera_config(self._env).items() if camera.get("mount_link")}
-        return {
-            "name": self._case.get("env_cfg_type"),
-            "embodiment": "dual_arm" if len(parts) == 4 else "single_arm",
-            "is_mobile": False,
-            "base_frame": "env",
-            "parts": parts,
-            "urdf": {Path(arm.urdf_path).name: _urdf(arm.urdf_path) for arm in arms.values()},
-            "camera_links": links,
-            "control_mapping": [
-                _mapping(part, field, parts[part], self.action_spec[part])
-                for part, fields in self.state.items() for field in fields
-            ],
-        }
+        """The robot's file, and what each component of a field belongs to."""
+        facts = {name: value for name, value in self._robot.items() if name != "camera_poses"}
+        mapping = [_mapping(part, field, self._robot["parts"][part], self.action_spec[part])
+                   for part, fields in self.state.items() for field in fields]
+        return {"name": self._case.get("env_cfg_type"), **facts, "control_mapping": mapping}
 
     def document(self) -> str:
         """The task, the timing, every field and the robot, in Markdown."""
@@ -180,11 +165,11 @@ class Environment:
                    [(f"`{name}`", *(part.get(key) for key in
                                     ("kind", "joint_names", "base_link", "base_position", "ee_link")))
                     for name, part in robot["parts"].items()]),
-            robot["urdf"] and "`get_robot_description` returns the joints of the URDF, which also show where the "
-            "fingers and the wrist camera sit relative to the EE link.",
-            *(f"`{name}` is nominally at {_floats(camera['pos'])} m in `env`, with XYZ Euler angles "
-              f"{_floats(camera['ori'])} degrees in the USD mount convention."
-              for name, camera in _camera_config(self._env).items() if not camera.get("mount_link")),
+            "`get_robot_description` returns the joints of the URDF, which also show where the fingers and the "
+            "wrist camera sit relative to the EE link.",
+            *(f"`{name}` is nominally at {camera['pos']} m in `env`, with XYZ Euler angles "
+              f"{camera['ori']} degrees in the USD mount convention."
+              for name, camera in self._robot["camera_poses"].items()),
             "## Conventions",
             "- A pose is `[x, y, z, qw, qx, qy, qz]` with the position in m, in `env`, the fixed origin "
             "of the scene. `ee_pose` is the pose of the EE link.\n"
@@ -196,7 +181,7 @@ class Environment:
         return "\n\n".join(filter(None, sections)) + "\n"
 
 
-# ---- the client's names and configuration ----------------------------------------------------
+# ---- the client's names ----------------------------------------------------------------------
 
 
 def _step_limit(task_env: Any) -> int:
@@ -219,62 +204,21 @@ def is_arm(part: str) -> bool:
     return part.endswith("arm")
 
 
-def _arm(part: str) -> str:
-    """The arm that ``part`` is, or that carries the end effector ``part``."""
-    return part if is_arm(part) else part.removesuffix("ee") + "arm"
-
-
-def _arms(task_env: Any) -> dict[str, Any]:
-    """The policy's arms by name, without those that play an opponent. The debug client has none."""
-    manager = getattr(task_env, "robot_manager", None)
-    return {} if manager is None else {arm.arm_name: arm for arm in manager.robot_list if arm.type == "target"}
-
-
-def _urdf(path: str) -> dict[str, Any]:
-    """The joints of a URDF file: which links they connect, where, and how they move."""
-    robot = ElementTree.parse(path).getroot()
-    joints = []
-    for node in robot.findall("joint"):
-        joint = {"name": node.get("name"), "type": node.get("type"),
-                 "parent": node.find("parent").get("link"), "child": node.find("child").get("link")}
-        # What a file leaves out has these values by the URDF specification.
-        origin, axis, limit = (getattr(node.find(tag), "attrib", {}) for tag in ("origin", "axis", "limit"))
-        joint["origin_xyz"] = _floats(origin.get("xyz", "0 0 0").split())
-        joint["origin_rpy"] = _floats(origin.get("rpy", "0 0 0").split())
-        if joint["type"] != "fixed":
-            joint["axis"] = _floats(axis.get("xyz", "1 0 0").split())
-        if limit:
-            joint["limit"] = _floats((limit.get("lower", 0), limit.get("upper", 0)))
-        joints.append(joint)
-    return {"units": "m, rad", "joints": joints}
-
-
-def _camera_config(task_env: Any) -> dict[str, Mapping[str, Any]]:
-    config = getattr(task_env, "camera_config", None) or {}
-    return {name: item["camera"] for name, item in config.items() if isinstance(item, Mapping) and "camera" in item}
-
-
 def _mapping(part: str, field: str, entry: Mapping[str, Any], action: Mapping[str, int]) -> dict[str, Any]:
     """One field: its unit and frame, and the joints or the link that its components belong to."""
     row = {"path": f"{part}/{field}", "in_state": True, "in_action": field in action, "frame": None, "bounds": None}
-    joints = entry.get("joint_names")
+    joints = entry["joint_names"]
     if field == "ee_pose":
-        return {**row, "shape": [7], "names": POSE, "link": entry.get("ee_link"), "frame": "env",
+        return {**row, "shape": [7], "names": POSE, "link": entry["ee_link"], "frame": "env",
                 "unit": "m", "source": "measured"}
     if entry["kind"] == "gripper":
         return {**row, "shape": [1], "names": ["opening"], "joints": joints, "unit": "normalized",
                 "bounds": [0, 1], "source": "commanded"}
     source = "measured" if entry["kind"] == "arm" else "commanded"
-    size = entry.get("joint_dim") or entry["control_dim"]
-    names = joints or [f"joint{index}" for index in range(1, size + 1)]  # the debug client names none
-    return {**row, "shape": [size], "names": names, "joints": joints, "unit": "rad", "source": source}
+    return {**row, "shape": [len(joints)], "names": joints, "joints": joints, "unit": "rad", "source": source}
 
 
 # ---- formatting ------------------------------------------------------------------------------
-
-
-def _floats(values: Iterable[Any]) -> list[float]:
-    return [float(value) for value in values]
 
 
 def _table(header: Sequence[str], rows: Iterable[Sequence[Any]]) -> str:

@@ -401,7 +401,7 @@ def run_turn(
     new text, ``settings.retries`` times and ``settings.retry_wait_s`` apart.
 
     ``said(kind, text)`` receives what Codex writes besides its tool calls: each
-    ``message``, and the summary of its ``reasoning`` when Codex gives one.
+    ``message``, and the model's ``reasoning`` or ``reasoning_summary``, whichever its API gives.
 
     The existing folder ``record`` receives the rollout however the turn ends:
     ``codex_messages.jsonl`` (see ``AppServer``), Codex's own ``rollout-*.jsonl``
@@ -525,12 +525,14 @@ def run_turn(
                         wind_down = time.monotonic() + settings.end_wait_s
                 elif method == "item/completed":
                     item = params["item"]
-                    kind, text = {
-                        "agentMessage": ("message", item.get("text")),
-                        "reasoning": ("reasoning", "\n".join(item.get("summary") or [])),
-                    }.get(item["type"], (None, None))
-                    if text:
-                        said(kind, text)
+                    if item["type"] == "agentMessage" and item.get("text"):
+                        said("message", item["text"])
+                    elif item["type"] == "reasoning":
+                        # OpenAI gives a summary only, other vendors the whole text.
+                        for kind, texts in (("reasoning", item.get("content")),
+                                            ("reasoning_summary", item.get("summary"))):
+                            if texts:
+                                said(kind, "\n\n".join(texts))
                 elif method == "error":  # Codex tries the request again, or its turn fails next
                     trouble = str(params.get("error"))
                 elif method == "turn/completed" and params["turn"]["id"] == turn_id:

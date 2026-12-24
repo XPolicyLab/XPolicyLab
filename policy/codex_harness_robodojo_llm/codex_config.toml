@@ -20,6 +20,10 @@ skills.bundled.enabled = false
 tools.experimental_request_user_input.enabled = false
 web_search = "disabled"
 project_doc_max_bytes = 0
+# The model's thinking, for the record. OpenAI gives a summary at most, and only
+# when asked. Remove this line if your API refuses it. For models that Codex
+# does not list, nothing is asked.
+model_reasoning_summary = "detailed"
 # Codex's texts about its sandbox and about its directory, shell and date.
 include_permissions_instructions = false
 include_environment_context = false

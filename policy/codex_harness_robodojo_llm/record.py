@@ -1,10 +1,10 @@
 """What each episode leaves on disk besides Codex's own records.
 
 ``calls.jsonl`` has every tool call with its result, and the images Codex saw
-are next to it. ``transcript.md`` shows the same episode for reading: what
-Codex said, each tool call with its result and the images. Both are written
-while the episode runs, so they can be followed with ``tail -f`` and are there
-after a crash.
+are next to it. ``transcript.md`` shows the same episode for reading: what the
+model thought and said, each tool call with its result and the images. Both are
+written while the episode runs, so they can be followed with ``tail -f`` and are
+there after a crash.
 """
 
 from __future__ import annotations
@@ -28,8 +28,8 @@ class Transcript:
         self._write(f"# {folder.name}", quoted)
 
     def said(self, kind: str, text: str) -> None:
-        """Add what Codex wrote: a ``message``, or the summary of its ``reasoning``."""
-        speaker = "Codex's reasoning, summarized" if kind == "reasoning" else "Codex"
+        """Add a ``message`` of Codex, or the ``reasoning`` or ``reasoning_summary`` before it."""
+        speaker = {"reasoning": "Reasoning", "reasoning_summary": "Reasoning, summarized"}.get(kind, "Codex")
         self._write(f"**{speaker}** ({self._now()}): {text.strip()}")
 
     def calling(self, number: int, name: str, arguments: Any) -> None:
