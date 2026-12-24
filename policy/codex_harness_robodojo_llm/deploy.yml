@@ -38,6 +38,9 @@ codex_bin: codex
 # Codex's own settings. A relative path starts at this directory.
 codex_config: codex_config.toml
 
+# The factor on RoboDojo's step limit of each task, which step_limits.yml lists. 2 doubles it. RoboDojo
+# has to read this value too and end the episode by it. Otherwise it still ends at its own limit.
+step_limit_scale: 2
 # Codex's own time per episode in seconds. Tool calls, and so the simulation, do not count.
 time_limit_s: 1800
 # Seconds that one answer of a chat API may take. It comes in one piece, so a longer wait is taken

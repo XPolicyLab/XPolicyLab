@@ -212,13 +212,13 @@ def config(**values):
 
 
 def step_limit_of(robot):
-    """Make the policy's table agree with ``robot``, whose episodes are short."""
+    """Make the policy's table agree with ``robot``, whose episodes are short, at a scale of 1."""
     return patch.object(environment, "load_step_limit", lambda case: robot.ends_after)
 
 
 def tools_on(robot, **values):
     with step_limit_of(robot):
-        return RobotTools(Environment(robot, config()), Settings.from_deployment(config(**values)))
+        return RobotTools(Environment(robot, config(), 1), Settings.from_deployment(config(**values)))
 
 
 def act(tools, *waypoints, **arguments):
@@ -454,7 +454,8 @@ class PolicyTests(unittest.TestCase):
         """Run one episode as RoboDojo does and return its report."""
         self.robot, self.folder = robot or Robot(), None
         self.robot.save_dir = str(self.work / "result")
-        values = config(**{"codex_bin": str(self.codex), "auth_file": str(self.login), **values})
+        values = config(**{"codex_bin": str(self.codex), "auth_file": str(self.login), "step_limit_scale": 1,
+                           **values})
         if client is None:
             model = Model(values)
             client = SimpleNamespace(call=lambda func_name, obs=None: getattr(model, func_name)())
@@ -535,6 +536,12 @@ class PolicyTests(unittest.TestCase):
         # A window would make Codex compact at a limit of its own.
         self.assertEqual((entry["auto_compact_token_limit"], entry["context_window"], entry["max_context_window"]),
                          (100_000, None, None))
+
+    def test_deploy_yml_scales_the_step_limit(self):
+        self.script(FINISH)
+        report = self.play(Robot(ends_after=5), step_limit_scale=2.5)
+        # 12.5 is rounded as RoboDojo rounds it.
+        self.assertEqual(report["steps"]["limit"], 12)
 
     def test_the_time_inside_tool_calls_is_not_the_agents(self):
         simulated = 0.0
@@ -738,6 +745,7 @@ class PolicyTests(unittest.TestCase):
             ({"narrate": "false"}, ValueError, "narrate must be of type bool"),
             ({"time_limit_s": float("inf")}, ValueError, "finite and positive"),
             ({"chat_timeout_s": 0}, ValueError, "finite and positive"),
+            ({"step_limit_scale": 0}, ValueError, "finite and positive"),
             ({"auto_compact_tokens": 0}, ValueError, "auto_compact_tokens must be at least 1"),
             ({"auto_compact_tokens": 0.8}, ValueError, "auto_compact_tokens must be of type int"),
             ({"eval_batch": True}, ValueError, "eval_batch: false"),

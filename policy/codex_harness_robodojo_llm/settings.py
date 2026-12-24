@@ -30,6 +30,7 @@ class Settings:
     api_key_env: str
     codex_bin: str
     codex_config: Path
+    step_limit_scale: float
     time_limit_s: float
     chat_timeout_s: float
     end_wait_s: float
@@ -98,5 +99,6 @@ class Settings:
             raise ValueError("jpeg_quality must lie between 1 and 100")
         if not all(0 <= value < math.inf for value in (self.decimals, self.retries, self.retry_wait_s)):
             raise ValueError("decimals, retries and retry_wait_s must be finite and not negative")
-        if not all(0 < value < math.inf for value in (self.time_limit_s, self.chat_timeout_s, self.end_wait_s)):
-            raise ValueError("time_limit_s, chat_timeout_s and end_wait_s must be finite and positive")
+        positive = ("step_limit_scale", "time_limit_s", "chat_timeout_s", "end_wait_s")
+        if not all(0 < getattr(self, name) < math.inf for name in positive):
+            raise ValueError(f"{', '.join(positive)} must be finite and positive")

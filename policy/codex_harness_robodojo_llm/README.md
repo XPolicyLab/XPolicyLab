@@ -137,7 +137,7 @@ Codex plans with the step limit. It gets no score, success flag, task name, seed
 
 What `get_doc` and `get_robot_description` say about the robot and the cameras comes from [robots/RoboDojo_arx_x5.yml](robots/RoboDojo_arx_x5.yml): joint and link names, field sizes, the joints of the URDF, and where the arms and cameras are mounted. These facts are the same in every task. The file is copied from RoboDojo's configuration and names its sources. Only the joint limits come from ARX, the maker of the arm, because RoboDojo's URDF has placeholders there. The simulator does not enforce them. Another robot needs its own `robots/<bench_name>_<env_cfg_type>.yml`.
 
-The step limit of each task is in [step_limits.yml](step_limits.yml), which is copied from RoboDojo as well. A new task has to be added there. When the robot or the task is missing, the policy server stops before the simulator starts. The debug client ends every episode after 20 steps, whatever limit the model was told.
+The step limit that Codex is told is the task's number in [step_limits.yml](step_limits.yml), times `step_limit_scale` in `deploy.yml`, which is 2. The file is copied from RoboDojo as well, and a new task has to be added there. RoboDojo is what ends an episode, so it has to apply the same `step_limit_scale` to the `step_lim` of the task. A RoboDojo that does not read this setting still ends the episode at the unscaled limit. Set the scale to 1 there. When the robot or the task is missing, the policy server stops before the simulator starts. The debug client ends every episode after 20 steps, whatever limit the model was told.
 
 ### Records
 

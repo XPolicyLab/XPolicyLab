@@ -11,7 +11,7 @@ def eval_one_episode(TASK_ENV, model_client):
     """Codex observes and acts through its tools, for as many steps as it chooses."""
     try:
         case, settings = _setup(model_client)
-        tools = RobotTools(Environment(TASK_ENV, case), settings)
+        tools = RobotTools(Environment(TASK_ENV, case, settings.step_limit_scale), settings)
         play(tools)
         # An episode that Codex leaves early is scored after the full number of steps, like any other.
         tools.hold_to_end()
