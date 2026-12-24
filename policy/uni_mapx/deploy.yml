@@ -1,0 +1,35 @@
+policy_name: uni_mapx
+protocol: ws
+host: 127.0.0.1
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: arx_x5
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+
+# Transport keepalive & timeout settings
+request_timeout_s: 120.0
+ws_ping_interval_s: 20.0
+ws_ping_timeout_s: 90.0
+poll_interval_s: 8.0
+
+# Planner gateway (Astra High native robot tools)
+planner_gateway_url: http://127.0.0.1:18933
+planner_model: gpt-6.3-astra
+max_repl_turns: 45
+
+# Perception service (2:1 co-resident shard mapped by env_idx // 2)
+perception_host: 127.0.0.1
+perception_base_port: 19100
+perception_num_shards: 4
+
+# Test-time summary of an official demonstration, built inside the current episode (no positions or actions are replayed)
+enable_demo_distill: true
+demo_dataset_dir: null   # official demonstration dataset (LeRobot v3.0 layout); or set XINGHAN_DEMO_DATASET
+# Turn-0 reference keyframe sheet decoded from the matched demo's videos (skipped when the video files are absent)
+enable_demo_keyframes: true
+ffmpeg_bin: null          # ffmpeg executable used to decode demonstration videos; or set XINGHAN_FFMPEG_BIN
