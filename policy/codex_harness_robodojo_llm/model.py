@@ -12,7 +12,7 @@ from .settings import Settings
 class Model(ModelTemplate):
     def __init__(self, model_cfg):
         if model_cfg.get("eval_batch"):
-            raise ValueError("Codex_Harness drives one environment; keep eval_batch: false")
+            raise ValueError("codex_harness_robodojo_llm drives one environment; keep eval_batch: false")
         Settings.from_deployment(model_cfg)  # a bad setting fails before the simulator starts
         self.model_cfg = dict(model_cfg)
 
@@ -25,13 +25,13 @@ class Model(ModelTemplate):
         """Nothing to clear: each episode has its own Codex."""
 
     def update_obs(self, obs):
-        raise NotImplementedError("Codex_Harness observes in the evaluation client, see deploy.py")
+        raise NotImplementedError("codex_harness_robodojo_llm observes in the evaluation client, see deploy.py")
 
     def update_obs_batch(self, obs_list):
-        raise NotImplementedError("Codex_Harness observes in the evaluation client, see deploy.py")
+        raise NotImplementedError("codex_harness_robodojo_llm observes in the evaluation client, see deploy.py")
 
     def get_action(self):
-        raise NotImplementedError("Codex_Harness acts in the evaluation client, see deploy.py")
+        raise NotImplementedError("codex_harness_robodojo_llm acts in the evaluation client, see deploy.py")
 
     def get_action_batch(self, env_idx_list=None):
-        raise NotImplementedError("Codex_Harness acts in the evaluation client, see deploy.py")
+        raise NotImplementedError("codex_harness_robodojo_llm acts in the evaluation client, see deploy.py")

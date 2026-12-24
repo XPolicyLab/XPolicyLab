@@ -140,7 +140,7 @@ class AppServer:
         except queue.Empty:
             raise TimeoutError("Codex did not answer in time") from None
         if message is None:
-            raise RuntimeError("Codex app-server stopped")
+            raise RuntimeError("Codex app-server stopped; see codex_stderr.log in the record")
         return message
 
     def request(self, method: str, params: dict, deadline: float) -> dict:
@@ -209,14 +209,15 @@ def codex_overrides(path: Path) -> list[str]:
     return overrides
 
 
-def codex_switches(settings: Settings) -> list[str]:
+def codex_switches(settings: Settings, api_base: str | None) -> list[str]:
     """The ``key=value`` settings Codex runs with: the settings file's, then the model access.
 
     With ``auth = "subscription"`` Codex signs in with ``auth_file``. With
-    ``auth = "api_key"`` it calls the Responses API at ``api_base`` as its model
-    provider and reads the key from the variable ``api_key_env`` itself, so the
-    key is in no command line, file or record. Raises ValueError for a
-    malformed settings file, a missing login file or an empty key variable.
+    ``auth = "api_key"`` its model provider is the Responses API at
+    ``api_base``, the vendor's or the one that ``ChatApi`` serves. It reads the
+    key from the variable ``api_key_env`` itself, so the key is in no command
+    line, file or record. Raises ValueError for a malformed settings file, a
+    missing login file or an empty key variable.
     """
     switches = codex_overrides(settings.codex_config)
     if settings.auth == "subscription":
@@ -227,7 +228,7 @@ def codex_switches(settings: Settings) -> list[str]:
         raise ValueError(f"The environment variable {settings.api_key_env} holds no API key")
     provider = {
         "name": "api",
-        "base_url": settings.api_base,
+        "base_url": api_base,
         "env_key": settings.api_key_env,
         "wire_api": "responses",
     }
@@ -253,6 +254,10 @@ def _private_codex(
     Without a context window in the entry Codex never replaces the conversation
     by a summary, for which it would add prompts of its own. A conversation that
     outgrows the model then ends the turn.
+
+    The model's name is not checked. One that Codex does not list, such as
+    another vendor's behind ``api_base``, gets an entry of its own, and so does
+    every model that is reached through ``ChatApi``.
     """
     codex_home, user_home = root / "codex", root / "home"
     codex_home.mkdir()
@@ -260,6 +265,9 @@ def _private_codex(
     if settings.auth == "subscription":
         (codex_home / "auth.json").symlink_to(settings.auth_file.resolve())
     env = {**os.environ, "CODEX_HOME": str(codex_home), "HOME": str(user_home)}
+    if settings.api_format == "chat":  # a proxy cannot reach the address of ``ChatApi``
+        direct = env.get("NO_PROXY") or env.get("no_proxy")
+        env["NO_PROXY"] = env["no_proxy"] = f"{direct},127.0.0.1" if direct else "127.0.0.1"
     command = [settings.codex_bin, *(arg for item in switches for arg in ("-c", item))]
     listing = subprocess.Popen(
         [*command, "debug", "models"],
@@ -284,11 +292,11 @@ def _private_codex(
     except (ValueError, KeyError) as error:
         raise RuntimeError("codex debug models printed no model list") from error
     entry = next((m for m in models if m.get("slug") == settings.model), None)
-    if entry is None:
-        slugs = ", ".join(str(m.get("slug")) for m in models)
-        raise RuntimeError(f"Codex has no model {settings.model!r}: {slugs}")
+    if entry is None or settings.api_format == "chat":
+        entry = _plain_model(settings.model)
+        models = [m for m in models if m.get("slug") != settings.model] + [entry]
     efforts = [level["effort"] for level in entry.get("supported_reasoning_levels") or []]
-    if efforts and settings.effort not in efforts:
+    if settings.effort and efforts and settings.effort not in efforts:
         raise RuntimeError(f"{settings.model} has no effort {settings.effort!r}: {', '.join(efforts)}")
     entry.update(
         tool_mode=None,
@@ -306,6 +314,30 @@ def _private_codex(
     catalog = root / "models.json"
     catalog.write_text(json.dumps({"models": models}), encoding="utf-8")
     return [*command, "-c", f"model_catalog_json={json.dumps(str(catalog))}"], env, entry
+
+
+def _plain_model(name: str) -> dict[str, Any]:
+    """A catalog entry with which Codex sends plain Responses requests for the model ``name``.
+
+    For its own models Codex adds parameters and a tool format that other
+    vendors' endpoints may not know.
+    """
+    return {
+        "slug": name,
+        "display_name": name,
+        "supported_reasoning_levels": [],
+        "supports_reasoning_summary_parameter": False,
+        "support_verbosity": False,
+        "shell_type": "disabled",
+        "visibility": "list",
+        "supported_in_api": True,
+        "priority": 0,
+        "input_modalities": ["text", "image"],
+        # Codex requires a text here. The thread's own instructions replace it.
+        "base_instructions": "Use the tools.",
+        # Of each tool result, as for Codex's own models. Ours are far shorter.
+        "truncation_policy": {"mode": "tokens", "limit": 10000},
+    }
 
 
 def _keep_rollouts(codex_home: Path, record: Path) -> None:
@@ -336,12 +368,13 @@ def _is_answer(method: str | None, params: dict[str, Any]) -> bool:
 
 
 def _is_refusal(reason: dict[str, Any]) -> bool:
-    """Whether the model's API refused the conversation itself, so that asking again cannot help."""
+    """Whether the model's API refused the request itself, so that asking again cannot help."""
     info = reason.get("codexErrorInfo")
-    # Codex passes the API's answer to a request that it calls invalid on as "other".
-    return info in ("badRequest", "cyberPolicy") or (
-        info == "other" and "invalid_request_error" in str(reason.get("message"))
-    )
+    if info == "other":
+        # The message is then the body of an answer with HTTP status 400, or OpenAI's text about a
+        # prompt that it does not accept.
+        return str(reason.get("message")).lstrip().startswith(("{", "Invalid prompt"))
+    return info in ("badRequest", "bioPolicy", "cyberPolicy", "misalignmentPolicyViolation")
 
 
 def run_turn(
@@ -383,7 +416,6 @@ def run_turn(
     # Why the model is not answering, or None while it does. Time that runs out
     # meanwhile says nothing about the agent.
     trouble: str | None = "The model has not answered yet"
-    answered = False
     tool_failure: Exception | None = None
 
     def deadline() -> float:
@@ -418,7 +450,7 @@ def run_turn(
                     "ephemeral": False,
                     "approvalPolicy": "never",
                     "sandbox": "read-only",
-                    "config": {"model_reasoning_effort": settings.effort},
+                    "config": {"model_reasoning_effort": settings.effort} if settings.effort else {},
                     # Replaces Codex's instructions for coding work.
                     "baseInstructions": instructions,
                     "dynamicTools": tools.specs,
@@ -459,7 +491,7 @@ def run_turn(
                     continue
                 method, params = message.get("method"), message.get("params") or {}
                 if _is_answer(method, params):
-                    trouble, answered = None, True
+                    trouble = None
                 if method == "thread/tokenUsage/updated":
                     # Codex sends each thread's running total after a model
                     # request. Threads of sub-agents report their own.
@@ -509,11 +541,10 @@ def run_turn(
                     if reason.get("codexErrorInfo") == "contextWindowExceeded":
                         stop_reason = "context_full"
                         break
-                    # A first request that is refused points to a wrong setting instead.
-                    if answered and _is_refusal(reason):
+                    if _is_refusal(reason):
                         stop_reason, error = "refused", trouble
                         break
-                    if retries == settings.retries:
+                    if retries == settings.retries or reason.get("codexErrorInfo") == "modelNotFound":
                         stop_reason, error = "codex_error", trouble
                         break
                     if deadline() - time.monotonic() <= settings.retry_wait_s:
@@ -551,7 +582,7 @@ def run_turn(
         "codex": codex,
         # The model that Codex says it ran, or the requested one when it named none.
         "model": actual_model or settings.model,
-        # The requested reasoning effort.
+        # The requested reasoning effort, null when none was sent.
         "reasoning_effort": settings.effort,
         # Why the turn ended:
         #   episode_ended  Codex called finish, or the environment ended the episode, normally
@@ -560,7 +591,8 @@ def run_turn(
         #   time_limit     Codex used up time_limit_s
         #   context_full   the conversation outgrew the model's context window
         #   refused        the model's API refused the conversation, such as for its content or
-        #                  its number of images
+        #                  its number of images. Before the first step a wrong setting is the
+        #                  likely reason, and the episode is not scored
         #   codex_error    Codex failed, or the model stopped answering; do not score the episode
         #   tool_error     the environment failed in a tool call; do not score the episode
         "stop_reason": stop_reason,

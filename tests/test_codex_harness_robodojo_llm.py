@@ -1,4 +1,4 @@
-"""The Codex_Harness policy on a robot in memory, with a scripted Codex.
+"""The codex_harness_robodojo_llm policy on a robot in memory, with a scripted Codex.
 
 The scripted Codex speaks the same JSON lines over stdio as ``codex app-server``. No simulator,
 Codex login or network is needed.
@@ -6,6 +6,8 @@ Codex login or network is needed.
 
 import atexit
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
 import io
 import json
 import os
@@ -14,25 +16,29 @@ import shlex
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import urllib.error
+import urllib.request
 
 import numpy as np
 import yaml
 
-from XPolicyLab.policy.Codex_Harness import app_server, settings
-from XPolicyLab.policy.Codex_Harness.agent import CodexFailed
-from XPolicyLab.policy.Codex_Harness.deploy import eval_one_episode
-from XPolicyLab.policy.Codex_Harness.environment import Environment
-from XPolicyLab.policy.Codex_Harness.model import Model
-from XPolicyLab.policy.Codex_Harness.settings import Settings
-from XPolicyLab.policy.Codex_Harness.tools import INSTRUCTIONS, NARRATE, RobotTools
+from XPolicyLab.policy.codex_harness_robodojo_llm import app_server, chat_api, settings
+from XPolicyLab.policy.codex_harness_robodojo_llm.agent import CodexFailed
+from XPolicyLab.policy.codex_harness_robodojo_llm.chat_api import ChatApi
+from XPolicyLab.policy.codex_harness_robodojo_llm.deploy import eval_one_episode
+from XPolicyLab.policy.codex_harness_robodojo_llm.environment import Environment
+from XPolicyLab.policy.codex_harness_robodojo_llm.model import Model
+from XPolicyLab.policy.codex_harness_robodojo_llm.settings import Settings
+from XPolicyLab.policy.codex_harness_robodojo_llm.tools import INSTRUCTIONS, NARRATE, RobotTools
 from XPolicyLab.utils.action_chunks import validate_robot_state_dict
 from XPolicyLab.utils.process_data import decode_image_bit, encode_image_bit
 
-POLICY = Path(__file__).resolve().parents[1] / "policy/Codex_Harness"
+POLICY = Path(__file__).resolve().parents[1] / "policy/codex_harness_robodojo_llm"
 
 # Lists one model for ``debug models``. As an app-server it records how it was
 # started (its switches, its process, whether its home holds a login, its
@@ -63,7 +69,7 @@ FAKE_APP_SERVER = textwrap.dedent(
         "args": args,
         "pid": os.getpid(),
         "login": os.path.exists(os.path.join(os.environ["CODEX_HOME"], "auth.json")),
-        "env": {name: os.environ.get(name) for name in ("HOME", "CODEX_HOME", "TEST_API_KEY")},
+        "env": {name: os.environ.get(name) for name in ("HOME", "CODEX_HOME", "TEST_API_KEY", "NO_PROXY")},
     }}) + "\\n")
     log.flush()
     state = {"waiting": False, "requests": 0, "done": False, "rollout": None}
@@ -591,17 +597,21 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((report["stop_reason"], report["retries"], report["finish"]), ("context_full", 0, None))
 
     def test_a_refused_conversation_ends_an_episode_that_counts(self):
+        move = {"tool": "take_action", "arguments": {"waypoints": [{"action": {}, "steps": 1}]}}
         too_many = '{"error": {"message": "Too many images", "type": "invalid_request_error"}}'
-        for refusal in ({"fail": "cyberPolicy"}, {"fail": "other", "message": too_many}):
+        too_long = '{"error": {"message": "prompt is too long", "type": "BadRequestError", "code": "400"}}'
+        for refusal in ({"fail": "cyberPolicy"}, {"fail": "other", "message": too_many},
+                        {"fail": "other", "message": too_long}):
             with self.subTest(refusal=refusal["fail"]):
-                self.script({"tool": "get_obs"}, refusal, FINISH)
+                self.script(move, refusal, FINISH)
                 report = self.play()
                 self.assertEqual((report["stop_reason"], report["retries"]), ("refused", 0))
                 self.assertIn(refusal["fail"], report["error"])
-                # A model that refuses from the start has a wrong setting. Nothing was played.
-                self.script(refusal)
-                with self.assertRaises(CodexFailed):
-                    self.play(retries=0)
+                # Before the first step it points to a wrong setting. Waiting does not help.
+                self.script({"tool": "get_obs"}, refusal, FINISH)
+                with self.assertRaisesRegex(CodexFailed, refusal["fail"]):
+                    self.play(retries=1, retry_wait_s=0)
+                self.assertEqual((self.report()["stop_reason"], self.report()["retries"]), ("refused", 0))
 
     def test_time_that_runs_out_without_an_answer_is_a_failure_of_codex(self):
         for steps in ([{"sends": [RETRYING]}], [{"tool": "get_obs"}, {"sends": [RETRYING]}]):
@@ -647,6 +657,22 @@ class PolicyTests(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(b"key-for-the-test", path.read_bytes(), path)
 
+    def test_codex_reaches_a_chat_completions_api_through_this_machine(self):
+        self.script(FINISH)
+        api = {"auth": "api_key", "api_base": "https://models.example/v1", "api_key_env": "TEST_API_KEY"}
+        with patch.dict(os.environ, {"TEST_API_KEY": "key", "NO_PROXY": "models.example"}):
+            self.play(api_format="chat", **api)
+        (started,) = self.log("started")
+        (address,) = [arg.partition("=")[2] for arg in started["args"] if ".base_url=" in arg]
+        self.assertRegex(address, r'^"http://127\.0\.0\.1:\d+/v1"$')
+        self.assertEqual(started["env"]["NO_PROXY"], "models.example,127.0.0.1")
+        # Even for a model that Codex lists, whose requests would have a form of their own.
+        entry = json.loads((self.folder / "codex_setup.json").read_text())["catalog_entry"]
+        self.assertEqual((entry["slug"], entry["supported_reasoning_levels"]), ("test-model", []))
+        self.assertEqual(self.report()["settings"]["api_base"], "https://models.example/v1")
+        with self.assertRaises(urllib.error.URLError):  # closed with the episode
+            urllib.request.urlopen(json.loads(address))
+
     def test_an_episode_that_cannot_start_is_not_scored(self):
         def timeout(func_name, obs=None):
             raise RuntimeError("timeout waiting for reset")  # the client's WsError is no OSError either
@@ -667,14 +693,19 @@ class PolicyTests(unittest.TestCase):
             # The policy server refuses these before a simulator starts.
             ({"auth": "api_key"}, ValueError, "needs an http"),
             ({"auth": "token"}, ValueError, "auth must be subscription or api_key"),
+            ({"api_format": "completions"}, ValueError, "api_format must be responses or chat"),
+            ({"api_format": "chat"}, ValueError, "api_format chat needs auth api_key"),
             ({"api_base": "https://models.example/v1?key=secret"}, ValueError, "without a login or a query"),
             ({"record_dir": False}, ValueError, "record_dir must be a path"),
             ({"ckpt_name": None}, ValueError, "ckpt_name"),
+            ({"model": 5}, ValueError, "must name the model"),
+            ({"effort": 3}, ValueError, "effort must be of type str"),
             ({"jpeg_quality": 0}, ValueError, "jpeg_quality"),
             ({"retries": -1}, ValueError, "not negative"),
             ({"decimals": 1.5}, ValueError, "decimals must be of type int, got 1.5"),
             ({"narrate": "false"}, ValueError, "narrate must be of type bool"),
             ({"time_limit_s": float("inf")}, ValueError, "finite and positive"),
+            ({"chat_timeout_s": 0}, ValueError, "finite and positive"),
             ({"eval_batch": True}, ValueError, "eval_batch: false"),
             # Codex and its access belong to the evaluation client.
             ({"auth_file": "missing/auth.json"}, CodexFailed, "No Codex login at missing/auth.json"),
@@ -690,8 +721,25 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual((self.robot.actions, self.folder), ([], None))
                 self.assertTrue(error is ValueError or self.at_exit.called)  # the process ends with status 1
 
+    def test_any_model_can_be_named(self):
+        for values, name in (({"ckpt_name": "claude-test"}, "claude-test"),
+                             ({"ckpt_name": "label", "model": "vendor/model:free"}, "vendor/model:free")):
+            with self.subTest(name=name):
+                self.script(FINISH)
+                self.play(effort=None, **values)
+                thread = self.log("thread/start")[-1]
+                self.assertEqual((thread["model"], thread["config"]), (name, {}))
+                entry = json.loads((self.folder / "codex_setup.json").read_text())["catalog_entry"]
+                self.assertEqual(entry["slug"], name)
+                self.assertIsNone(entry["context_window"])
+        # The name is checked by the API only.
+        self.script({"fail": "modelNotFound"}, FINISH)
+        with self.assertRaisesRegex(CodexFailed, "modelNotFound"):
+            self.play(ckpt_name="no-such-model", retries=1, retry_wait_s=0)
+
     def test_an_effort_that_the_model_does_not_have_stops_the_evaluation(self):
         self.script(FINISH)
+        self.play(effort=None)
         with self.assertRaisesRegex(CodexFailed, "test-model has no effort 'hihg': medium"):
             self.play(effort="hihg")
         self.assertEqual(self.robot.actions, [])
@@ -703,6 +751,148 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(chosen.codex_config.is_file())
         with self.assertRaisesRegex(ValueError, "deploy.yml has no effort"):
             Settings.from_deployment({key: value for key, value in config().items() if key != "effort"})
+
+
+class ChatApiTests(unittest.TestCase):
+    """The conversion for Codex, in front of a Chat Completions API with prepared answers."""
+
+    TASK = [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Use the tools."}]},
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Align the blocks."}]}]
+    TOLD = [{"role": "system", "content": "Use the tools."}, {"role": "user", "content": "Align the blocks."}]
+
+    def setUp(self):
+        self.answers, self.requests, self.length = [], [], None
+        test = self
+
+        class Vendor(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                test.requests.append((self.path, self.headers["Authorization"], body))
+                status, answer = test.answers.pop(0)
+                body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(test.length or len(body)))
+                self.send_header("Location", "/elsewhere")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        vendor = ThreadingHTTPServer(("127.0.0.1", 0), Vendor)
+        threading.Thread(target=vendor.serve_forever, daemon=True).start()
+        self.addCleanup(vendor.server_close)
+        self.addCleanup(vendor.shutdown)
+        chat = ChatApi(f"http://127.0.0.1:{vendor.server_port}/v1/", timeout_s=10)
+        self.address = chat.__enter__()
+        self.addCleanup(chat.__exit__)
+
+    def ask(self, items, **more):
+        """What Codex gets for ``items``: the events by type, or the status and body of an error."""
+        request = urllib.request.Request(
+            self.address + "/responses", json.dumps({"model": "vendor/model", "input": items, **more}).encode(),
+            {"Authorization": "Bearer key"})
+        try:
+            with urllib.request.urlopen(request) as response:
+                lines = response.read().decode().splitlines()
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+        events = [json.loads(line.removeprefix("data: ")) for line in lines if line.startswith("data: ")]
+        self.assertEqual((events[0]["type"], events[-1]["type"]), ("response.created", "response.completed"))
+        self.assertEqual(events[0]["response"]["id"], events[-1]["response"]["id"])
+        return [event["item"] for event in events[1:-1]], events[-1]["response"].get("usage")
+
+    @staticmethod
+    def call(name, arguments="{}", **more):
+        return {"type": "function", "function": {"name": name, "arguments": arguments}, **more}
+
+    @staticmethod
+    def message(**message):
+        return 200, {"id": "chat-1", "choices": [{"message": {"role": "assistant", **message}}]}
+
+    def test_a_request_and_its_answer_are_converted(self):
+        status, answer = self.message(content="I look.", tool_calls=[self.call("get_obs", id="a")], refusal=None)
+        answer["usage"] = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 150,
+                           "prompt_tokens_details": {"cached_tokens": 80}, "completion_tokens_details": None}
+        self.answers = [(status, answer), self.message(content="Done.")]
+        tool = {"name": "get_obs", "description": "Look.", "parameters": {"type": "object"}}
+        items, usage = self.ask(self.TASK, tools=[{"type": "function", "strict": False, **tool}],
+                                reasoning={"effort": "low"}, store=False, prompt_cache_key="x")
+        self.assertEqual(self.requests, [("/v1/chat/completions", "Bearer key", {
+            "model": "vendor/model", "messages": self.TOLD, "tools": [{"type": "function", "function": tool}],
+            "reasoning_effort": "low"})])
+        self.assertEqual(items, [
+            {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": "I look.", "annotations": []}]},
+            {"type": "function_call", "call_id": "a", "name": "get_obs", "arguments": "{}"}])
+        self.assertEqual(usage, {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 80},
+                                 "output_tokens": 20, "output_tokens_details": {"reasoning_tokens": 0},
+                                 "total_tokens": 150})
+        self.assertEqual(self.ask(self.TASK, tools=[], reasoning={})[1], None)  # the vendor did not count
+        self.assertEqual(set(self.requests[1][2]), {"model", "messages"})
+
+    def test_the_conversation_goes_back_as_the_vendor_wrote_it(self):
+        signed = {"extra_content": {"google": {"thought_signature": "s1"}}}
+        calls = [self.call("get_obs", id="a", **signed), self.call("get_doc", id="b")]
+        self.answers = [self.message(content="I look.", reasoning_content="Hm.", tool_calls=calls),
+                        self.message(content=None, tool_calls=[self.call("get_doc", id="c")]),
+                        self.message(content="Done.")]
+        first, _ = self.ask(self.TASK)
+        picture = [{"type": "input_text", "text": '{"done": false}'},
+                   {"type": "input_text", "text": "Image from cam_head:"},
+                   {"type": "input_image", "image_url": "data:image/jpeg;base64,AA=="}]
+        talk = [*self.TASK, *first, {"type": "function_call_output", "call_id": "a", "output": picture},
+                {"type": "function_call_output", "call_id": "b", "output": "# Doc"}]
+        second, _ = self.ask(talk)
+        self.ask([*talk, *second, {"type": "function_call_output", "call_id": "c", "output": "# Doc"}])
+        after_two_calls = [
+            *self.TOLD,
+            {"role": "assistant", "content": "I look.", "reasoning_content": "Hm.", "tool_calls": calls},
+            {"role": "tool", "tool_call_id": "a", "content": '{"done": false}'},
+            {"role": "tool", "tool_call_id": "b", "content": "# Doc"},
+            # A tool message holds text only, and nothing may come between the two.
+            {"role": "user", "content": [{"type": "text", "text": "Image from cam_head:"},
+                                         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]},
+        ]
+        self.assertEqual(self.requests[1][2]["messages"], after_two_calls)
+        self.assertEqual(self.requests[2][2]["messages"], [
+            *after_two_calls,
+            {"role": "assistant", "content": None, "tool_calls": [self.call("get_doc", id="c")]},
+            {"role": "tool", "tool_call_id": "c", "content": "# Doc"}])
+
+    def test_calls_without_an_id_of_their_own_get_one(self):
+        calls = [self.call("get_obs", id="0"), self.call("get_doc", arguments="", id="0"), self.call("get_doc", id="")]
+        self.answers = 2 * [self.message(content=None, tool_calls=calls)]
+        items = self.ask(self.TASK)[0] + self.ask(self.TASK)[0]
+        self.assertEqual(len({item["call_id"] for item in items}), 6)
+        self.assertEqual({item["arguments"] for item in items}, {"{}"})
+
+    @unittest.skipUnless(importlib.util.find_spec("certifi"), "certifi is not installed")
+    def test_a_moved_environment_still_has_certificates(self):
+        with patch.dict(os.environ, {"SSL_CERT_FILE": "/missing", "SSL_CERT_DIR": "/missing"}):
+            self.assertTrue(chat_api._certificates().get_ca_certs())
+
+    def test_a_refusal_is_not_an_empty_answer(self):
+        self.answers = [self.message(content=None, refusal="I can't."), self.message(content=None)]
+        self.answers[1][1]["choices"][0]["finish_reason"] = "content_filter"
+        items, _ = self.ask(self.TASK)
+        self.assertEqual([item["content"][0]["text"] for item in items], ["I can't."])
+        self.assertEqual(self.ask(self.TASK), (400, {"error": {"message": "The model gave no answer: content_filter"}}))
+
+    def test_a_vendors_error_reaches_codex_with_its_status(self):
+        for status, answer, seen_status, seen in (
+                (400, {"error": {"message": "too long"}}, 400, {"error": {"message": "too long"}}),
+                (404, [{"error": {"message": "no such model"}}], 404, {"error": {"message": "no such model"}}),
+                (503, b"<html>busy", 503, {"error": {"message": "<html>busy"}}),
+                (302, {}, 302, {}),  # not followed, because the key would go along
+                (200, {"choices": []}, 502, {"choices": []})):
+            with self.subTest(status=status):
+                self.answers = [(status, answer)]
+                self.assertEqual(self.ask(self.TASK), (seen_status, seen))
+        self.answers, self.length = [(200, b"{"), (429, b"{")], 100  # the connection breaks in the middle
+        self.assertEqual([self.ask(self.TASK)[0], self.ask(self.TASK)[0]], [502, 502])
+        with ChatApi("http://127.0.0.1:9/v1", timeout_s=10) as self.address:
+            self.assertEqual(self.ask(self.TASK)[0], 502)
 
 
 if __name__ == "__main__":

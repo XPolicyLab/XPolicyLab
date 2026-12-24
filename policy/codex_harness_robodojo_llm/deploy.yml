@@ -1,10 +1,10 @@
-policy_name: Codex_Harness
+policy_name: codex_harness_robodojo_llm
 protocol: ws
 host: localhost
 port: null
 bench_name: null
 task_name: null
-# The Codex model, given as the third argument of eval.sh.
+# The third argument of eval.sh: the model's name, or a label for the results if `model` is set.
 ckpt_name: null
 env_cfg_type: null
 seed: null
@@ -14,16 +14,24 @@ eval_batch: false
 
 # The settings of the policy. This file is the only place that sets their values.
 
-# Codex's reasoning effort, such as low, medium or high. `codex debug models` lists what a model has.
+# The model's name as its API knows it. Null uses ckpt_name. RoboDojo puts ckpt_name into the
+# path of the results, so a name with a slash or a colon has to be given here. It is not checked.
+model: null
+# The reasoning effort, such as low, medium or high. For Codex's own models `codex debug models`
+# lists the values. Null sends none for another model, which may not know the setting.
 effort: medium
 
 # How Codex reaches the model:
 #   subscription  with the Codex login in auth_file
-#   api_key       with the Responses API at api_base and the key in the variable api_key_env
+#   api_key       with the API at api_base, of OpenAI or another vendor, and the key in the
+#                 variable api_key_env
 auth: subscription
 # Null uses the login of `codex login`: $CODEX_HOME/auth.json, by default ~/.codex/auth.json.
 auth_file: null
+# The API's address without its last part, /responses or /chat/completions.
 api_base: null
+# Which of OpenAI's two formats the API speaks, responses or chat (Chat Completions).
+api_format: responses
 api_key_env: OPENAI_API_KEY
 # The Codex executable.
 codex_bin: codex
@@ -32,6 +40,9 @@ codex_config: codex_config.toml
 
 # Codex's own time per episode in seconds. Tool calls, and so the simulation, do not count.
 time_limit_s: 1800
+# Seconds that one answer of a chat API may take. It comes in one piece, so a longer wait is taken
+# for a lost connection, and the request is sent again.
+chat_timeout_s: 600
 # Seconds that Codex gets after the episode to report the usage of its last request, and to exit.
 end_wait_s: 30
 # When a model request fails for good, such as at a rate limit, how often Codex is asked to go

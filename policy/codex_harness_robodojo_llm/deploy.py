@@ -30,8 +30,8 @@ def _setup(model_client):
         return case, Settings.load(case["ckpt_name"])
     except Exception as error:
         # RoboDojo would score the episode 0 on most errors, such as a timeout of the server.
-        raise ConnectionError(f"Codex_Harness cannot start: {error}") from error
+        raise ConnectionError(f"codex_harness_robodojo_llm cannot start: {error}") from error
 
 
 def eval_one_episode_batch(TASK_ENV, model_client):
-    raise NotImplementedError("Codex_Harness drives one environment; keep eval_batch: false")
+    raise NotImplementedError("codex_harness_robodojo_llm drives one environment; keep eval_batch: false")

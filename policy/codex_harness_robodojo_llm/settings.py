@@ -22,14 +22,16 @@ DEPLOY_YML = Path(__file__).with_name("deploy.yml")
 @dataclass(frozen=True)
 class Settings:
     model: str
-    effort: str
+    effort: str | None
     auth: str
     auth_file: Path
     api_base: str | None
+    api_format: str
     api_key_env: str
     codex_bin: str
     codex_config: Path
     time_limit_s: float
+    chat_timeout_s: float
     end_wait_s: float
     retries: int
     retry_wait_s: float
@@ -41,14 +43,14 @@ class Settings:
     record_dir: Path | None
 
     @classmethod
-    def load(cls, model: str) -> Settings:
-        """The settings of this machine's ``deploy.yml`` for the Codex model ``model``."""
-        return cls.from_deployment({**load_yaml(DEPLOY_YML), "ckpt_name": model})
+    def load(cls, ckpt_name: str) -> Settings:
+        """The settings of this machine's ``deploy.yml`` for an evaluation of ``ckpt_name``."""
+        return cls.from_deployment({**load_yaml(DEPLOY_YML), "ckpt_name": ckpt_name})
 
     @classmethod
     def from_deployment(cls, config: Mapping[str, Any]) -> Settings:
-        """Read the content of ``deploy.yml``, where ``ckpt_name`` names the model."""
-        names = [item.name for item in fields(cls) if item.name != "model"]
+        """Read the content of ``deploy.yml``, where ``ckpt_name`` names the model unless ``model`` does."""
+        names = [item.name for item in fields(cls)]
         missing = [name for name in names if name not in config]
         if missing:
             raise ValueError(f"deploy.yml has no {', '.join(missing)}")
@@ -61,12 +63,15 @@ class Settings:
         values["codex_config"] = Path(__file__).parent / Path(values["codex_config"]).expanduser()
         if values["record_dir"]:
             values["record_dir"] = Path(values["record_dir"]).expanduser()
-        return cls(model=config.get("ckpt_name"), **values)
+        if values["model"] is None:
+            values["model"] = config.get("ckpt_name")
+        return cls(**values)
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model:
-            raise ValueError("ckpt_name, the third argument of eval.sh, must name the Codex model")
-        kinds = {"str": (str,), "int": (int,), "float": (int, float), "bool": (bool,)}
+            raise ValueError("ckpt_name, the third argument of eval.sh, or model must name the model")
+        kinds = {"str": (str,), "str | None": (str, type(None)), "int": (int,), "float": (int, float),
+                 "bool": (bool,)}
         for item in fields(self):
             value = getattr(self, item.name)
             if item.type in kinds and type(value) not in kinds[item.type]:
@@ -80,11 +85,15 @@ class Settings:
                 raise ValueError("auth api_key needs an http(s) api_base and an api_key_env")
         elif self.auth != "subscription":
             raise ValueError("auth must be subscription or api_key")
+        if self.api_format not in ("responses", "chat"):
+            raise ValueError("api_format must be responses or chat")
+        if self.api_format == "chat" and self.auth != "api_key":
+            raise ValueError("api_format chat needs auth api_key")
         if min(self.max_steps_per_call, self.max_waypoints) < 1:
             raise ValueError("max_steps_per_call and max_waypoints must be at least 1")
         if not 1 <= self.jpeg_quality <= 100:
             raise ValueError("jpeg_quality must lie between 1 and 100")
         if not all(0 <= value < math.inf for value in (self.decimals, self.retries, self.retry_wait_s)):
             raise ValueError("decimals, retries and retry_wait_s must be finite and not negative")
-        if not all(0 < value < math.inf for value in (self.time_limit_s, self.end_wait_s)):
-            raise ValueError("time_limit_s and end_wait_s must be finite and positive")
+        if not all(0 < value < math.inf for value in (self.time_limit_s, self.chat_timeout_s, self.end_wait_s)):
+            raise ValueError("time_limit_s, chat_timeout_s and end_wait_s must be finite and positive")

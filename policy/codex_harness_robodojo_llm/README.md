@@ -1,8 +1,8 @@
-# Codex_Harness
+# codex_harness_robodojo_llm
 
 **Contributor:** WondayAI | **Paper:** Not applicable | **arXiv:** Not applicable | **Original code:** this directory
 
-[Codex](https://github.com/openai/codex) controls the robot through five tools. It plans its own trajectories from images and robot state. The policy is evaluation-only: there are no weights to download and nothing is trained. It has been run on RoboDojo with `arx_x5`, not on other benchmarks or robots.
+A language model controls the robot through five tools, with [Codex](https://github.com/openai/codex) as its agent loop. The model can be one of Codex's own or any other behind an API in OpenAI's format. It plans its own trajectories from images and robot state. The policy is evaluation-only: there are no weights to download and nothing is trained. It has been run on RoboDojo with `arx_x5`, not on other benchmarks or robots.
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
@@ -22,11 +22,11 @@ Codex decides itself when it observes and acts, so `deploy.py` differs from [dem
 | Where | What |
 | --- | --- |
 | Policy environment | XPolicyLab, which `install.sh` installs. No GPU is used. |
-| Evaluation environment | RoboDojo's own. Codex_Harness adds no Python package to it. |
+| Evaluation environment | RoboDojo's own. codex_harness_robodojo_llm adds no Python package to it. |
 | Machine of the evaluation client | The Codex CLI, and a Codex login or an API key |
 
 ```bash
-cd XPolicyLab/policy/Codex_Harness
+cd XPolicyLab/policy/codex_harness_robodojo_llm
 npm install -g @openai/codex@0.178.0   # the version that this policy was tested with
 codex login                            # or use an API key, see "Codex and model access"
 conda create -y -n codex_harness python=3.11 && conda activate codex_harness
@@ -44,12 +44,12 @@ Not applicable. Nothing is trained, so there is no `train.sh` and no training re
 ## Evaluation
 
 ```bash
-cd XPolicyLab/policy/Codex_Harness
+cd XPolicyLab/policy/codex_harness_robodojo_llm
 bash eval.sh <bench_name> <task_name> <model> <env_cfg_type> <action_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
 
-The third argument, `ckpt_name` elsewhere, is the Codex model. Codex chooses between joint and end-effector targets in each call, so `action_type` only matters to the debug client, which accepts one of them. Start there. It needs no simulator, but it calls the model for ten short episodes:
+The third argument, `ckpt_name` elsewhere, is the model's name. It is passed on as it is. Codex chooses between joint and end-effector targets in each call, so `action_type` only matters to the debug client, which accepts one of them. Start there. It needs no simulator, but it calls the model for ten short episodes:
 
 ```bash
 EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls gpt-6.3-astra arx_x5 ee 0 0 0 codex_harness RoboDojo
@@ -58,18 +58,18 @@ EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls gpt-6.3-astra arx_x5 ee 0 
 Then play one episode in RoboDojo, from its root directory:
 
 ```bash
-bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/Codex_Harness --task stack_bowls \
+bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/codex_harness_robodojo_llm --task stack_bowls \
   --ckpt gpt-6.3-astra --policy-env codex_harness --action-type ee --seed 0 --eval-num 1
 ```
 
 - **Time.** `time_limit_s` in `deploy.yml` limits Codex's own time per episode. The simulation does not count.
-- **Early finish.** When Codex calls `finish`, stops or runs out of time, the robot holds still for the remaining steps and RoboDojo scores the episode as usual. The grippers keep their last targets. The same happens when the conversation outgrows the model's context window, or when the model's API refuses it after Codex has begun to work. If the API refuses the very first request, the evaluation stops as described under Failures.
+- **Early finish.** When Codex calls `finish`, stops or runs out of time, the robot holds still for the remaining steps and RoboDojo scores the episode as usual. The grippers keep their last targets. The same happens when the conversation outgrows the model's context window, or when the model's API refuses to go on with it. If the API refuses before the robot has made a step, a setting is probably wrong, such as a model that takes no images. The evaluation then stops at once without a score.
 - **Failures.** Codex repeats a failed model request a few times. When it gives up, which at a rate limit it does at once, the policy asks it to go on with the same conversation, `retries` times and `retry_wait_s` seconds apart. After that, or when the time runs out while the model does not answer, the evaluation stops with exit status 1 and the episode is not scored. Run the same command with the same `ROBODOJO_RUN_ID` to continue after the finished episodes. The client prints that ID when it starts. Failures of the simulator are left to RoboDojo.
 - **One environment.** Keep `eval_batch: false`.
 
 ## Configuration
 
-[deploy.yml](deploy.yml) holds every setting with its value and an explanation. The evaluation client uses the copy on its own machine, because it runs Codex and holds the access to the model. In a split-machine deployment, edit it there. The policy server checks its copy and refuses a value of the wrong type or range before the simulator starts. The login, the key, the Codex executable, its settings file, the model and its effort are checked when an episode starts.
+[deploy.yml](deploy.yml) holds every setting with its value and an explanation. The evaluation client uses the copy on its own machine, because it runs Codex and holds the access to the model. In a split-machine deployment, edit it there. The policy server checks its copy and refuses a value of the wrong type or range before the simulator starts. The login, the key, the Codex executable and its settings file are checked when an episode starts, and so is the effort for one of Codex's own models with `api_format: responses`.
 
 ### Codex and model access
 
@@ -78,9 +78,32 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/Codex_Harness --tas
 | `auth` | Settings | Before the run |
 | --- | --- | --- |
 | `subscription` | `auth_file`, by default the login of `codex login` | `codex login` |
-| `api_key` | `api_base`, a Responses API, and `api_key_env`, the variable that holds the key | `export OPENAI_API_KEY=...` |
+| `api_key` | `api_base`, the API's address, `api_format`, and `api_key_env`, the variable that holds the key | `export OPENAI_API_KEY=...` |
 
-With both, the model has to be one that `codex debug models` lists. The key is only read from the environment. It is in no command line, file or record, and an `api_base` with a login or a query is refused. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. Settings for the whole machine in `/etc/codex` still do. [codex_config.toml](codex_config.toml) switches off Codex's shell, web search and other tools, the plugins of the login's account and usage reports.
+**Models of other vendors.** Any API in one of OpenAI's two formats works, if the model takes images and calls functions. Set `api_format` to the format that the API speaks:
+
+| API | `api_base` | `api_format` |
+| --- | --- | --- |
+| [DeepSeek](https://api-docs.deepseek.com/guides/responses_api) | `https://api.deepseek.com` | `responses` |
+| [Alibaba Cloud Model Studio](https://www.alibabacloud.com/help/en/model-studio/codex) | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `responses` or `chat` |
+| [Gemini](https://ai.google.dev/gemini-api/docs/openai) | `https://generativelanguage.googleapis.com/v1beta/openai` | `chat` |
+| [Claude](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) | `https://api.anthropic.com/v1` | `chat` |
+| Your own server or a gateway | its address, often ending in `/v1` | what it offers |
+
+```yaml
+model: <the model's name at that API>
+effort: null              # or a level that the model has
+auth: api_key
+api_base: https://generativelanguage.googleapis.com/v1beta/openai
+api_format: chat
+api_key_env: GEMINI_API_KEY
+```
+
+Codex itself speaks only the Responses API. For `chat`, [chat_api.py](chat_api.py) converts its requests and the answers inside the evaluation client, on a local port that is open during the episode. Images follow the tool results in a user message, because a tool message can only hold text. Fields that a vendor adds to its tool calls, such as Gemini's thought signatures, are sent back unchanged. Answers are not streamed, so a model that only streams cannot be used with `chat`, and one answer may take `chat_timeout_s` at most.
+
+`model` overrides the third argument of `eval.sh`, which is then only a label. It is needed for names with a slash or a colon, because RoboDojo puts the argument into the path of the results. The name is not checked. If the API does not know it, the first request fails and the evaluation stops without a score.
+
+The key is only read from the environment. It is in no command line, file or record, and an `api_base` with a login or a query is refused. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. Settings for the whole machine in `/etc/codex` still do. [codex_config.toml](codex_config.toml) switches off Codex's shell, web search and other tools, the plugins of the login's account and usage reports.
 
 **What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), the five tools, the task and the tool results. The task is RoboDojo's `instruction` followed by its `detailed_instruction`. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is the summary it would write when a conversation gets long. A conversation that outgrows the model's context window therefore ends the turn. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
 
@@ -130,4 +153,4 @@ Check a record before you share it. `codex_messages.jsonl` and `rollout-*.jsonl`
 
 ### Tests
 
-`tests/test_codex_harness.py` covers the tools, the turn and the failures with a scripted Codex: `python -m unittest tests.test_codex_harness` from the XPolicyLab root.
+`tests/test_codex_harness_robodojo_llm.py` covers the tools, the turn and the failures with a scripted Codex: `python -m unittest tests.test_codex_harness_robodojo_llm` from the XPolicyLab root.
