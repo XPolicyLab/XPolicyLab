@@ -4,10 +4,9 @@
 # Copied from RoboDojo: env_cfg/robot/dual_x5.yml, env_cfg/camera/camera_config.yml, and
 # robot_config.yml and X5A.urdf in Assets/Robots/x5. Change this file when RoboDojo changes those.
 #
-# The limits of joint1 to joint6 are not RoboDojo's. Its X5A.urdf and the ARX.usd that the simulator
-# loads have +-10 rad for joint1 to joint5 and +-3.14 for joint6. The limits here are those of the real
-# arm, from ARX's own X5-2025.urdf in github.com/ARXroboticsX/ARX_X5, V2.1.5. That model has the same
-# zero pose, joint directions and dimensions within 0.5 mm.
+# The limits of joint1 to joint6 are those that the simulator runs with. ARX.usd, which it loads, and
+# X5A.urdf, which its inverse kinematics uses, have the same. The real arm moves less, but RoboDojo's
+# demonstrations and its inverse kinematics go beyond that range, so it would be wrong here.
 embodiment: dual_arm
 is_mobile: false
 base_frame: env
@@ -23,27 +22,26 @@ parts:
 urdf:
   X5A.urdf:
     units: m, rad
-    note: The limits of joint1 to joint6 are those of the real arm. The simulator does not enforce them, and its
-      inverse kinematics can go beyond them.
+    note: These are the limits of the simulator. With +-10 rad, joint1 to joint5 have no effective limit.
     joints:
       - {name: joint1, type: revolute, parent: base_link, child: link1,
          origin_xyz: [0.0, 0.0, 0.0605], origin_rpy: [0.0, 0.0, 0.0],
-         axis: [0.0, 0.0, 1.0], limit: [-2.094395, 3.1416]}
+         axis: [0.0, 0.0, 1.0], limit: [-10.0, 10.0]}
       - {name: joint2, type: revolute, parent: link1, child: link2,
          origin_xyz: [0.02, 0.0, 0.04], origin_rpy: [0.0, 0.0, 0.0],
-         axis: [0.0, 1.0, 0.0], limit: [0.0, 3.665]}
+         axis: [0.0, 1.0, 0.0], limit: [-10.0, 10.0]}
       - {name: joint3, type: revolute, parent: link2, child: link3,
          origin_xyz: [-0.264, 0.0, 0.0], origin_rpy: [3.1416, 0.0, 0.0],
-         axis: [0.0, 1.0, 0.0], limit: [0.0, 3.141593]}
+         axis: [0.0, 1.0, 0.0], limit: [-10.0, 10.0]}
       - {name: joint4, type: revolute, parent: link3, child: link4,
          origin_xyz: [0.245, 0.0, -0.056], origin_rpy: [0.0, 0.0, 0.0],
-         axis: [0.0, 1.0, 0.0], limit: [-1.571, 1.571]}
+         axis: [0.0, 1.0, 0.0], limit: [-10.0, 10.0]}
       - {name: joint5, type: revolute, parent: link4, child: link5,
          origin_xyz: [0.06775, 0.0005, -0.0865], origin_rpy: [0.0, 0.0, 0.0],
-         axis: [0.0, 0.0, 1.0], limit: [-1.571, 1.571]}
+         axis: [0.0, 0.0, 1.0], limit: [-10.0, 10.0]}
       - {name: joint6, type: revolute, parent: link5, child: link6,
          origin_xyz: [0.02895, 0.0, 0.0865], origin_rpy: [-3.1416, 0.0, 0.0],
-         axis: [1.0, 0.0, 0.0], limit: [-2.094395, 2.094]}
+         axis: [1.0, 0.0, 0.0], limit: [-3.14, 3.14]}
       - {name: hand_to_camera_mount, type: fixed, parent: link6, child: camera_base,
          origin_xyz: [0.057, 0.0, 0.0], origin_rpy: [0.0, 0.0, -3.1416]}
       - {name: camera_joint, type: fixed, parent: camera_base, child: camera,

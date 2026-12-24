@@ -24,6 +24,7 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 import urllib.request
+from xml.etree import ElementTree
 
 import numpy as np
 import yaml
@@ -263,9 +264,7 @@ class ToolTests(unittest.TestCase):
             "name": "joint7", "type": "prismatic", "parent": "link6", "child": "link7",
             "origin_xyz": [0.0866, 0.0249, -0.0002], "origin_rpy": [0.0, 0.0, 0.0],
             "axis": [0.0, 1.0, 0.0], "limit": [0.0, 0.044]})
-        self.assertIn("does not enforce", robot["urdf"]["X5A.urdf"]["note"])
-        self.assertEqual([joints[f"joint{i}"]["limit"] for i in range(1, 7)], [
-            [-2.0944, 3.1416], [0.0, 3.665], [0.0, 3.1416], [-1.571, 1.571], [-1.571, 1.571], [-2.0944, 2.094]])
+        self.assertIn("no effective limit", robot["urdf"]["X5A.urdf"]["note"])
         named = {name for part in robot["parts"].values() for name in part["joint_names"]}
         self.assertLessEqual(named, set(joints))
         observed, images = tools.call("get_obs", {})
@@ -368,6 +367,15 @@ class ToolTests(unittest.TestCase):
                   for path in tasks.glob("*.py") if path.stem != "__init__"}
         table = yaml.safe_load(environment.STEP_LIMITS.read_text())["RoboDojo"]
         self.assertEqual({task: [str(limit)] for task, limit in table.items()}, limits)
+
+    def test_the_joint_limits_are_those_of_robodojo(self):
+        urdf = POLICY.parents[2] / "Assets" / "Robots" / "x5" / "X5A.urdf"
+        if not urdf.is_file():
+            self.skipTest("XPolicyLab is not inside a RoboDojo with its assets")
+        limits = {joint.get("name"): [float(joint.find("limit").get(end)) for end in ("lower", "upper")]
+                  for joint in ElementTree.parse(urdf).getroot().iter("joint") if joint.find("limit") is not None}
+        known = environment.load_robot(config())["urdf"]["X5A.urdf"]["joints"]
+        self.assertEqual({joint["name"]: joint["limit"] for joint in known if "limit" in joint}, limits)
 
     def test_the_episode_ends_at_the_step_budget_or_at_success(self):
         for robot, steps in ((Robot(), 4), (Robot(success_at=4, ends_after=9), 4)):
