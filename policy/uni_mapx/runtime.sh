@@ -1,5 +1,5 @@
 # Shared by the installer and the policy launcher. No network access at launch.
-UNI_MAPX_REV=bf4cbc2946246e2315e5bac32f9c3731fa24e80b
+UNI_MAPX_REV=a5d34a1daf86a85975b7449585536c23645b7920
 export UNI_MAPX_ROOT="${UNI_MAPX_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/uni-mapx/$UNI_MAPX_REV}"
 
 check_uni_mapx_runtime() {

@@ -2,7 +2,7 @@
 
 **Contributor:** Zhejiang University, UniX AI and Yale University | **Paper:** [Uni-MapX: Metric Point Clouds as Shared State for Robot-Use Agents](https://github.com/zhaolin-Sun-AI/Uni-MapX/blob/main/paper.pdf) | **arXiv:** [2612.22483](https://arxiv.org/abs/2612.22483) | **Original code:** [Uni-MapX](https://github.com/zhaolin-Sun-AI/Uni-MapX)
 
-Uni-MapX builds a metric map from wrist-camera motion and shares it between the planner and controller. This evaluation-only adapter supports RoboDojo simulation on `arx_x5` with `joint` actions and one environment per server. It uses the [pinned upstream runtime](https://github.com/zhaolin-Sun-AI/Uni-MapX/tree/bf4cbc2946246e2315e5bac32f9c3731fa24e80b) for the episode notebook, geometry, control and planner gateways.
+Uni-MapX builds a metric map from wrist-camera motion and shares it between the planner and controller. This evaluation-only adapter supports RoboDojo simulation on `arx_x5` with `joint` actions and one environment per server. It uses the [pinned upstream runtime](https://github.com/zhaolin-Sun-AI/Uni-MapX/tree/a5d34a1daf86a85975b7449585536c23645b7920) for the episode notebook, geometry, control and planner gateways.
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
