@@ -12,7 +12,8 @@ tasks reachable.
 
 Shared conventions — argument meanings, checkpoint naming, split-machine
 deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md).
-Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard)
+(full 42-task × 3-seed breakdown: [EVAL_RESULTS.md](EVAL_RESULTS.md)).
 
 The adapter, the deployment loop, the checkpoint export, the training recipe and
 the base model our checkpoint was fine-tuned from are all published — here, in
@@ -29,7 +30,7 @@ branch, pinned to the commit the published numbers were produced with:
 
 ```bash
 git clone -b starrick/robodojo-serving https://github.com/StarrickLiu/wall-x.git <bench_root>/wall-x
-git -C <bench_root>/wall-x checkout 39fa65b9c9e95b0316db0fc9dbe41211e3a0d4cc
+git -C <bench_root>/wall-x checkout 2a9f0c5b36cbd5a13924311d9fa282ac690516a2
 cd XPolicyLab/policy/WallX
 WALLX_REPO=<bench_root>/wall-x bash install.sh
 conda activate <policy_env>
@@ -48,7 +49,7 @@ sibling of the XPolicyLab checkout). Install the wall-x dependencies from its
 
 | Package | Version |
 | --- | --- |
-| wall-x | `39fa65b` (StarrickLiu/wall-x `starrick/robodojo-serving`, X-Square-Robot/wall-x#128) |
+| wall-x | `2a9f0c5` (StarrickLiu/wall-x `starrick/robodojo-serving`, X-Square-Robot/wall-x#128) |
 | torch | 2.10.0 (CUDA 12.8) |
 | transformers | 5.2.0 |
 | flash-linear-attention | **0.4.2** — 0.5.2 changes the gated-delta kernel numerics |
@@ -228,9 +229,10 @@ which is missing.
 They are the recipe. They are not a bit-exact reproduction of the leaderboard
 run, and the differences are these — all of them, as far as we know:
 
-1. **`data.memory.short_term`** is `0` here. The published run enabled recent
-   head-camera frames for the conveyor task only; the configs do not carry
-   per-task overrides.
+1. **`data.memory.short_term`** is `0` in the standalone example training
+   configs. At serving time, Unified VQA dynamically predicts whether to include
+   recent short-term head-camera frames (`recent` vs `current`) from the
+   observations alone, with zero per-task overrides.
 2. **Attention kernel.** The published run used a masked-attention kernel that
    is not one of this package's dependencies. These configs use `sdpa`, which
    is numerically equivalent but slower.
@@ -274,11 +276,13 @@ unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine
 deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow
 the [Deployment Flow](../../README.md#-deployment-flow).
 
-A full benchmark run uses RoboDojo's own client against one long-lived server:
-start the server once, then point `bash scripts/robodojo.sh client` (single task
-or batch mode) at it. One server on one GPU kept up with six simulator
-processes at `num_envs: 10` in our run; the simulator, not the policy, is the
-bottleneck.
+For single-evaluation runs via `setup_eval_policy_server.sh`, XPolicyLab's
+policy server accepts one evaluation connection at a time. For multi-process
+full-benchmark throughput (e.g. running multiple RoboDojo simulator workers
+against one long-lived GPU server), start `wall-x`'s own multi-client server
+(`python -m wall_x.serving.robodojo.serve`) and point RoboDojo's client
+(`bash scripts/robodojo.sh client`) at it; in our 3-seed evaluation one server
+GPU kept up with six or more simulator processes at `num_envs: 10`.
 
 Supported `env_cfg_type`: `arx_x5` (dual arm, EE-pose robot). Supported
 `action_type`: `ee` — the checkpoint predicts native EE poses and gripper states,
@@ -296,7 +300,8 @@ so a `joint` run is rejected at startup.
 | `image_resize` | `serving` | `serving` reproduces the two-stage resize the checkpoint was evaluated with; `training` is the single-resize data-pipeline path |
 | `action_chunk_length` | `32` | actions returned per request |
 | `replan_steps` | `16` | actions the simulator executes before the next request |
-| `capacity` / `num_candidates` / `select_stride` | `22` / `16` / `48` | keyframe memory geometry (`null` keeps the checkpoint's value) |
+| `capacity` / `window` / `num_candidates` / `select_stride` / `write_tail` | `22` / `null` / `null` / `null` / `null` | keyframe memory geometry (`null` keeps the checkpoint's value; if lowering `window` below the checkpoint's `select_stride`, also set `select_stride` and `write_tail` `<= window`) |
+| `ws_ping_interval_s` / `ws_ping_timeout_s` | `null` / `null` | WebSocket keepalive timers (`null` disables pings during batched inference) |
 
 Both the server and the environment-side loop read `action_chunk_length` and
 `replan_steps` from this file, so change them here rather than with launch-time
@@ -321,12 +326,17 @@ because the selection pass needs the raw pixels of the frames it chooses between
 and the server must not accumulate per-episode video across a parallel
 evaluation. Each request therefore carries `kfmem_client_state_v1`: the frame ids
 retained so far, the selection counters, the CUDA RNG state and the raw head frames
-the server will read. The first request of an episode sends the whole sliding
-window (60 frames) plus `kfmem_history`; its response includes a `ring_plan`, after
-which the client sends only the current frame and, every `select_stride` frames,
-the selection candidates (about 1 frame per request instead of ~77). The server
-recomputes which frames it reads and rejects a request missing any of them, so the
-model inputs are the same as with the full window.
+the server will read (zero `task_id` branching anywhere). On the first request
+(`t = 0`), the client sends ring `[0]` (with empty `kfmem_history`); the server
+runs its read-only unified VQA bootstrap and returns a dynamic `ring_plan`,
+`stm_frames` (`0` for `current` or `2` for `recent`), `mem_boxes`, and optional
+`obs_horizon`. On all subsequent requests (`t > 0`), the client echoes those
+fields and sends `ring_sparse: true` containing only the frames the server reads
+(the current frame, short-term tap frames when `stm_frames > 0`, selection
+candidates every `select_stride` frames, and optional `state_ring` when state
+history is enabled). The server recomputes which frames it reads and rejects a
+request missing any of them, so the model inputs are identical to sending the
+full window.
 
 The server answers with the action chunk plus the updated memory state, which the
 client adopts before the next request. Both sides validate causality (memory ids
@@ -337,8 +347,6 @@ get alone.
 
 ### Known limitations
 
-* Selection passes still run one request at a time inside a batch; only the
-  flow-action pass is batched (requests with the same prompt layout share a forward).
 * Batched and single requests agree only to bf16 batch-reduction precision
   (≈1e-3 in action space), so `num_envs` changes individual rollouts, not the
   policy.
