@@ -116,7 +116,7 @@ The key is only read from the environment. It is in no command line, file or rec
 | Tool | What Codex gets |
 | --- | --- |
 | `get_doc()` | The task, the control rate and step budget, every state, camera and action field with its shape, unit and frame, and where the arms and the head camera are mounted. |
-| `get_robot_description()` | The robot's parts with their joints and links, the joints of its URDF (parent, child, origin, axis and limits), the cameras' mount links, and the joint or link that each component of a field belongs to. |
+| `get_robot_description()` | The robot's parts with their joints and links, the joints of its URDF (parent, child, origin, axis and limits), the fingertips, the cameras' mount links, and the joint or link that each component of a field belongs to. |
 | `get_obs(cameras)` | RGB images of the chosen cameras, by default all, the robot state, and the steps used and remaining. Does not advance the simulation. |
 | `take_action(waypoints, get_obs)` | Runs a list of waypoints. Each has an `action`, `{part: {field: [numbers]}}`, and the `steps` for which it is held. Returns the state after the last step, the steps used and remaining, and images if `get_obs` is given. |
 | `finish(status, summary)` | Ends Codex's turn with `done` or `give_up`. |
@@ -135,7 +135,7 @@ Codex plans with the step limit. It gets no score, success flag, task name, seed
 | `action_type` of the debug client | The one kind of action that it takes |
 | `env_seeds`, `save_dir` | The record on disk: which layout it was, and where it goes. Codex never gets them. |
 
-What `get_doc` and `get_robot_description` say about the robot and the cameras comes from [robots/RoboDojo_arx_x5.yml](robots/RoboDojo_arx_x5.yml): joint and link names, field sizes, the joints of the URDF, and where the arms and cameras are mounted. These facts are the same in every task. The file is copied from RoboDojo's configuration and names its sources. The joint limits are those that the simulator runs with, ±10 rad for the first five joints of an arm. The real arm moves less. Another robot needs its own `robots/<bench_name>_<env_cfg_type>.yml`.
+What `get_doc` and `get_robot_description` say about the robot and the cameras comes from [robots/RoboDojo_arx_x5.yml](robots/RoboDojo_arx_x5.yml): joint and link names, field sizes, the joints of the URDF, the fingertips, and where the arms and cameras are mounted. These facts are the same in every task. The file is copied from RoboDojo's configuration and names its sources. The fingertips are measured on the finger meshes of the URDF, because its joints end at the root of a finger, 71 mm behind the tip. The joint limits are those that the simulator runs with, ±10 rad for the first five joints of an arm. The real arm moves less. Another robot needs its own `robots/<bench_name>_<env_cfg_type>.yml`.
 
 The step limit that Codex is told is the task's number in [step_limits.yml](step_limits.yml), times `step_limit_scale` in `deploy.yml`, which is 2. The file is copied from RoboDojo as well, and a new task has to be added there. RoboDojo is what ends an episode, so it has to apply the same `step_limit_scale` to the `step_lim` of the task. A RoboDojo that does not read this setting still ends the episode at the unscaled limit. Set the scale to 1 there. When the robot or the task is missing, the policy server stops before the simulator starts. The debug client ends every episode after 20 steps, whatever limit the model was told.
 
