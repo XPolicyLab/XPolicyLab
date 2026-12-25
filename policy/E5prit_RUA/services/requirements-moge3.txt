@@ -1,0 +1,25 @@
+# MoGe-3 local HTTP service dependencies (services/moge3_service.py)
+# Tested environment: Python 3.12 + CUDA 12.8
+#   torch==2.10.0+cu128
+#   torchvision==0.25.0+cu128
+# Can co-reside in the SAM 3.1 Python environment when MoGe is installed with --no-deps
+# or loaded at runtime via MOGE_SRC / --moge-src (keeping numpy<2 compatible with sam3).
+#
+# Upstream repositories expected by MoGe-3 (either installed --no-deps or placed under
+# MOGE_SRC as MoGe/, utils3d/, FlexGEMM/):
+#   - https://github.com/microsoft/MoGe
+#   - https://github.com/EasternJournalist/utils3d-moge @ 62f09d58509485564e24d5d9f6aac9ee9ebc0c37
+#   - https://github.com/JeffreyXiang/FlexGEMM @ b2fadb29d41846c7981ade6801ffc689fae119cf
+
+numpy>=1.26,<2
+pillow>=10.0
+opencv-python-headless>=4.8,<4.12
+scipy>=1.11,<1.16
+einops>=0.8
+trimesh>=4.11
+matplotlib>=3.8,<3.10
+contourpy>=1.0.1,<1.4
+click>=8.1
+requests>=2.31
+tqdm
+huggingface-hub>=0.24

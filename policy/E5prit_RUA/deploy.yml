@@ -1,0 +1,66 @@
+policy_name: E5prit_RUA
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: arx_x5
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+
+# WebSocket & agent keepalive settings
+ws_ping_interval_s: 20.0
+ws_ping_timeout_s: 20.0
+ws_keepalive_s: 15.0
+
+# Agent & critic configuration
+agent:
+  model: "gpt-6.3-astra"
+  effort: xhigh
+  binary: codex
+  codex_home_source: null
+  tool_timeout_sec: 10800
+  extra_args:
+    - "-c"
+    - "model_context_window=272000"
+    - "-c"
+    - "model_auto_compact_token_limit=210000"
+    - "-c"
+    - "tool_output_token_limit=16000"
+    - "-c"
+    - "check_for_update_on_startup=false"
+  isolation:
+    kind: host
+
+critic:
+  enabled: true
+  model: "gpt-6.3-astra"
+  effort: high
+  timeout_sec: 300.0
+
+limits:
+  wall_seconds: 10800.0
+  max_executions: 240
+  max_task_decisions: 400
+  max_resumes: 8
+
+# Local perception services (multipart HTTP protocol aligned with core/vision/http_clients.py)
+perception:
+  depth: service
+  sam3_url: "http://127.0.0.1:8035"
+  depth_url: "http://127.0.0.1:8034"
+  # null auto-discovers weights/preview_videos when present; override via E5PRIT_RUA_DEMO_VIDEO_ROOT ("none" disables).
+  demo_video_root: null
+
+# Local 4D-WAM action service (JSON HTTP protocol aligned with core/link/wam_client.py)
+wam4d:
+  enabled: true
+  url: "http://127.0.0.1:8036"
+  timeout_s: 8.0
+  budget_s: 45.0
+  max_joint_delta_rad: 0.5
+  min_clearance_m: 0.002
+  stall_frames: 3

@@ -1,0 +1,10 @@
+numpy>=1.26,<2
+pillow>=10.0
+pyyaml>=6.0
+opencv-python-headless>=4.8,<4.12
+h5py>=3.8
+websockets>=14.0
+msgpack>=1.0.8
+msgpack-numpy>=0.4.8
+pydantic>=2.5
+huggingface-hub>=0.24
