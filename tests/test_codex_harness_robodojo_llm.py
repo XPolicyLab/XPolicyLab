@@ -252,7 +252,8 @@ class ToolTests(unittest.TestCase):
                      "| `left_arm` | arm | [joint1, joint2, joint3, joint4, joint5, joint6] | base_link "
                      "| [-0.3, -0.45, 0.765] | link6 |",
                      "+x points to the robot's right", "`get_robot_description` returns the joints of the URDF",
-                     "`fingertips` has the tip of each finger in the frame of its link"):
+                     "`fingertips` has the tip of each finger in the frame of its link",
+                     "x right, y down, z forward"):
             self.assertIn(text, doc)
         self.assertEqual(images, {})
         robot, _ = tools.call("get_robot_description", {})
@@ -269,6 +270,12 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(robot["urdf"]["X5A.urdf"]["fingertips"],
                          {"link7": [0.071, -0.0245, 0.0001], "link8": [0.071, 0.0245, 0.0001]})
         self.assertIn("no effective limit", robot["urdf"]["X5A.urdf"]["note"])
+        self.assertEqual({name: camera.get("reference_link") for name, camera in robot["calibration"].items()},
+                         {"cam_head": None, "cam_left_wrist": "link6", "cam_right_wrist": "link6"})
+        for name, camera in robot["calibration"].items():
+            pose = np.array(camera["extrinsics"])
+            np.testing.assert_allclose(pose[:3, :3] @ pose[:3, :3].T, np.eye(3), atol=1e-3)
+            self.assertAlmostEqual(np.linalg.det(pose), 1.0, places=3)
         named = {name for part in robot["parts"].values() for name in part["joint_names"]}
         self.assertLessEqual(named, set(joints))
         observed, images = tools.call("get_obs", {})
@@ -394,6 +401,51 @@ class ToolTests(unittest.TestCase):
             # link7 closes towards -y and link8 towards +y.
             inner = low[1] if link == "link7" else high[1]
             np.testing.assert_allclose(tip, [high[0], inner, (low[2] + high[2]) / 2], atol=1e-4)
+
+    def test_the_calibration_is_that_of_robodojos_cameras(self):
+        root = POLICY.parents[2]
+        x5 = root / "Assets" / "Robots" / "x5"
+        if not x5.is_dir():
+            self.skipTest("XPolicyLab is not inside a RoboDojo with its assets")
+
+        def turn(axis, angle):
+            """The rotation by ``angle`` rad about one axis."""
+            (a, b), matrix = [i for i in range(3) if i != axis], np.eye(4)
+            matrix[a, a] = matrix[b, b] = np.cos(angle)
+            matrix[a, b], matrix[b, a] = -np.sin(angle), np.sin(angle)
+            return matrix if axis != 1 else matrix.T
+
+        def shift(position):
+            matrix = np.eye(4)
+            matrix[:3, 3] = position
+            return matrix
+
+        def mount(camera):
+            """The pose of a camera on its link, with the axes of OpenCV instead of those of USD."""
+            x, y, z = np.radians(camera["ori"])
+            return shift(camera["pos"]) @ turn(0, x) @ turn(1, y) @ turn(2, z) @ np.diag([1, -1, -1, 1])
+
+        # From link6 along the two fixed joints of the URDF to the link that carries the camera.
+        link = np.eye(4)
+        joints = {joint.get("name"): joint.find("origin") for joint in ElementTree.parse(x5 / "X5A.urdf").iter("joint")}
+        for name in ("hand_to_camera_mount", "camera_joint"):
+            position, (roll, pitch, yaw) = ([float(number) for number in joints[name].get(key).split()]
+                                            for key in ("xyz", "rpy"))
+            link = link @ shift(position) @ turn(2, yaw) @ turn(1, pitch) @ turn(0, roll)
+        head = yaml.safe_load((root / "env_cfg" / "camera" / "camera_config.yml").read_text())["cam_head"]["camera"]
+        [wrist] = yaml.safe_load((x5 / "robot_config.yml").read_text())["camera"]
+        spec = importlib.util.spec_from_file_location("cameras", root / "env_cfg" / "camera" / "template.py")
+        spec.loader.exec_module(cameras := importlib.util.module_from_spec(spec))
+        for names, camera, pose in ((["cam_head"], head, mount(head)),
+                                    (["cam_left_wrist", "cam_right_wrist"], wrist, link @ mount(wrist))):
+            lens = getattr(cameras, camera["type"].upper())
+            width, height = lens["resolution"]
+            focal = width * lens["focal_length"] / lens["horizontal_aperture"]
+            for name in names:
+                known = environment.load_robot(config())["calibration"][name]
+                np.testing.assert_allclose(known["extrinsics"], pose, atol=1e-4)
+                np.testing.assert_allclose(
+                    known["intrinsics"], [[focal, 0, width / 2], [0, focal, height / 2], [0, 0, 1]], atol=1e-3)
 
     def test_the_episode_ends_at_the_step_budget_or_at_success(self):
         for robot, steps in ((Robot(), 4), (Robot(success_at=4, ends_after=9), 4)):

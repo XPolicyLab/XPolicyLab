@@ -177,14 +177,19 @@ class Environment:
                     for name, part in robot["parts"].items()]),
             "`get_robot_description` returns the joints of the URDF, which also show where the fingers and the "
             "wrist camera sit relative to the EE link. The origin of a finger's joint is near the root of the "
-            "finger. `fingertips` has the tip of each finger in the frame of its link.",
+            "finger. `fingertips` has the tip of each finger in the frame of its link. The joints of the wrist "
+            "camera end at its housing. `calibration` has where each camera is and which way it looks.",
             *(f"`{name}` is nominally at {camera['pos']} m in `env`, with XYZ Euler angles "
               f"{camera['ori']} degrees in the USD mount convention."
               for name, camera in self._robot["camera_poses"].items()),
             "## Conventions",
-            "- A pose is `[x, y, z, qw, qx, qy, qz]` with the position in m, in `env`, the fixed origin "
-            "of the scene. `ee_pose` is the pose of the EE link.\n"
-            "- The opening of a gripper is 0 when closed and 1 when fully open.",
+            "- `ee_pose` is the pose of the EE link, `[x, y, z, qw, qx, qy, qz]` with the position in m, in "
+            "`env`, the fixed origin of the scene.\n"
+            "- The opening of a gripper is 0 when closed and 1 when fully open.\n"
+            "- `calibration` has the 3x3 pinhole matrix `intrinsics` of each camera in pixels, and `extrinsics`, "
+            "the camera's pose as a 4x4 matrix with the axes of OpenCV: x right, y down, z forward. The pose is in "
+            "`env`, or in the frame of `reference_link` if the camera has one. For a wrist camera that is the link "
+            "of its own arm.",
             NOTES.get(self._case.get("bench_name"), ""),
             "## Instruction",
             self.task,
