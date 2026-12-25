@@ -81,7 +81,7 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
                 "links, camera mount links, and the joint or link each state and action "
                 "component belongs to. `urdf` holds the joints of each arm's URDF, with the gripper "
                 "and the wrist camera: the links they connect, the origin in the parent link, the "
-                "axis and the limits."
+                "axis and the limits. It also holds the fingertips, each in the frame of its finger's link."
             ),
             "inputSchema": empty,
         },

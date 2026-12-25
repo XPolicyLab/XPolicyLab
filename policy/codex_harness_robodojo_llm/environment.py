@@ -176,7 +176,8 @@ class Environment:
                                     ("kind", "joint_names", "base_link", "base_position", "ee_link")))
                     for name, part in robot["parts"].items()]),
             "`get_robot_description` returns the joints of the URDF, which also show where the fingers and the "
-            "wrist camera sit relative to the EE link.",
+            "wrist camera sit relative to the EE link. The origin of a finger's joint is near the root of the "
+            "finger. `fingertips` has the tip of each finger in the frame of its link.",
             *(f"`{name}` is nominally at {camera['pos']} m in `env`, with XYZ Euler angles "
               f"{camera['ori']} degrees in the USD mount convention."
               for name, camera in self._robot["camera_poses"].items()),

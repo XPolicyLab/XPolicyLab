@@ -3,6 +3,7 @@
 #
 # Copied from RoboDojo: env_cfg/robot/dual_x5.yml, env_cfg/camera/camera_config.yml, and
 # robot_config.yml and X5A.urdf in Assets/Robots/x5. Change this file when RoboDojo changes those.
+# `fingertips` is measured on the finger meshes that X5A.urdf names, meshes/link7.STL and link8.STL.
 #
 # The limits of joint1 to joint6 are those that the simulator runs with. ARX.usd, which it loads, and
 # X5A.urdf, which its inverse kinematics uses, have the same. The real arm moves less, but RoboDojo's
@@ -52,6 +53,10 @@ urdf:
       - {name: joint8, type: prismatic, parent: link6, child: link8,
          origin_xyz: [0.08657, -0.0249, -0.00024366], origin_rpy: [0.0, 0.0, 0.0],
          axis: [0.0, -1.0, 0.0], limit: [0.0, 0.044]}
+    # The middle of each finger's front edge, on the face towards the other finger.
+    fingertips:
+      link7: [0.071, -0.0245, 0.0001]
+      link8: [0.071, 0.0245, 0.0001]
 # The link that carries each wrist camera.
 camera_links: {cam_left_wrist: camera, cam_right_wrist: camera}
 # The other cameras: the position in m in `env`, and XYZ Euler angles in degrees.
