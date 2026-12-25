@@ -144,7 +144,14 @@ class SandboxedShell:
             if parent and not any(_under(parent, m) for m in mounted):
                 ro_bind(parent)
 
-        args.extend(["--ro-bind", str(folder), "/work", "--chdir", "/work"])
+        args.extend([
+            "--ro-bind", str(folder), "/work",
+            "--chdir", "/work",
+            # bwrap's implicit root tmpfs and --dev tmpfs (which holds /dev/shm) are writable
+            # unless remounted read-only; character devices like /dev/null stay usable.
+            "--remount-ro", "/",
+            "--remount-ro", "/dev",
+        ])
         return cls(bwrap, args, folder)
 
     def exec_argv(self, argv: list[str], timeout_s: float) -> dict[str, Any]:
@@ -153,6 +160,9 @@ class SandboxedShell:
         proc = subprocess.Popen(
             cmd,
             cwd=self._cwd,
+            # Strip host env from bwrap itself too: inside --unshare-all + --proc /proc,
+            # bwrap stays PID 1, so inheriting os.environ would expose secrets via /proc/1/environ.
+            env={},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

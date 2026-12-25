@@ -514,7 +514,7 @@ def run_turn(
                     resume_session=session_id if retries > 0 else None,
                 )
                 attempt_usage_by_msg = {}
-                seen_blocks: set[tuple[str, int]] = set()
+                seen_blocks: set[tuple[str, str, str]] = set()
                 result_message: dict[str, Any] | None = None
                 returncode: int | None = None
                 wind_down: float | None = None
@@ -613,19 +613,24 @@ def run_turn(
                                     if attempt_usage_by_msg.get(msg_id) != body["usage"]:
                                         attempt_usage_by_msg[msg_id] = dict(body["usage"])
                                         usage_updates += 1
-                                for idx, block in enumerate(body.get("content") or []):
+                                for block in body.get("content") or []:
                                     if not isinstance(block, dict):
                                         continue
-                                    key = (msg_id, idx) if msg_id else None
-                                    if key is not None and key in seen_blocks:
-                                        continue
-                                    if key is not None:
-                                        seen_blocks.add(key)
                                     btype = block.get("type")
                                     if btype == "thinking" and block.get("thinking"):
-                                        said("reasoning", str(block["thinking"]))
+                                        text = str(block["thinking"])
+                                        kind_name = "reasoning"
                                     elif btype == "text" and block.get("text"):
-                                        said("message", str(block["text"]))
+                                        text = str(block["text"])
+                                        kind_name = "message"
+                                    else:
+                                        continue
+                                    key = (msg_id, btype, text) if msg_id else None
+                                    if key is not None:
+                                        if key in seen_blocks:
+                                            continue
+                                        seen_blocks.add(key)
+                                    said(kind_name, text)
                             elif msg_type == "result":
                                 result_message = msg
                                 if isinstance(msg.get("usage"), dict):

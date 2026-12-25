@@ -807,6 +807,34 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "python3 with NumPy.*No module"):
             shell.check(lambda params: broken, [secret], wanted)
 
+    def test_sandboxed_shell_remounts_readonly_and_clears_bwrap_parent_env(self):
+        wanted = SimpleNamespace(shell_python=sys.executable, time_limit_s=60)
+        with patch.object(shell.shutil, "which", return_value="/usr/bin/bwrap"), \
+                patch.object(shell, "_output", return_value=json.dumps([sys.prefix, sys.base_prefix])):
+            box = shell.SandboxedShell.create(self.work, wanted)
+        pairs = list(zip(box._prefix_args, box._prefix_args[1:]))
+        self.assertIn(("--remount-ro", "/"), pairs)
+        self.assertIn(("--remount-ro", "/dev"), pairs)
+
+        captured = {}
+
+        class FakeProc:
+            pid = 99999
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                return ("ok\n", "")
+
+        def fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return FakeProc()
+
+        with patch.object(shell.subprocess, "Popen", side_effect=fake_popen):
+            out = box.exec_argv(["python3", "-c", "print('ok')"], 10.0)
+        self.assertEqual(out["exitCode"], 0)
+        self.assertEqual(captured["kwargs"].get("env"), {})
+
     def test_a_conversation_is_summarized_only_when_asked(self):
         self.script({"tool": "get_obs", "compact": True}, FINISH)
         report = self.play(auto_compact_tokens=150_000)
@@ -842,9 +870,26 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual([action["left_ee_joint_state"] for action in self.robot.actions], 4 * [[1.0]])
 
     def test_an_episode_that_claude_leaves_without_finish_is_completed(self):
-        self.script({"tool": "get_obs"})
+        self.script(
+            {
+                "sends": [
+                    {
+                        "type": "assistant",
+                        "uuid": "u-think",
+                        "message": {"id": "msg-shared", "content": [{"type": "thinking", "thinking": ""}]},
+                    },
+                    {
+                        "type": "assistant",
+                        "uuid": "u-text",
+                        "message": {"id": "msg-shared", "content": [{"type": "text", "text": "No task given."}]},
+                    },
+                ],
+                "tool": "get_obs",
+            }
+        )
         report = self.play()
         self.assertEqual((report["stop_reason"], report["finish"]), ("model_stopped", None))
+        self.assertIn("No task given.", (self.folder / "transcript.md").read_text())
 
     def test_a_claude_that_hangs_ends_the_turn_at_the_time_limit(self):
         self.script({"tool": "get_obs", "stall": True})
