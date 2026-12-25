@@ -1,0 +1,17 @@
+policy_name: Mona
+protocol: ws
+host: localhost
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+gpu_id: null
+eval_batch: true
+action_type: ee
+model_dir: null
+action_length: 15
+vlm_processor_path: Qwen/Qwen3-VL-4B-Instruct
+default_prompt: Perform the instructed bimanual manipulation task.
+processor_revision: ebb281ec70b05090aa6165b016eac8ec08e71b17
+port: 6000
