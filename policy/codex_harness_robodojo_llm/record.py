@@ -2,9 +2,9 @@
 
 ``calls.jsonl`` has every tool call with its result, and the images Codex saw
 are next to it. ``transcript.md`` shows the same episode for reading: what the
-model thought and said, each tool call with its result and the images. Both are
-written while the episode runs, so they can be followed with ``tail -f`` and are
-there after a crash.
+model thought and said, each tool call with its result, each shell command with
+its output, and the images. Both are written while the episode runs, so they can
+be followed with ``tail -f`` and are there after a crash.
 """
 
 from __future__ import annotations
@@ -28,10 +28,16 @@ class Transcript:
         self._write(f"# {folder.name}", quoted)
 
     def said(self, kind: str, text: str) -> None:
-        """Add what ``run_turn`` hands over: a ``message`` of Codex, its ``reasoning`` or a ``compaction``."""
+        """Add what ``run_turn`` hands over: a ``message`` of Codex, its ``reasoning``, a ``command``,
+        its ``output`` or a ``compaction``."""
         speaker = {"reasoning": "Reasoning", "reasoning_summary": "Reasoning, summarized",
+                   "command": "Shell command", "output": "Shell output",
                    "compaction": "Compaction"}.get(kind, "Codex")
-        self._write(f"**{speaker}** ({self._now()}): {text.strip()}")
+        head = f"**{speaker}** ({self._now()}):"
+        if kind in ("command", "output"):
+            self._write(head, _fenced(text.strip()))
+        else:
+            self._write(f"{head} {text.strip()}")
 
     def calling(self, number: int, name: str, arguments: Any) -> None:
         """Add a tool call before it runs."""
@@ -119,7 +125,14 @@ def _block(data: Any) -> str:
             lines += [f"{key}[{number}]: {_json(item)}" for number, item in enumerate(value)]
         else:
             lines.append(f"{key}: {_json(value)}" if key else _json(value))
-    return "\n".join(["```text", *lines, "```"])
+    return _fenced("\n".join(lines))
+
+
+def _fenced(text: str) -> str:
+    fence = "```"
+    while fence in text:
+        fence += "`"
+    return f"{fence}text\n{text}\n{fence}"
 
 
 def _json(value: Any) -> str:

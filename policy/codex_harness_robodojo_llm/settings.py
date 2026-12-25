@@ -30,6 +30,8 @@ class Settings:
     api_key_env: str
     codex_bin: str
     codex_config: Path
+    shell: bool
+    shell_python: str
     step_limit_scale: float
     time_limit_s: float
     chat_timeout_s: float
@@ -91,6 +93,8 @@ class Settings:
             raise ValueError("api_format must be responses or chat")
         if self.api_format == "chat" and self.auth != "api_key":
             raise ValueError("api_format chat needs auth api_key")
+        if not os.path.isabs(self.shell_python):
+            raise ValueError("shell_python must be the full path of a Python")
         if self.auto_compact_tokens is not None and self.auto_compact_tokens < 1:
             raise ValueError("auto_compact_tokens must be at least 1, or null")
         if min(self.max_steps_per_call, self.max_waypoints) < 1:
