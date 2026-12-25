@@ -1,0 +1,76 @@
+policy_name: claude_code_harness_robodojo_llm
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+# The third argument of eval.sh: the model's name, or a label for the results if `model` is set.
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: null
+gpu_id: null
+eval_batch: false
+
+# The settings of the policy. This file is the only place that sets their values.
+
+# The model's name as Claude Code / the Anthropic API knows it. Null uses ckpt_name. RoboDojo puts
+# ckpt_name into the path of the results, so a name with a slash or a colon has to be given here.
+model: null
+# The reasoning effort: low, medium, high, xhigh or max. Null omits --effort.
+effort: medium
+
+# How Claude Code reaches the model:
+#   subscription  with a Claude subscription login: `auth_file` (symlinked into the episode's private
+#                 CLAUDE_CONFIG_DIR), or CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token` when
+#                 `auth_file` is null. Runs with `--setting-sources ""`.
+#   api_key       with the Anthropic Messages API at `api_base` (or ANTHROPIC_BASE_URL / default
+#                 Anthropic endpoint when null) and the key in `api_key_env`. Runs with `--bare`.
+auth: subscription
+# Null uses CLAUDE_CODE_OAUTH_TOKEN if set, else $CLAUDE_CONFIG_DIR/.credentials.json
+# (by default ~/.claude/.credentials.json) from `claude auth login`.
+auth_file: null
+# Base URL passed as ANTHROPIC_BASE_URL for auth: api_key, e.g. https://api.anthropic.com or a
+# compatible relay. Null falls back to ANTHROPIC_BASE_URL if set, else Claude Code's default.
+api_base: null
+# Environment variable holding the API key for auth: api_key (forwarded as ANTHROPIC_API_KEY).
+api_key_env: ANTHROPIC_API_KEY
+# The Claude Code executable.
+claude_bin: claude
+
+# Give the model a shell for calculations, with Python and NumPy. Its commands run in a bubblewrap
+# (`bwrap`) sandbox: they can start the system's programs, but read no other file, write none and
+# reach no network. The evaluation stops if this machine cannot enforce that. It needs Linux with
+# user namespaces and `bwrap`. A result with the shell is not comparable to one without it.
+shell: false
+# The Python of that shell. Its whole installation can then be read in the sandbox, so do not name the
+# environment of the benchmark. The system's Python needs its NumPy, on Ubuntu python3-numpy.
+shell_python: /usr/bin/python3
+
+# The factor on RoboDojo's step limit of each task, which step_limits.yml lists. 2 doubles it. RoboDojo
+# has to read this value too and end the episode by it. Otherwise it still ends at its own limit.
+step_limit_scale: 2
+# Claude Code's own time per episode in seconds. Robot tool calls, and so the simulation, do not count.
+time_limit_s: 1800
+# Seconds that Claude Code gets after the episode to finish reporting usage and exit.
+end_wait_s: 30
+# Auto-compact token window size (`--autocompact <tokens>`, at least 100000). Null sets
+# DISABLE_AUTO_COMPACT=1 so earlier images and documents are never summarized automatically.
+auto_compact_tokens: null
+# When a model request fails with a transient error (e.g. rate limit or network error), how often
+# Claude Code is resumed on the same session, and the seconds before each try. Counts as agent time.
+retries: 5
+retry_wait_s: 30
+
+# Control steps and waypoints that one take_action call may have.
+max_steps_per_call: 200
+max_waypoints: 20
+# JPEG quality of the images, and decimal places of the numbers, that Claude Code receives.
+jpeg_quality: 95
+decimals: 4
+
+# Ask Claude Code to say what it sees and intends before each tool call, for debugging.
+narrate: false
+# Where each episode's record goes. Null uses claude/ in the evaluation's result folder. A
+# relative path starts at the working directory.
+record_dir: null
