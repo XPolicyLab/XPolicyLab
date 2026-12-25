@@ -1,0 +1,18 @@
+policy_name: VLA_Delta_Preview
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+gpu_id: null
+action_type: ee
+eval_batch: true
+model_dir: null
+action_length: 15
+image_factor: 32
+image_max_pixels: 160000
+vlm_processor_path: Qwen/Qwen3-VL-4B-Instruct
+default_prompt: Perform the instructed bimanual manipulation task.

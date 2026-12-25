@@ -1,0 +1,46 @@
+VLA-Delta-0.5-Preview
+=====================
+
+This notice covers the RoboDojo evaluation adapter in policy/VLA_Delta_Preview/.
+All paths below are relative to this directory.
+
+Adapter and runtime
+-------------------
+
+model.py adapts the Rex-M1-preview inference wrapper. It retains the upstream
+history and prompt handling and adds loading for the exported checkpoint
+and validation of the Dual ARX5 action schema. deploy.py applies unified action
+postprocessing (unified_action_postprocessing.py) in single-environment and batched evaluation.
+The same rules apply across tasks and modify only gripper commands.
+
+install.sh calls ../Rex_M1_preview/install.sh. At runtime, model.py imports
+MiBot from ../Rex_M1_preview/rex_m1/. That source tree and its modification
+history are maintained separately. See ../Rex_M1_preview/NOTICE for the
+upstream notices and the changes made by the Rex-M1-preview authors.
+
+Third-party attribution
+-----------------------
+
+Xiaomi-Robotics-1 (MiBot / xr1)
+Copyright (C) 2026 Xiaomi Corporation.
+Licensed under the Apache License, Version 2.0.
+
+Rex-M1-preview
+Contributors: Futian Lab & VisIncept.
+Licensed under the Apache License, Version 2.0.
+
+Qwen3-VL-4B-Instruct and Hugging Face Transformers
+Copyright 2025 The Qwen Team and The HuggingFace Inc. team.
+Licensed under the Apache License, Version 2.0.
+
+License text: ../Rex_M1_preview/rex_m1/LICENSE
+Qwen3-VL source header: ../Rex_M1_preview/rex_m1/mibot/models/VLM/qwen3vl.py
+
+Training additions
+------------------
+
+training/slots.py and training/prepare.py adapt the Slot readout, annotation
+validation and target masking from the RoboDojo training variant of
+Rex-M1-preview. training/video_frames.py provides its timestamp-based RGB
+reader. The new training path uses pooled observation features, separate
+autoregressive decoders and the sibling XR1 runtime.
