@@ -173,6 +173,7 @@ Description 和公开 Scoring。现有 `obs["instruction"]` 继续提供当前�
 - **重试**：client 在重连后重发原请求，server 在响应仍有缓存时复用该响应。`timeout` 应视为该 trial 的致命错误，因为调用可能仍在执行。
 - **Server 重启会中止本次 run**：若重连落到不同 server 进程，client 抛出 `ServerRestartedError`，因为新 server 已丢失模型状态。
 - **冷启动**：server 在打开端口前先加载模型，过早连上的 client 会重试（默认预算 15 分钟）。`eval.sh` 也会通过 `wait_for_policy_server.sh` 卡住 client。
+- **并行评测**：同一台机器上的每个评测都从 `get_free_port.sh` 得到各自的端口。如果端口仍被其他进程占用，`wait_for_policy_server.sh` 会在仿真启动前中止该评测，而不会让它连到别的 server。
 - **错误**：client 只看到 `str(exc)`；模型失败的完整 traceback 记在 *policy server* 一侧，先查那里。
 - **序列化** 是带 numpy 支持的 msgpack（`torch.Tensor` 自动转换）。三个注意点：`tuple` 会变成 `list`；解码后的 numpy 数组是只读 view（原地修改前先 copy）；int 型 dict key 会变成字符串。
 
