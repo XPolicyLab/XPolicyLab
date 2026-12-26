@@ -1,4 +1,4 @@
-"""The five tools Codex uses on one episode.
+"""The tools Codex uses on one episode.
 
 ``take_action`` runs a list of waypoints, each held for a number of control steps. All of them
 are completed and checked before the first one runs. A mistake in the arguments goes back to the
@@ -7,25 +7,30 @@ model and nothing moves. An error of the simulator is raised.
 
 from __future__ import annotations
 
+import struct
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 
 from XPolicyLab.utils.process_data import encode_image_bit
 
 from .environment import Environment, State, is_arm
 from .settings import Settings
+from .shell import excess, keep_observation, read_inside
 
 INSTRUCTIONS = (
-    "You control a robot in a simulator through your tools. Call get_doc first. "
-    "Plan safe trajectories yourself: split "
-    "long or delicate moves into intermediate take_action waypoints that keep clear of objects, "
-    "and check `arrival` in each result before you assume that a motion landed. Give take_action "
-    "only what changes: it holds every part you leave out, and a gripper keeps the last target you "
-    "gave it, also in later calls. Note that your total thinking time for each episode is limited "
-    "to 1800 seconds. Call finish when the task is done or cannot be done."
+    "You control a simulated robot through your tools. Call get_doc first. Plan safe trajectories "
+    "yourself: split long or delicate moves into intermediate take_action waypoints that stay clear of "
+    "objects, and check `arrival` in each result before assuming a move reached its target. Pass "
+    "take_action only what changes. It holds any part you omit, and a gripper keeps its last target "
+    "across later calls. Your thinking time for this episode is limited to {time_limit_s:g} seconds. "
+    "Results from get_obs and take_action report it in `agent_time_s`. When it runs out, you can no "
+    "longer act and the robot holds still. Call finish when the task is complete or cannot be completed."
 )
+"""What the model is told first. ``str.format`` fills in the setting ``time_limit_s``."""
 
 NARRATE = (
     " Before every tool call, write one or two short sentences: what you see in the latest images "
@@ -34,11 +39,31 @@ NARRATE = (
 """Added to ``INSTRUCTIONS`` with the setting ``narrate``."""
 
 SHELL = (
-    " For calculations, such as rotations and frame transforms, you also have a shell with python3 and "
-    "NumPy. Give the code in the command, with -c or as a here-document. The shell writes no files, keeps "
-    "nothing between commands and has no connection to the robot."
+    " For calculations such as rotations and frame transforms, you also have a shell with python3. It "
+    "includes the standard library, NumPy, SciPy, OpenCV (cv2), Pillow, scikit-image, scikit-learn, Shapely, "
+    "Matplotlib, and transforms3d. Do not rely on any other packages; none can be installed. Running commands "
+    "uses the same time budget and at most {cpus} CPUs. Commands start in your own working directory. Files "
+    "you write there, such as scripts and images, persist until the episode ends, up to {folder_mb:g} MB. Use "
+    "paths relative to this directory. Its read-only images/ subdirectory holds the latest image received from "
+    "each camera, such as images/cam_head.jpg, and the latest robot state in images/state.json. That file "
+    "includes the state's control step, its time in seconds, and each image's control step, which may be "
+    "earlier. {history} Use view_image to inspect an image from your working directory, such as an enlarged "
+    "section of a camera image. The shell has no connection to the robot. Results from view_image also include "
+    "`agent_time_s`. After each command, an automated message reports `agent_time_s`; no reply is needed."
 )
-"""Added to ``INSTRUCTIONS`` with the setting ``shell``."""
+"""Added to ``INSTRUCTIONS`` with the setting ``shell``. ``str.format`` fills in the settings
+``shell_folder_mb`` and ``shell_cpus`` and one of the next two."""
+
+HISTORY = (
+    "Earlier images and states you received in this episode are also stored in images/ by control step, such as "
+    "images/step0120_cam_head.jpg and images/step0120_state.json."
+)
+LATEST = (
+    "Each new image overwrites the previous one from that camera, so copy any image you want to compare later."
+)
+
+MAX_PIXELS = 50_000_000
+"""Of a picture that ``view_image`` opens. A small file can hold a picture that would fill the memory."""
 
 
 class BadArguments(ValueError):
@@ -72,6 +97,17 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
         "required": ["action", "steps"],
         "additionalProperties": False,
     }
+    view = {
+        "name": "view_image",
+        "description": (
+            "Display a JPEG or PNG image from your shell working directory, such as one you cropped, enlarged, or "
+            "drew on. Does not advance the simulation."
+        ),
+        "inputSchema": {
+            "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
+            "additionalProperties": False,
+        },
+    }
     return [
         {
             "name": "get_doc",
@@ -99,7 +135,7 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
             "description": (
                 "Return RGB images from the chosen cameras (all cameras if none are named), each "
                 "after a line with its camera's name, and "
-                "the robot state at the latest control step, with the steps used and remaining "
+                "the robot state at the latest control step, with the steps and the time used and remaining "
                 "and whether the episode is done. Does not advance the simulation."
             ),
             "inputSchema": observe,
@@ -122,7 +158,7 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
                 'So {"action": {}, "steps": 1} holds still for one step. One call takes '
                 f"at most {settings.max_waypoints} waypoints and {settings.max_steps_per_call} "
                 "steps; every step counts toward the step budget. Returns the steps executed, the "
-                "steps used and remaining, whether the episode is done and the robot state after "
+                "steps and the time used and remaining, whether the episode is done and the robot state after "
                 "the last step as get_obs reads it. `arrival` compares that state with what you "
                 "asked for: how far each arm you moved ended from the last target you gave it, "
                 "and the target of each gripper or hand next to its reading. A large error means "
@@ -166,6 +202,7 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
                 "additionalProperties": False,
             },
         },
+        *([view] if settings.shell else []),
     ]
 
 
@@ -182,24 +219,35 @@ class RobotTools:
         self._ee_targets: State = {}
         # The last targets that the model gave the arms in the current call.
         self._arm_targets: State = {}
+        # The model's own folder, once there is one. See shell.py.
+        self.scratch: Path | None = None
+        # The control step of the last image of each camera.
+        self._image_steps: dict[str, int] = {}
+        # How much of time_limit_s the model had used at the current call.
+        self._used_s = 0.0
 
     @property
     def ended(self) -> bool:
         return self.finish is not None or self.env.done
 
-    def call(self, name: str, arguments: Any) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
+    def call(self, name: str, arguments: Any, used_s: float = 0.0) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
+        """Run one call. ``used_s`` is how much of ``time_limit_s`` the model has used, which it is told."""
+        self._used_s = used_s
         handlers = {
             "get_doc": self.get_doc,
             "get_robot_description": self.get_robot_description,
             "get_obs": self.get_obs,
             "take_action": self.take_action,
             "finish": self.finish_turn,
+            **({"view_image": self.view_image} if self.settings.shell else {}),
         }
         if name not in handlers:
             return _error("UNKNOWN_TOOL", f"No tool {name!r}; the tools are {list(handlers)}."), {}
         arguments = {} if arguments is None else arguments
         if not isinstance(arguments, dict):
             return _error("BAD_ARGUMENTS", "Arguments must be a JSON object."), {}
+        if self.scratch is not None and name != "finish" and (problem := excess(self.scratch, self.settings)):
+            return _error("FOLDER_FULL", problem), {}
         try:
             return handlers[name](arguments)
         except BadArguments as problem:
@@ -216,7 +264,7 @@ class RobotTools:
         return self._plain(self.env.describe_robot()), {}
 
     def get_obs(self, arguments: dict) -> tuple[dict[str, Any], dict[str, bytes]]:
-        return self._status(), self._images(self._cameras(arguments))
+        return self._keep(self._status(), self._images(self._cameras(arguments)))
 
     def take_action(self, arguments: dict) -> tuple[dict[str, Any], dict[str, bytes]]:
         _only(arguments, ("waypoints", "get_obs"), "take_action")
@@ -232,7 +280,38 @@ class RobotTools:
         cut_short = self._run(waypoints, start)
         data = {**cut_short, "executed_steps": self.env.used - before, **self._status(),
                 "arrival": self._plain(self._arrival())}
-        return data, self._images(cameras)
+        return self._keep(data, self._images(cameras))
+
+    def view_image(self, arguments: dict) -> tuple[dict[str, Any], dict[str, bytes]]:
+        _only(arguments, ("path",), "view_image")
+        path = arguments.get("path")
+        if not isinstance(path, str) or not path:
+            raise BadArguments("path must name a picture file in your folder.")
+        try:
+            content = read_inside(self.scratch, path)
+        except (OSError, ValueError) as error:
+            raise BadArguments(f"Cannot open {path!r} in your folder: {error}") from error
+        width, height = _picture_size(content)
+        if width * height > MAX_PIXELS:
+            raise BadArguments(f"{path!r} has {width} x {height} pixels, and at most {MAX_PIXELS} can be shown.")
+        # decode_image_bit is for the images of XPolicyLab's data. It would swap the colors of a picture that the
+        # model saved, which lacks the marker of encode_image_bit.
+        image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR) if width * height else None
+        if image is None:
+            raise BadArguments(f"{path!r} is not a JPEG or PNG picture that can be shown.")
+        height, width = image.shape[:2]
+        scale = min(1.0, self.settings.view_image_pixels / max(height, width))
+        if scale < 1:
+            size = max(round(width * scale), 1), max(round(height * scale), 1)
+            image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        shown = encode_image_bit(np.ascontiguousarray(image[..., ::-1]), self.settings.jpeg_quality)
+        data = {
+            "width": width,
+            "height": height,
+            "shown_at_scale": round(scale, 3),
+            "agent_time_s": self.settings.agent_time(self._used_s),
+        }
+        return data, {"view": shown}
 
     def finish_turn(self, arguments: dict) -> tuple[dict[str, Any], dict[str, bytes]]:
         _only(arguments, ("status", "summary"), "finish")
@@ -382,8 +461,13 @@ class RobotTools:
         return {"used": used, "limit": limit, "remaining": limit - used}
 
     def _status(self) -> dict[str, Any]:
-        """The step count and the state, with the instruction once it is no longer the first one."""
-        status = {"steps": self.steps(), "done": self.env.done, "state": self._plain(self.env.state)}
+        """The steps, the time and the state, with the instruction once it is no longer the first one."""
+        status = {
+            "steps": self.steps(),
+            "agent_time_s": self.settings.agent_time(self._used_s),
+            "done": self.env.done,
+            "state": self._plain(self.env.state),
+        }
         if self.env.instruction != self._instruction:
             status["instruction"] = self.env.instruction
         return status
@@ -397,6 +481,16 @@ class RobotTools:
         if not isinstance(cameras, list) or any(camera not in self.env.cameras for camera in cameras):
             raise BadArguments(f"cameras must be a list drawn from {self.env.cameras}.")
         return cameras or self.env.cameras
+
+    def _keep(self, data: dict[str, Any], images: dict[str, bytes]) -> tuple[dict[str, Any], dict[str, bytes]]:
+        """What this call returns. With the shell it also goes into the model's folder."""
+        if self.scratch is not None:
+            step, rate = self.env.used, self.env.rate
+            self._image_steps.update(dict.fromkeys(images, step))
+            seen = {"step": step, "time_s": round(step / rate, 3) if rate else None,
+                    "image_steps": self._image_steps, "state": data["state"]}
+            keep_observation(self.scratch, images, seen, self.settings.shell_image_history)
+        return data, images
 
     def _images(self, cameras: list[str]) -> dict[str, bytes]:
         quality = self.settings.jpeg_quality
@@ -424,6 +518,21 @@ def _plain(value: Any, digits: int) -> Any:
     if isinstance(value, (float, np.floating)):
         return round(float(value), digits) + 0.0  # + 0.0 turns -0.0 into 0.0
     return value
+
+
+def _picture_size(content: bytes) -> tuple[int, int]:
+    """Width and height as the header of a PNG or JPEG file gives them, ``(0, 0)`` for anything else."""
+    if content.startswith(b"\x89PNG\r\n\x1a\n") and len(content) >= 24:
+        return struct.unpack(">II", content[16:24])
+    at = 2 if content.startswith(b"\xff\xd8") else len(content)
+    while at + 9 <= len(content) and content[at] == 0xFF:
+        marker = content[at + 1]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):  # a frame header
+            height, width = struct.unpack(">HH", content[at + 5 : at + 9])
+            return width, height
+        # Any number of 0xFF bytes can stand before a marker. After it comes the length of its segment.
+        at += 1 if marker == 0xFF else 2 + int.from_bytes(content[at + 2 : at + 4], "big")
+    return 0, 0
 
 
 def _pose_error(reading: np.ndarray, target: np.ndarray) -> tuple[float, float]:

@@ -43,8 +43,14 @@ class Tools(Protocol):
     ended: bool
     """True once the episode is over; Codex is then stopped."""
 
-    def call(self, name: str, arguments: Any) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
-        """Run one tool call and return its data or text and its JPEG images by name."""
+    scratch: Path | None
+    """The folder of the model's shell, which ``run_turn`` sets when it offers one."""
+
+    def call(self, name: str, arguments: Any, used_s: float) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
+        """Run one tool call and return its data or text and its JPEG images by name.
+
+        ``used_s`` is how much of ``time_limit_s`` the model has used.
+        """
 
 
 class ToolError(Exception):
@@ -145,11 +151,15 @@ class AppServer:
             raise RuntimeError("Codex app-server stopped; see codex_stderr.log in the record")
         return message
 
+    def tell(self, method: str, params: dict) -> int:
+        """Send a request whose answer does not matter and return its id."""
+        self._next_id += 1
+        self.send({"id": self._next_id, "method": method, "params": params})
+        return self._next_id
+
     def request(self, method: str, params: dict, deadline: float) -> dict:
         """Send a request and return its result, keeping other messages for ``receive``."""
-        self._next_id += 1
-        request_id = self._next_id
-        self.send({"id": request_id, "method": method, "params": params})
+        request_id = self.tell(method, params)
         while True:
             message = self._next(deadline)
             if message.get("id") == request_id and "method" not in message:
@@ -321,6 +331,7 @@ def _private_codex(
         env["TMPDIR"] = str(root / "tmp")
         (root / "tmp").mkdir()
         command += [arg for item in shell.switches(command, env, root / "work", settings) for arg in ("-c", item)]
+        command = shell.limited(command, settings)
     catalog = root / "models.json"
     catalog.write_text(json.dumps({"models": models}), encoding="utf-8")
     return [*command, "-c", f"model_catalog_json={json.dumps(str(catalog))}"], env, entry
@@ -398,10 +409,11 @@ def run_turn(
     reaches ``settings.time_limit_s``, when the conversation outgrows the
     model's context window or is refused, or when Codex fails. A message that
     does not look as expected counts as a failure of Codex, because another
-    version may have changed it. Time spent inside tool calls
-    is not the agent's time. Once the episode is over, Codex has
-    ``settings.end_wait_s`` to report the usage of its last request. A report
-    with the token usage Codex reported so far, each count summed over its
+    version may have changed it. The agent's time runs from the
+    moment Codex gets the task. The time inside tool calls and the waits before
+    another try do not count, the commands of the shell do. Once the episode
+    is over, Codex has ``settings.end_wait_s`` to report the usage of its last
+    request. A report with the token usage Codex reported so far, each count summed over its
     threads, is returned in every case; when a tool call raised, it comes
     inside ``ToolError``.
 
@@ -416,10 +428,11 @@ def run_turn(
     The existing folder ``record`` receives the rollout however the turn ends:
     ``codex_messages.jsonl`` (see ``AppServer``), Codex's own ``rollout-*.jsonl``
     files, ``codex_setup.json`` with the command and model entry Codex ran
-    with, and ``codex_stderr.log``.
+    with, ``codex_stderr.log``, and with the shell ``scratch``, the files that
+    the model left in its folder.
     """
-    started = time.monotonic()
-    tool_time = 0.0
+    started, playing = time.monotonic(), False  # both set when Codex gets the task
+    tool_time = waited = 0.0
     usage: dict[str, dict] = {}  # running total per Codex thread
     usage_updates = tool_calls = commands = retries = compactions = 0
     stop_reason, error, codex, actual_model = "model_stopped", None, None, None
@@ -427,13 +440,21 @@ def run_turn(
     # meanwhile says nothing about the agent.
     trouble: str | None = "The model has not answered yet"
     tool_failure: Exception | None = None
+    not_kept: str | None = None
+
+    def agent_time() -> float:
+        """What counts toward the limit: neither the robot tools nor the waits before another try."""
+        return time.monotonic() - started - tool_time - waited
 
     def deadline() -> float:
-        return started + tool_time + settings.time_limit_s
+        return started + tool_time + waited + settings.time_limit_s
 
-    with tempfile.TemporaryDirectory(prefix="codex-harness-") as root:
+    with tempfile.TemporaryDirectory(prefix="codex-harness-", ignore_cleanup_errors=True) as root:
         work = os.path.join(root, "work")
         os.mkdir(work)
+        if settings.shell:
+            os.mkdir(os.path.join(work, shell.IMAGES))
+            tools.scratch = Path(work)
         server: AppServer | None = None
         try:
             command, env, entry = _private_codex(Path(root), settings, switches)
@@ -481,16 +502,26 @@ def run_turn(
                 turn = {"threadId": thread_id, "input": content}
                 return server.request("turn/start", turn, deadline())["turn"]["id"]
 
+            started, playing = time.monotonic(), True
             turn_id = start_turn(task)
             interrupted = False
 
             def interrupt() -> None:
-                """Tell Codex to stop the turn. Its answer is not waited for."""
+                """Tell Codex to stop the turn."""
                 nonlocal interrupted
                 if not interrupted:
                     interrupted = True
-                    params = {"threadId": thread_id, "turnId": turn_id}
-                    server.send({"id": 0, "method": "turn/interrupt", "params": params})
+                    server.tell("turn/interrupt", {"threadId": thread_id, "turnId": turn_id})
+
+            def show_time() -> None:
+                """Tell the model its time. Codex adds the message to the next model request.
+
+                The result of a command comes from Codex itself, so the time cannot be in it. When
+                the turn is over by now, Codex answers with an error, which is no problem.
+                """
+                text = json.dumps({"agent_time_s": settings.agent_time(agent_time())})
+                content = [{"type": "text", "text": text}]
+                server.tell("turn/steer", {"threadId": thread_id, "expectedTurnId": turn_id, "input": content})
 
             # Once the episode is over, Codex is given a short time to report
             # the usage of its last request before the turn is interrupted.
@@ -526,9 +557,9 @@ def run_turn(
                         }
                         images: dict[str, bytes] = {}
                     else:
-                        call_started = time.monotonic()
+                        used, call_started = agent_time(), time.monotonic()
                         try:
-                            data, images = tools.call(params.get("tool"), params.get("arguments"))
+                            data, images = tools.call(params.get("tool"), params.get("arguments"), used)
                         except Exception as failure:  # the simulator failed; Codex is stopped
                             tool_failure = failure
                             break
@@ -542,6 +573,8 @@ def run_turn(
                 elif method == "item/started" and params["item"]["type"] == "commandExecution":
                     commands += 1  # here, because a command may still run when the turn ends
                     said("command", params["item"]["command"])
+                elif method == "item/commandExecution/terminalInteraction" and not tools.ended:
+                    show_time()  # the model looked at a command that goes on in the background
                 elif method == "item/completed":
                     item = params["item"]
                     if item["type"] == "agentMessage" and item.get("text"):
@@ -555,6 +588,8 @@ def run_turn(
                     elif item["type"] == "commandExecution":
                         output = (item.get("aggregatedOutput") or "").rstrip()
                         said("output", f"{output}\n[exit code {item.get('exitCode')}]".lstrip())
+                        if not tools.ended:
+                            show_time()
                     elif item["type"] == "contextCompaction":
                         compactions += 1
                         said("compaction", "The conversation up to here was replaced by a summary.")
@@ -574,10 +609,10 @@ def run_turn(
                     if retries == settings.retries or reason.get("codexErrorInfo") == "modelNotFound":
                         stop_reason, error = "codex_error", trouble
                         break
-                    if deadline() - time.monotonic() <= settings.retry_wait_s:
-                        raise TimeoutError("No time is left for another try")
                     retries += 1
+                    failed = time.monotonic()
                     time.sleep(settings.retry_wait_s)
+                    waited += time.monotonic() - failed
                     turn_id = start_turn()
                 elif method and message.get("id") is not None:
                     refusal = {"code": -32601, "message": f"{method} is not served here"}
@@ -589,10 +624,16 @@ def run_turn(
             if not tools.ended:
                 stop_reason, error = "codex_error", f"{type(failure).__name__}: {failure}"
         finally:
-            elapsed = time.monotonic() - started  # the time Codex takes to exit is not its own
+            # Taken here, because the time Codex takes to exit does not count.
+            agent_time_s = agent_time() if playing else 0.0
             if server is not None:
                 server.close(settings.end_wait_s)
             _keep_rollouts(Path(root) / "codex", record)
+            if settings.shell:
+                try:
+                    shell.archive(Path(work), record / "scratch", settings)
+                except OSError as problem:  # the episode counts without these files
+                    not_kept = str(problem)
 
     if tool_failure is not None:
         stop_reason, error = "tool_error", f"{type(tool_failure).__name__}: {tool_failure}"
@@ -636,14 +677,18 @@ def run_turn(
         "tool_calls": tool_calls,
         # Commands that the model ran in the shell. Always 0 without it.
         "commands": commands,
-        # Seconds that count toward time_limit_s: the turn without the time inside tool calls.
-        "agent_time_s": round(elapsed - tool_time, 1),
+        # Seconds that count toward time_limit_s: the turn from the moment Codex got the task, without
+        # the time inside tool calls and the waits before another try.
+        "agent_time_s": round(agent_time_s, 1),
         # Seconds inside tool calls, most of it simulation.
         "tool_time_s": round(tool_time, 1),
     }
     if error is not None:
         # Why Codex or a tool call failed, or the refusal. Missing when nothing failed.
         report["error"] = error
+    if not_kept is not None:
+        # Why the model's files are not all in scratch/. Missing when they are.
+        report["scratch_error"] = not_kept
     if tool_failure is not None:
         raise ToolError(report) from tool_failure
     return report

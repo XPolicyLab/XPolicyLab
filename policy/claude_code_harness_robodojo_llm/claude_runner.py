@@ -69,8 +69,14 @@ class Tools(Protocol):
     ended: bool
     """True once the episode is over; Claude Code is then stopped."""
 
-    def call(self, name: str, arguments: Any) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
-        """Run one tool call and return its data or text and its JPEG images by name."""
+    scratch: Path | None
+    """The folder of the model's shell, which ``run_turn`` sets when it offers one."""
+
+    def call(self, name: str, arguments: Any, used_s: float) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
+        """Run one tool call and return its data or text and its JPEG images by name.
+
+        ``used_s`` is how much of ``time_limit_s`` the model has used.
+        """
 
 
 class ToolError(Exception):
@@ -432,13 +438,13 @@ def run_turn(
     """Let Claude Code work on ``task`` with ``tools`` and return what it did and used.
 
     Robot tool calls execute on the caller's thread through a local Streamable HTTP MCP server, and
-    time inside robot tool calls does not count toward ``settings.time_limit_s``. Optional
-    sandboxed shell commands (``settings.shell``) run via ``bwrap`` and count toward
-    ``settings.time_limit_s``. A report is returned in every case except a simulator failure inside
-    a tool call, which raises ``ToolError(report)``.
+    time inside robot tool calls does not count toward ``settings.time_limit_s``, nor do the start
+    of Claude Code and the waits before another try. Optional sandboxed shell commands
+    (``settings.shell``) run via ``bwrap`` and count toward it. A report is returned in every case
+    except a simulator failure inside a tool call, which raises ``ToolError(report)``.
     """
-    started = time.monotonic()
-    tool_time = 0.0
+    started, playing = time.monotonic(), False  # both set when Claude Code starts on the task
+    tool_time = waited = 0.0
     final_tokens: dict[str, int] = {}
     attempt_usage_by_msg: dict[str, dict[str, Any]] = {}
     total_cost_usd = 0.0
@@ -447,14 +453,23 @@ def run_turn(
     session_id: str | None = None
     trouble: str | None = "The model has not answered yet"
     tool_failure: Exception | None = None
+    not_kept: str | None = None
+
+    def agent_time() -> float:
+        """What counts toward the limit: neither the robot tools nor the waits before another try."""
+        return time.monotonic() - started - tool_time - waited
 
     def deadline() -> float:
-        return started + tool_time + settings.time_limit_s
+        return started + tool_time + waited + settings.time_limit_s
 
-    with tempfile.TemporaryDirectory(prefix="claude-harness-") as root_str:
+    def show_time() -> dict[str, float]:
+        return settings.agent_time(agent_time())
+
+    with tempfile.TemporaryDirectory(prefix="claude-harness-", ignore_cleanup_errors=True) as root_str:
         root = Path(root_str)
         work = root / "work"
         work.mkdir()
+        shell_work = root / "shell_work"
         env = _private_env(root, settings, auth)
         events: queue.Queue[tuple[str, Any]] = queue.Queue()
         sandbox_shell: shell.SandboxedShell | None = None
@@ -463,8 +478,8 @@ def run_turn(
 
         try:
             if settings.shell:
-                shell_work = root / "shell_work"
-                shell_work.mkdir()
+                (shell_work / shell.IMAGES).mkdir(parents=True)
+                tools.scratch = shell_work
                 sandbox_shell = shell.SandboxedShell.create(shell_work, settings)
                 # Touch a record file so the probe verifies the sandbox cannot read episode records.
                 probe_target = record / "claude_messages.jsonl"
@@ -542,12 +557,16 @@ def run_turn(
                                 continue
                             raise TimeoutError("Claude Code did not answer in time") from None
 
+                        # Its first message says that it is ready, but a tool call can overtake that.
+                        if not playing and kind != "claude_eof":
+                            started, playing = time.monotonic(), True
+
                         if kind == "mcp_call":
                             call: McpToolCall = payload
                             trouble = None
                             if call.name == shell.TOOL_SPEC["name"] and sandbox_shell is not None:
                                 commands += 1
-                                _handle_shell_call(call, sandbox_shell, tools.ended, deadline(), said)
+                                _handle_shell_call(call, sandbox_shell, tools.ended, deadline(), said, show_time)
                                 if tools.ended and wind_down is None:
                                     wind_down = time.monotonic() + settings.end_wait_s
                                 continue
@@ -560,9 +579,9 @@ def run_turn(
                                 }
                                 images: dict[str, bytes] = {}
                             else:
-                                call_started = time.monotonic()
+                                used, call_started = agent_time(), time.monotonic()
                                 try:
-                                    data, images = tools.call(call.name, call.arguments)
+                                    data, images = tools.call(call.name, call.arguments, used)
                                 except Exception as failure:
                                     tool_failure = failure
                                     call.result = format_tool_result(
@@ -645,7 +664,9 @@ def run_turn(
                             returncode = payload
                             break
                 finally:
+                    left = time.monotonic()
                     exit_code = process.close(settings.end_wait_s)
+                    waited += time.monotonic() - left  # the time it takes to exit does not count
                     if returncode is None:
                         returncode = exit_code
                     process = None
@@ -687,10 +708,10 @@ def run_turn(
                 if category == "fatal" or retries == settings.retries:
                     stop_reason, error = "claude_error", trouble
                     break
-                if deadline() - time.monotonic() <= settings.retry_wait_s:
-                    raise TimeoutError("No time is left for another try")
                 retries += 1
+                failed = time.monotonic()
                 time.sleep(settings.retry_wait_s)
+                waited += time.monotonic() - failed
 
         except TimeoutError:
             if not tools.ended:
@@ -703,12 +724,17 @@ def run_turn(
                 if attempt_usage_by_msg:
                     _add_usage(final_tokens, _sum_usage_maps(attempt_usage_by_msg))
         finally:
-            elapsed = time.monotonic() - started
+            agent_time_s = agent_time() if playing else 0.0
             if mcp_server is not None:
                 mcp_server.close()
             if process is not None:
                 process.close(settings.end_wait_s)
             _keep_rollouts(root / "claude", record)
+            if shell_work.is_dir():
+                try:
+                    shell.archive(shell_work, record / "scratch", settings)
+                except OSError as problem:  # the episode counts without these files
+                    not_kept = str(problem)
 
     if tool_failure is not None:
         stop_reason, error = "tool_error", f"{type(tool_failure).__name__}: {tool_failure}"
@@ -727,11 +753,13 @@ def run_turn(
         "compactions": compactions,
         "tool_calls": tool_calls,
         "commands": commands,
-        "agent_time_s": round(max(elapsed - tool_time, 0.0), 1),
+        "agent_time_s": round(agent_time_s, 1),
         "tool_time_s": round(tool_time, 1),
     }
     if error is not None:
         report["error"] = error
+    if not_kept is not None:
+        report["scratch_error"] = not_kept
     if tool_failure is not None:
         raise ToolError(report) from tool_failure
     return report
@@ -743,6 +771,7 @@ def _handle_shell_call(
     ended: bool,
     deadline: float,
     said: Callable[[str, str], None],
+    show_time: Callable[[], dict[str, float]],
 ) -> None:
     if ended:
         call.result = format_tool_result(
@@ -777,6 +806,7 @@ def _handle_shell_call(
             "exit_code": result["exitCode"],
             "stdout": result["stdout"],
             "stderr": result["stderr"],
+            "agent_time_s": show_time(),  # with the time of the command
         },
         {},
     )

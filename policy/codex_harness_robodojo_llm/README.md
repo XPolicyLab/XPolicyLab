@@ -2,7 +2,7 @@
 
 **Contributor:** WondayAI | **Paper:** Not applicable | **arXiv:** Not applicable | **Original code:** this directory
 
-A language model controls the robot through five tools, with [Codex](https://github.com/openai/codex) as its agent loop. The model can be one of Codex's own or any other behind an API in OpenAI's format. It plans its own trajectories from images and robot state. The policy is evaluation-only: there are no weights to download and nothing is trained. It has been run on RoboDojo with `arx_x5`, not on other benchmarks or robots.
+A language model controls the robot through a few tools, with [Codex](https://github.com/openai/codex) as its agent loop. The model can be one of Codex's own or any other behind an API in OpenAI's format. It plans its own trajectories from images and robot state. The policy is evaluation-only: there are no weights to download and nothing is trained. It has been run on RoboDojo with `arx_x5`, not on other benchmarks or robots.
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
@@ -11,7 +11,8 @@ RoboDojo evaluation client                                                   Cod
 eval_one_episode(TASK_ENV, model_client)
   deploy.py       gets the case from the policy server
   agent.py        runs one Codex turn ─────────────────────────────────────► get_doc, get_robot_description,
-  tools.py        runs its tool calls on TASK_ENV ◄──────────────────────── get_obs, take_action, finish
+  tools.py        runs its tool calls on TASK_ENV ◄──────────────────────── get_obs, take_action, finish,
+                                                                             view_image
   deploy.py       holds still to the last step
 ```
 
@@ -23,7 +24,7 @@ Codex decides itself when it observes and acts, so `deploy.py` differs from [dem
 | --- | --- |
 | Policy environment | XPolicyLab, which `install.sh` installs. No GPU is used. |
 | Evaluation environment | RoboDojo's own. codex_harness_robodojo_llm adds no Python package to it. |
-| Machine of the evaluation client | The Codex CLI, and a Codex login or an API key. The optional [shell](#a-shell-for-calculations) has needs of its own. |
+| Machine of the evaluation client | The Codex CLI, and a Codex login or an API key. The [shell](#a-shell-for-calculations), on by default, also needs user namespaces and the Python that `install.sh` sets up. |
 
 ```bash
 cd XPolicyLab/policy/codex_harness_robodojo_llm
@@ -62,7 +63,7 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/codex_harness_robod
   --ckpt gpt-6.3-astra --policy-env codex_harness --action-type ee --seed 0 --eval-num 1
 ```
 
-- **Time.** `time_limit_s` in `deploy.yml` limits Codex's own time per episode. The simulation does not count.
+- **Time.** `time_limit_s` in `deploy.yml` limits the model's own time per episode, from the moment Codex gets the task. Its thinking, the delays of its API and the commands of its shell count. The simulation, the other tools and the waits of `retry_wait_s` do not. The instructions tell the model the limit. The results of `get_obs`, `take_action` and `view_image` show it the time used and remaining as `agent_time_s`, and so does a message after each command of the shell. A busy machine makes commands slower, so do not run more episodes at once than its processors can serve.
 - **Early finish.** When Codex calls `finish`, stops or runs out of time, the robot holds still for the remaining steps and RoboDojo scores the episode as usual. The grippers keep their last targets. The same happens when the conversation outgrows the model's context window, or when the model's API refuses to go on with it. If the API refuses before the robot has made a step, a setting is probably wrong, such as a model that takes no images. The evaluation then stops at once without a score.
 - **Failures.** Codex repeats a failed model request a few times. When it gives up, which at a rate limit it does at once, the policy asks it to go on with the same conversation, `retries` times and `retry_wait_s` seconds apart. After that, or when the time runs out while the model does not answer, the evaluation stops with exit status 1 and the episode is not scored. Run the same command with the same `ROBODOJO_RUN_ID` to continue after the finished episodes. The client prints that ID when it starts. Failures of the simulator are left to RoboDojo.
 - **One environment.** Keep `eval_batch: false`.
@@ -105,28 +106,64 @@ Codex itself speaks only the Responses API. For `chat`, [chat_api.py](chat_api.p
 
 `model` overrides the third argument of `eval.sh`, which is then only a label. It is needed for names with a slash or a colon, because RoboDojo puts the argument into the path of the results. The name is not checked. If the API does not know it, the first request fails and the evaluation stops without a score.
 
-The key is only read from the environment. It is in no command line, file or record, and an `api_base` with a login or a query is refused. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. Settings for the whole machine in `/etc/codex` still do. [codex_config.toml](codex_config.toml) switches off Codex's web search and other tools, the plugins of the login's account and usage reports. Codex's shell is off unless `shell` in `deploy.yml` turns it on.
+The key is only read from the environment. It is in no command line, file or record, and an `api_base` with a login or a query is refused. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. Settings for the whole machine in `/etc/codex` still do. [codex_config.toml](codex_config.toml) switches off Codex's web search and other tools, the plugins of the login's account and usage reports. `shell` in `deploy.yml` alone decides whether the model has Codex's shell.
 
-**What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), the five tools, the task and the tool results. With `shell: true`, a note about it (`SHELL` in the same file) and Codex's descriptions of its two shell tools are added. The task is RoboDojo's `instruction` followed by its `detailed_instruction`. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is its automatic compaction unless you set `auto_compact_tokens`. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
+**What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), its tools, the task and the tool results. With `shell: true`, a note about it (`SHELL` in the same file), Codex's descriptions of its two shell tools and the time after each command are added, and Codex says which commands still run in the background. The task is RoboDojo's `instruction` followed by its `detailed_instruction`. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is its automatic compaction unless you set `auto_compact_tokens`. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
 
 ### A shell for calculations
 
-By default the model has to work out rotations and frame transforms in its head. With `shell: true` in `deploy.yml` it can also run commands, such as a few lines of Python with NumPy, through Codex's own tools `exec_command` and `write_stdin`. A result with the shell is not comparable to one without it, so name the setting next to the result.
+By default, with `shell: true` in `deploy.yml`, the model can run commands, such as a few lines of Python with NumPy, through Codex's own tools `exec_command` and `write_stdin`. With `shell: false` it has to work out rotations and frame transforms in its head. Results are only comparable if `shell`, `shell_image_history` and the packages are the same, so name them next to the result.
 
 The commands run in Codex's sandbox, which [shell.py](shell.py) sets up for each episode:
 
 | A command can | A command cannot |
 | --- | --- |
 | run the programs in `/usr` and `shell_python` | read any other file, such as RoboDojo, the datasets, earlier records, the login or most of `/etc` |
-| start in a folder that is empty | write a file anywhere |
+| read the images and robot states that the model received | change them, or read an image that the model did not ask for |
+| write in the model's own folder | write anywhere else |
 | calculate and print | reach the network, this machine's ports included, or see other processes and the API key |
 
-Before the first request to the model, the policy tries out in the sandbox that Python works and that these limits hold. If not, the evaluation stops without a score. It never goes on with a weaker sandbox. The following is needed on the machine of the evaluation client:
+**The model's folder.** Commands start in a folder that is new for each episode. At first it holds `images/` and what the check of the sandbox left, such as Matplotlib's font cache. The model can keep scripts there and use them again, and save pictures such as an enlarged part of a camera image. The tool `view_image` shows it such a picture. The harness reads that file outside the sandbox, so it follows no link and opens nothing outside the folder.
 
-- **Linux with user namespaces.** `codex sandbox -P :read-only -- true` shows whether Codex can start its sandbox. Containers and Ubuntu 24.04 often forbid it by default.
-- **Python 3 with NumPy.** `shell_python` names it, by default `/usr/bin/python3`, whose NumPy is the package `python3-numpy` on Ubuntu. A conda or virtual environment works as well. All of its files can then be read in the sandbox, so make a separate one and do not name RoboDojo's.
+| In `images/` | Content |
+| --- | --- |
+| `cam_head.jpg` | The last image that the model received from this camera, unchanged. |
+| `state.json` | The control step, its time in seconds of the episode, and the robot state of the last `get_obs` or `take_action`. `image_steps` in it gives the control step of each camera's last image, which can be an earlier one. |
+| `step0120_cam_head.jpg`, `step0120_state.json` | The same as received at control step 120. Only with `shell_image_history: true`, the default. |
 
-The limits are about what a command can reach. It can still use the processor and memory of the machine until the turn ends. The time of the commands counts toward `time_limit_s`.
+The names count control steps, because the simulation stands still while the model thinks. Only what the model asked for is there. A camera has no image for a step at which `get_obs` did not name it.
+
+`shell_folder_mb` limits what the model may keep, the images not counted. Above it, every robot tool except `finish` answers that files have to be deleted, and nothing moves. No single file can grow beyond the limit. The total is only checked when one of these tools is called, so a running command can fill the disk with the machine's temporary files until then. At the end the model's files go into the [record](#records) as `scratch/`, the smallest first and up to the same limit.
+
+The model can import the standard library and nine packages. [shell_requirements.txt](shell_requirements.txt) lists them with the packages they need themselves, each with its version. To change the list, edit this file, run `install.sh` again and adapt `SHELL` in [tools.py](tools.py), which names the packages to the model.
+
+| Package | Import | For |
+| --- | --- | --- |
+| NumPy | `numpy` | arrays and linear algebra |
+| SciPy | `scipy` | rotations, optimisation, filters |
+| OpenCV | `cv2` | image processing and camera geometry |
+| Pillow | `PIL` | reading and drawing on images |
+| scikit-image | `skimage` | segmentation and measuring of regions |
+| scikit-learn | `sklearn` | clustering and fitting |
+| Shapely | `shapely` | overlap and distance of outlines |
+| Matplotlib | `matplotlib` | plots, saved as pictures |
+| transforms3d | `transforms3d` | conversions between rotations |
+
+Before the first request to the model, the policy tries out in the sandbox that Python has these packages and that these limits hold. If not, the evaluation stops without a score. It never goes on with a weaker sandbox. The following is needed on the machine of the evaluation client, unless you set `shell: false`:
+
+- **Linux with user namespaces, `prlimit` and `taskset`.** The last two are part of util-linux. `codex sandbox -P :read-only -- true` shows whether Codex can start its sandbox. Containers and Ubuntu 24.04 often forbid it by default.
+- **The shell's own Python, 3.10 to 3.12.** `shell_python` names it. All of its files can be read in the sandbox, so do not name RoboDojo's.
+
+`install.sh` creates that Python from `/usr/bin/python3` in `.venv` of this folder. It takes about 550 MB. Run it on the machine of the evaluation client too, in an environment of the policy and not in RoboDojo's, and not while an evaluation uses the folder. If the system's Python has another version, name one that fits: `SHELL_PYTHON=/path/to/python3 bash install.sh`. The sandbox can then read its whole installation. `uv` works without any environment:
+
+```bash
+uv venv --clear --python /usr/bin/python3 .venv   # or --python 3.12
+uv pip install --python .venv/bin/python -r shell_requirements.txt
+```
+
+`shell_cpus` sets on how many processors the commands run, 4 by default. They are chosen at random for each episode. This keeps ordinary programs, also those with many processes, from taking the whole machine. It is not a barrier, because a program can ask the system for other processors.
+
+The memory and the temporary disk space of the machine are not limited until the turn ends. The time of the commands counts toward `time_limit_s`.
 
 ## Notes
 
@@ -139,6 +176,7 @@ The limits are about what a command can reach. It can still use the processor an
 | `get_obs(cameras)` | RGB images of the chosen cameras, by default all, the robot state, and the steps used and remaining. Does not advance the simulation. |
 | `take_action(waypoints, get_obs)` | Runs a list of waypoints. Each has an `action`, `{part: {field: [numbers]}}`, and the `steps` for which it is held. Returns the state after the last step, the steps used and remaining, and images if `get_obs` is given. |
 | `finish(status, summary)` | Ends Codex's turn with `done` or `give_up`. |
+| `view_image(path)` | Only with `shell: true`. Shows a picture from the [model's folder](#a-shell-for-calculations), scaled down to `view_image_pixels`. Does not advance the simulation. |
 
 RoboDojo moves the robot toward each waypoint. The harness does not interpolate or plan. `take_action` behaves as follows:
 
@@ -160,7 +198,7 @@ The step limit that Codex is told is the task's number in [step_limits.yml](step
 
 ### Records
 
-Each episode gets a folder in `record_dir`, by default `codex/` next to RoboDojo's `_result.json`. The report and Codex's `rollout-*.jsonl` are written when the turn ends, and a killed client leaves neither. Everything else is written while the episode runs.
+Each episode gets a folder in `record_dir`, by default `codex/` next to RoboDojo's `_result.json`. The report, Codex's `rollout-*.jsonl` and `scratch/` are written when the turn ends, and a killed client leaves none of them. Everything else is written while the episode runs.
 
 | File | Content |
 | --- | --- |
@@ -169,6 +207,7 @@ Each episode gets a folder in `record_dir`, by default `codex/` next to RoboDojo
 | `calls.jsonl`, `NNN_*.jpg`, `001_get_doc.md` | Every tool call up to the end of the episode with its full result, and the images Codex saw. |
 | `codex_messages.jsonl`, `rollout-*.jsonl` | Every message exchanged with Codex, and Codex's own record of the thread. |
 | `codex_setup.json`, `codex_stderr.log` | The command and model entry that Codex ran with, and its log. |
+| `scratch/` | Only with `shell: true`: the files that the model left in its folder, without links, unreadable files and `images/`. If they could not be copied, `scratch_error` in the report says why. |
 
 The model's thinking is kept as far as its API gives it. Other vendors usually return the whole text, as `reasoning_content` or `reasoning` with `api_format: chat`. OpenAI returns the text only encrypted, which is kept in `rollout-*.jsonl`, and a summary that can be as short as a few headings. `model_reasoning_summary` in [codex_config.toml](codex_config.toml) asks for it. If that is not enough, set `narrate: true` to have the model say what it sees and intends before each tool call.
 

@@ -18,8 +18,8 @@ POLICIES = Path(__file__).resolve().parents[1] / "policy"
 
 # These use agent RPCs, a separate runtime, or checkpoint-specific action/history formats.
 CUSTOM_LOOPS = {
-    "codex_harness_robodojo_llm", "GPT_6_Astra_Direct_EEF", "JoyAI_VL", "ME_Brain_1", "Mem_0",
-    "PhysicalRSI", "WallX", "Meituan_Robotics_0",
+    "claude_code_harness_robodojo_llm", "codex_harness_robodojo_llm", "GPT_6_Astra_Direct_EEF", "JoyAI_VL",
+    "ME_Brain_1", "Mem_0", "Mibot_RUA", "PhysicalRSI", "WallX", "Meituan_Robotics_0",
 }
 SINGLE_ONLY = {
     "CloudRobo_WM", "LingBot_VA", "ME_Dex_1_0", "Q0_Preview", "VPP2",
