@@ -563,6 +563,8 @@ def run_turn(
                                 call_started = time.monotonic()
                                 try:
                                     data, images = tools.call(call.name, call.arguments)
+                                    if settings.shell:
+                                        shell.keep_images(shell_work, images)
                                 except Exception as failure:
                                     tool_failure = failure
                                     call.result = format_tool_result(

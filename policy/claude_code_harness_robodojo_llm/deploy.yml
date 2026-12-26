@@ -38,14 +38,15 @@ api_key_env: ANTHROPIC_API_KEY
 # The Claude Code executable.
 claude_bin: claude
 
-# Give the model a shell for calculations, with Python and NumPy. Its commands run in a bubblewrap
-# (`bwrap`) sandbox: they can start the system's programs, but read no other file, write none and
-# reach no network. The evaluation stops if this machine cannot enforce that. It needs Linux with
-# user namespaces and `bwrap`. A result with the shell is not comparable to one without it.
+# Give the model a shell for calculations, with the Python packages of shell_requirements.txt and the
+# last image of each camera. Its commands run in a bubblewrap (`bwrap`) sandbox: they can start the
+# system's programs, but read no other file, write none and reach no network. The evaluation stops if
+# this machine cannot enforce that. It needs Linux with user namespaces and `bwrap`. A result with the
+# shell is not comparable to one without it.
 shell: true
-# The Python of that shell. Its whole installation can then be read in the sandbox, so do not name the
-# environment of the benchmark. The system's Python needs its NumPy, on Ubuntu python3-numpy.
-shell_python: /usr/bin/python3
+# The Python of that shell, which install.sh sets up. A relative path starts at this folder. Its whole
+# installation can then be read in the sandbox, so do not name the environment of the benchmark.
+shell_python: .venv/bin/python
 
 # The factor on RoboDojo's step limit of each task, which step_limits.yml lists. 2 doubles it. RoboDojo
 # has to read this value too and end the episode by it. Otherwise it still ends at its own limit.

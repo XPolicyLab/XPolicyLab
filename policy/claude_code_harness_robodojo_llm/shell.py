@@ -1,10 +1,11 @@
 """The shell in which the model may calculate, closed off with bubblewrap (``bwrap``).
 
 With ``shell: true`` in ``deploy.yml`` the model gets a ``run_shell`` tool for commands such as
-a few lines of Python with NumPy. Each command starts in an empty read-only folder. It can run
-the system's programs and ``shell_python``, and read the folders these need, but no other file.
-It can write no file, and reach neither the network nor other processes or host environment
-variables. On Linux this is enforced with ``bwrap`` (bubblewrap), which needs user namespaces.
+a few lines of Python with NumPy. Each command starts in a read-only folder that holds only the
+last image of each camera. It can run the system's programs and ``shell_python``, and read the
+folders these need, but no other file. It can write no file, and reach neither the network nor
+other processes or host environment variables. On Linux this is enforced with ``bwrap``
+(bubblewrap), which needs user namespaces.
 ``check`` tries it out before the model is asked anything, because not every machine allows them.
 """
 
@@ -27,6 +28,13 @@ from .settings import Settings
 ETC = ("alternatives", "bash.bashrc", "ld.so.cache")
 """What programs need of /etc. The rest stays closed, because it can hold the machine's secrets."""
 
+REQUIREMENTS = Path(__file__).with_name("shell_requirements.txt")
+"""What the model can import besides the standard library."""
+
+MODULES = ("numpy", "scipy.optimize", "scipy.spatial.transform", "cv2", "PIL.Image", "skimage.measure",
+           "transforms3d")
+"""Modules of these packages that ``check`` imports, because an installed one can still be broken."""
+
 MAX_OUTPUT_CHARS = 32_000
 DEFAULT_TIMEOUT_S = 30.0
 MAX_TIMEOUT_S = 120.0
@@ -34,9 +42,9 @@ MAX_TIMEOUT_S = 120.0
 TOOL_SPEC: dict[str, Any] = {
     "name": "run_shell",
     "description": (
-        "Run a shell command for calculations, such as python3 -c '...' with NumPy, in a read-only, "
-        "network-disabled sandbox. Starts in an empty folder, writes no files, keeps nothing "
-        "between calls and has no connection to the robot."
+        "Run a shell command for calculations, such as python3 -c '...' with NumPy, SciPy or OpenCV, in a "
+        "read-only, network-disabled sandbox. Starts in the folder with the last image of each camera, "
+        "writes no files, keeps nothing between calls and has no connection to the robot."
     ),
     "inputSchema": {
         "type": "object",
@@ -52,8 +60,13 @@ TOOL_SPEC: dict[str, Any] = {
 # Runs in the sandbox and prints what a command can do there but must not.
 PROBE = """
 import json, os, socket, sys, tempfile
-import numpy
+from importlib.metadata import version
 asked = json.loads(sys.argv[1])
+has = {name: version(name) for name in asked["packages"]}
+if has != asked["packages"]:
+    sys.exit(f"it has {has}, not {asked['packages']}")
+for name in asked["modules"]:
+    __import__(name)
 found = []
 def attempt(what, action):
     try:
@@ -94,6 +107,8 @@ class SandboxedShell:
                 "The shell needs bubblewrap (`bwrap`) on Linux with user namespaces; `bwrap` was not found."
             )
         python = settings.shell_python
+        if not os.access(python, os.X_OK):
+            raise RuntimeError(f"The shell has no Python at {python}. install.sh sets one up.")
         where = "import json, sys; print(json.dumps([sys.prefix, sys.base_prefix]))"
         prefixes = json.loads(_output([python, "-I", "-c", where], folder, settings))
         path = os.pathsep.join(dict.fromkeys([os.path.dirname(python), "/usr/bin", "/bin"]))
@@ -196,17 +211,36 @@ def check(run: Callable[[dict[str, Any]], dict[str, Any]], files: list[Path], se
         main = getattr(sys.modules["__main__"], "__file__", None)  # of the evaluation client
         closed = [os.path.abspath(file) for file in (*files, __file__, main, "/etc/hostname") if file]
         variables = sorted({v for v in (settings.api_key_env, "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN") if v})
-        asked = {"files": closed, "port": listener.getsockname()[1], "variables": variables}
+        asked = {"files": closed, "port": listener.getsockname()[1], "packages": packages(), "modules": MODULES,
+                 "variables": variables}
         result = run({
             "command": ["python3", "-c", PROBE, json.dumps(asked)],
             "timeoutMs": round(settings.time_limit_s * 1000),
         })
     if result["exitCode"] != 0:
         reason = (result["stderr"] or result["stdout"]).strip()[-1000:]
-        raise RuntimeError(f"The shell needs a python3 with NumPy that runs in the sandbox: {reason}")
+        raise RuntimeError(f"The shell needs a python3 with the packages of {REQUIREMENTS} that runs in "
+                           f"the sandbox. install.sh sets one up. {reason}")
     found = json.loads(result["stdout"])
     if found:
         raise RuntimeError(f"The shell is not closed. A command can {', '.join(found)}")
+
+
+def keep_images(folder: Path, images: dict[str, bytes]) -> None:
+    """Put the ``images`` that the model just received into ``folder``, where its commands start.
+
+    Each one replaces the last image of its camera. The model's commands can read but not change them.
+    """
+    for camera, image in images.items():
+        new = folder.with_name("next.jpg")  # moved into place, so no command reads half an image
+        new.write_bytes(image)
+        new.replace(folder / f"{camera}.jpg")
+
+
+def packages() -> dict[str, str]:
+    """The packages that the shell's Python must have, with their versions."""
+    lines = REQUIREMENTS.read_text(encoding="utf-8").splitlines()
+    return dict(line.split("==") for line in lines if line and not line.startswith("#"))
 
 
 def _output(command: list[str], cwd: Path, settings: Settings) -> str:

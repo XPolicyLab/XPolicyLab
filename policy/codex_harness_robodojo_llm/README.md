@@ -23,7 +23,7 @@ Codex decides itself when it observes and acts, so `deploy.py` differs from [dem
 | --- | --- |
 | Policy environment | XPolicyLab, which `install.sh` installs. No GPU is used. |
 | Evaluation environment | RoboDojo's own. codex_harness_robodojo_llm adds no Python package to it. |
-| Machine of the evaluation client | The Codex CLI, and a Codex login or an API key. The [shell](#a-shell-for-calculations), on by default, has needs of its own. |
+| Machine of the evaluation client | The Codex CLI, and a Codex login or an API key. The [shell](#a-shell-for-calculations), on by default, also needs user namespaces and the Python that `install.sh` sets up. |
 
 ```bash
 cd XPolicyLab/policy/codex_harness_robodojo_llm
@@ -118,13 +118,31 @@ The commands run in Codex's sandbox, which [shell.py](shell.py) sets up for each
 | A command can | A command cannot |
 | --- | --- |
 | run the programs in `/usr` and `shell_python` | read any other file, such as RoboDojo, the datasets, earlier records, the login or most of `/etc` |
-| start in a folder that is empty | write a file anywhere |
-| calculate and print | reach the network, this machine's ports included, or see other processes and the API key |
+| read the last image that the model received from each camera, such as `cam_head.jpg` | read an earlier image, or one that the model did not ask for |
+| calculate and print | write a file anywhere, reach the network, this machine's ports included, or see other processes and the API key |
 
-Before the first request to the model, the policy tries out in the sandbox that Python works and that these limits hold. If not, the evaluation stops without a score. It never goes on with a weaker sandbox. The following is needed on the machine of the evaluation client, unless you set `shell: false`:
+The model can import the standard library and six packages. [shell_requirements.txt](shell_requirements.txt) lists them with the packages they need themselves, each with its version. To change the list, edit this file, run `install.sh` again and adapt `SHELL` in [tools.py](tools.py), which names the packages to the model.
+
+| Package | Import | For |
+| --- | --- | --- |
+| NumPy | `numpy` | arrays and linear algebra |
+| SciPy | `scipy` | rotations, optimisation, filters |
+| OpenCV | `cv2` | image processing and camera geometry |
+| Pillow | `PIL` | reading images |
+| scikit-image | `skimage` | segmentation and measuring of regions |
+| transforms3d | `transforms3d` | conversions between rotations |
+
+Before the first request to the model, the policy tries out in the sandbox that Python has these packages and that these limits hold. If not, the evaluation stops without a score. It never goes on with a weaker sandbox. The following is needed on the machine of the evaluation client, unless you set `shell: false`:
 
 - **Linux with user namespaces.** `codex sandbox -P :read-only -- true` shows whether Codex can start its sandbox. Containers and Ubuntu 24.04 often forbid it by default.
-- **Python 3 with NumPy.** `shell_python` names it, by default `/usr/bin/python3`, whose NumPy is the package `python3-numpy` on Ubuntu. A conda or virtual environment works as well. All of its files can then be read in the sandbox, so make a separate one and do not name RoboDojo's.
+- **The shell's own Python, 3.10 to 3.12.** `shell_python` names it. All of its files can be read in the sandbox, so do not name RoboDojo's.
+
+`install.sh` creates that Python from `/usr/bin/python3` in `.venv` of this folder, so run it on the machine of the evaluation client too. `uv` does the same:
+
+```bash
+uv venv --python /usr/bin/python3 .venv
+uv pip install --python .venv/bin/python -r shell_requirements.txt
+```
 
 The limits are about what a command can reach. It can still use the processor and memory of the machine until the turn ends. The time of the commands counts toward `time_limit_s`.
 

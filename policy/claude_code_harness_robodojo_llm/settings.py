@@ -58,11 +58,12 @@ class Settings:
         if missing:
             raise ValueError(f"deploy.yml has no {', '.join(missing)}")
         values = {name: config[name] for name in names}
-        for name in ("auth_file", "record_dir"):
-            if not isinstance(values[name], str) and values[name] is not None:
+        for name in ("auth_file", "shell_python", "record_dir"):
+            if not isinstance(values[name], str) and (values[name] is not None or name == "shell_python"):
                 raise ValueError(f"{name} must be a path, got {values[name]!r}")
             if values[name]:
                 values[name] = Path(values[name]).expanduser()
+        values["shell_python"] = str(Path(__file__).parent / values["shell_python"])
         if values["model"] is None:
             values["model"] = config.get("ckpt_name")
         return cls(**values)
@@ -87,8 +88,6 @@ class Settings:
             raise ValueError("auth must be subscription or api_key")
         if not self.claude_bin:
             raise ValueError("claude_bin must name the Claude Code executable")
-        if not os.path.isabs(self.shell_python):
-            raise ValueError("shell_python must be the full path of a Python")
         if self.auto_compact_tokens is not None and self.auto_compact_tokens < 100_000:
             raise ValueError("auto_compact_tokens must be at least 100000, or null")
         if min(self.max_steps_per_call, self.max_waypoints) < 1:

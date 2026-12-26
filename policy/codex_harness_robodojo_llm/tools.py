@@ -35,9 +35,12 @@ NARRATE = (
 """Added to ``INSTRUCTIONS`` with the setting ``narrate``."""
 
 SHELL = (
-    " For calculations, such as rotations and frame transforms, you also have a shell with python3 and "
-    "NumPy. Give the code in the command, with -c or as a here-document. The shell writes no files, keeps "
-    "nothing between commands and has no connection to the robot."
+    " For calculations, such as rotations and frame transforms, you also have a shell with python3. It has "
+    "the standard library, NumPy, SciPy, OpenCV (cv2), Pillow, scikit-image and transforms3d. Do not count "
+    "on any other package, and none can be installed. "
+    "Commands start in a folder with the last image that you received from each camera, such as "
+    "cam_head.jpg. Give the code in the command, with -c or as a here-document. The shell writes no files, "
+    "keeps nothing between commands and has no connection to the robot."
 )
 """Added to ``INSTRUCTIONS`` with the setting ``shell``."""
 
