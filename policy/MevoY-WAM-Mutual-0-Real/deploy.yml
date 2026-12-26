@@ -1,0 +1,13 @@
+policy_name: MevoY-WAM-Mutual-0-Real
+protocol: ws
+host: localhost
+port: null
+bench_name: RoboDojo_real
+task_name: null
+ckpt_name: MevoY-WAM-Mutual-0
+env_cfg_type: null
+seed: 0
+action_type: ee
+gpu_id: null
+eval_batch: false
+device: cuda
