@@ -1,0 +1,8 @@
+numpy==1.26.4
+Pillow==12.2.0
+torch==2.8.0
+torchvision==0.23.0
+opencv-python-headless==4.11.0.86
+transformers==5.9.0
+diffusers==0.38.0
+huggingface-hub>=0.34,<2
