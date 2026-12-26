@@ -1,0 +1,13 @@
+rich>=13
+numpy>=1.24
+pillow>=10
+pydantic>=2,<3
+jsonschema>=4.18
+httpx>=0.28,<1
+fastapi>=0.115,<1
+uvicorn>=0.29,<1
+scipy>=1.10
+trimesh>=4,<5
+imageio>=2
+imageio-ffmpeg>=0.4
+PyYAML>=6,<7
