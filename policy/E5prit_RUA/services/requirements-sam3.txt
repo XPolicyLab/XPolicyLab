@@ -1,0 +1,25 @@
+# SAM 3.1 / SAM 3 local HTTP service dependencies (services/sam3_service.py)
+# Tested environment: Python 3.12 + CUDA 12.8
+#   torch==2.10.0+cu128
+#   torchvision==0.25.0+cu128
+# Install PyTorch first (e.g. via services/install_services.sh with INSTALL_TORCH=1),
+# then install the upstream SAM 3 package without overwriting pinned numpy/torch:
+#   pip install --no-deps "git+https://github.com/facebookresearch/sam3.git@8a0d491"
+# (or: pip install --no-deps -e "${SAM3_REPO}")
+
+numpy>=1.26,<2
+pillow>=10.0
+opencv-python-headless>=4.8,<4.12
+scipy>=1.11,<1.16
+setuptools<81
+psutil>=5.9
+timm>=1.0.17
+einops>=0.8
+safetensors>=0.4
+huggingface-hub>=0.24
+ftfy==6.1.1
+iopath>=0.1.10
+regex
+tqdm
+pyyaml>=6.0
+pycocotools>=2.0

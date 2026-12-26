@@ -1,0 +1,18 @@
+# 4D-WAM local HTTP service dependencies (services/wam4d_service.py)
+# Tested environment: Python 3.11 + CUDA 12.8 (matches 4D-WAM bundle metadata)
+#   torch==2.10.0+cu128
+#   torchvision==0.25.0+cu128
+# Can share policy_env together with policy/E5prit_RUA/requirements.txt.
+
+numpy>=1.26,<2
+pillow>=10.0
+opencv-python-headless>=4.8,<4.12
+scipy>=1.11,<1.16
+einops>=0.8
+safetensors>=0.8
+transformers>=5.0,<5.40
+accelerate>=1.0
+requests>=2.31
+huggingface-hub>=0.24
+pyyaml>=6.0
+av>=14.0

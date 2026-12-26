@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "e5prit-rua"
+version = "0.1.0"
+description = "Universal Robot-Use Agent (RUA) for RoboDojo Agent Track"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26,<2",
+    "pillow>=10.0",
+    "pyyaml>=6.0",
+    "opencv-python-headless>=4.8,<4.12",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.setuptools.packages.find]
+include = ["e5prit_rua*"]
+
+[tool.setuptools.package-data]
+e5prit_rua = [
+    "core/ops/assets/*.npz",
+    "core/ops/guides/*.md",
+    "core/orchestrator/templates/*.md",
+    "core/robot/*.json",
+]

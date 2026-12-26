@@ -1,0 +1,34 @@
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Runtime outputs, traces, snapshots, logs, videos & large binary weights
+weights/
+runs/
+e5prit_rua_runs/
+snapshots/
+logs/
+*.log
+*.mp4
+*.avi
+*.mkv
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.onnx
+*.npz
+!e5prit_rua/core/ops/assets/wrist_finger_silhouettes.npz
+*.tar
+*.tar.gz
+*.zip
