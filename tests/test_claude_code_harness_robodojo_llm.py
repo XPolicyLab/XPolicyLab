@@ -422,7 +422,9 @@ class ToolTests(unittest.TestCase):
         tools = tools_on(robot)
         result = act(tools, ({"left_arm": {"ee_pose": lowered}, "left_ee": {"joint_state": [0]}}, 2), ({}, 1))
         self.assertEqual(result["executed_steps"], 3)
-        self.assertEqual(robot.actions[0]["left_ee_joint_state"], [0.0])
+        # Two steps to the waypoint, evenly, and then one that holds it.
+        np.testing.assert_allclose([action["left_ee_pose"][2] for action in robot.actions], [0.86, 0.8, 0.8])
+        self.assertEqual([action["left_ee_joint_state"] for action in robot.actions], [[0.5], [0.0], [0.0]])
         tools.call("finish", {"status": "done", "summary": "ok"})
         tools.hold_to_end()
         self.assertEqual(len(robot.actions), 6)

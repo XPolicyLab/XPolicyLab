@@ -137,13 +137,13 @@ The limits are about what a command can reach. It can still use the processor an
 | `get_doc()` | The task, the control rate and step budget, every state, camera and action field with its shape, unit and frame, and where the arms and the head camera are mounted. |
 | `get_robot_description()` | The robot's parts with their joints and links, the joints of its URDF (parent, child, origin, axis and limits), the fingertips, the cameras' mount links, intrinsics and extrinsics, and the joint or link that each component of a field belongs to. |
 | `get_obs(cameras)` | RGB images of the chosen cameras, by default all, the robot state, and the steps used and remaining. Does not advance the simulation. |
-| `take_action(waypoints, get_obs)` | Runs a list of waypoints. Each has an `action`, `{part: {field: [numbers]}}`, and the `steps` for which it is held. Returns the state after the last step, the steps used and remaining, and images if `get_obs` is given. |
+| `take_action(waypoints, get_obs)` | Runs a list of waypoints. Each has an `action`, `{part: {field: [numbers]}}`, and the `steps` over which to interpolate to it. Returns the state after the last step, the steps used and remaining, and images if `get_obs` is given. |
 | `finish(status, summary)` | Ends Codex's turn with `done` or `give_up`. |
 
-RoboDojo moves the robot toward each waypoint. The harness does not interpolate or plan. `take_action` behaves as follows:
+RoboDojo's own `take_action` moves to its target in a single control step, or as fast as joint speed limits allow. Sending the same target `steps` times would make the arm rush there and then wait, so the harness interpolates across `steps`. It does no other planning: the model chooses the waypoints and the pace. `take_action` behaves as follows:
 
-- Codex gives only what changes. A gripper that is left out keeps the last target it was sent, also in later calls, so it does not drop what it holds. An arm that is left out stays where it is.
-- `arrival` in the result compares each target with the reading after the last step, because RoboDojo skips a pose that its inverse kinematics cannot reach.
+- Codex gives only what changes. A gripper that is left out keeps the last target it was sent, also in later calls, so it does not drop what it holds. An arm that is left out holds its target from the previous waypoint, or its current reading in the first waypoint of a call.
+- `arrival` in the result compares each target with the reading after the last step, because RoboDojo skips any pose that its inverse kinematics cannot reach, including intermediate targets along the path. For an out-of-reach target, the arm moves toward it and stops at the last reachable pose along the path.
 - All waypoints are checked before the first one runs. A mistake goes back to Codex as an error and nothing moves.
 
 Codex plans with the step limit. It gets no score, success flag, task name, seed, layout or simulator state. Its instructions are the same for every task, and no episode leaves anything for the next one. [environment.py](environment.py) is the only file that touches `TASK_ENV`:

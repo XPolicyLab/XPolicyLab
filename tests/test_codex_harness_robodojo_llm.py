@@ -322,15 +322,49 @@ class ToolTests(unittest.TestCase):
             # The robot's image is red on the left, green in the middle and blue on the right.
             self.assertEqual([int(rgb[12, x].argmax()) for x in (3, 12, 20)], [0, 1, 2])
 
-    def test_a_waypoint_holds_its_targets_and_the_parts_left_out(self):
+    def test_a_waypoint_moves_what_it_names_and_holds_the_parts_left_out(self):
         robot, lowered = Robot(), [*LEFT_POSE[:2], 0.8, *LEFT_POSE[3:]]
         result = act(tools_on(robot), ({"left_arm": {"ee_pose": lowered}, "left_ee": {"joint_state": [0]}}, 2), ({}, 1))
+        np.testing.assert_allclose(robot.actions[0].pop("left_ee_pose"), [*LEFT_POSE[:2], 0.86, *LEFT_POSE[3:]])
+        self.assertEqual(robot.actions[0].pop("left_ee_joint_state"), [0.5])
         # The other arm follows the control field of the given one.
-        self.assertEqual(robot.actions, 3 * [{"left_ee_pose": lowered, "left_ee_joint_state": [0.0],
-                                              "right_ee_pose": RIGHT_POSE, "right_ee_joint_state": [1.0]}])
+        held = {"right_ee_pose": RIGHT_POSE, "right_ee_joint_state": [1.0]}
+        reached = {"left_ee_pose": lowered, "left_ee_joint_state": [0.0], **held}
+        self.assertEqual(robot.actions, [held, reached, reached])
         self.assertEqual(result["executed_steps"], 3)
         self.assertEqual(result["steps"], {"used": 3, "limit": 4, "remaining": 1})
         self.assertEqual(robot.frames, 4)  # one for the start and each step, as in other policies
+
+    def test_a_waypoint_is_reached_evenly_in_its_steps(self):
+        robot = Robot()
+        act(tools_on(robot), ({"left_arm": {"joint_state": [0.3, -0.6, 0, 0, 0, 0]}}, 3))
+        np.testing.assert_allclose([action["left_arm_joint_state"][:2] for action in robot.actions],
+                                   [[0.1, -0.2], [0.2, -0.4], [0.3, -0.6]])
+
+        def about_z(angle):
+            return np.array([np.cos(angle / 2), 0, 0, np.sin(angle / 2)])
+
+        for sign in (1, -1):  # both quaternions are the same rotation
+            robot, target = Robot(), [0.0, -0.35, 0.92, *sign * about_z(np.pi / 2)]
+            act(tools_on(robot), ({"left_arm": {"ee_pose": target}}, 3))
+            sent = np.array([action["left_ee_pose"] for action in robot.actions])
+            np.testing.assert_allclose(sent[:, 0], [-0.2, -0.1, 0.0], atol=1e-12)
+            np.testing.assert_allclose(sent[:2, 3:], [about_z(np.pi / 6), about_z(np.pi / 3)], atol=1e-12)
+            np.testing.assert_allclose(sent[2], target, atol=1e-12)
+
+    def test_an_arm_starts_from_its_reading_and_a_gripper_from_its_target(self):
+        def at(height):
+            return {"ee_pose": [*LEFT_POSE[:2], height, *LEFT_POSE[3:]]}
+
+        robot = Robot(blocked={"left"}, ends_after=9)
+        tools = tools_on(robot)
+        act(tools, ({"left_arm": at(0.8), "left_ee": {"joint_state": [0.4]}}, 1))
+        robot.blocked = set()  # the arm is still at 0.92, and the gripper reads 1
+        act(tools, ({"left_arm": at(0.72), "left_ee": {"joint_state": [0]}}, 2), ({"left_arm": at(0.92)}, 2))
+        heights = [action["left_ee_pose"][2] for action in robot.actions]
+        np.testing.assert_allclose(heights, [0.8, 0.82, 0.72, 0.82, 0.92])
+        openings = [action["left_ee_joint_state"][0] for action in robot.actions]
+        np.testing.assert_allclose(openings, [0.4, 0.2, 0, 0, 0])
 
     def test_an_arm_that_changes_its_field_holds_its_reading(self):
         robot, joints = Robot(), {"joint_state": [0.1] * 6}
