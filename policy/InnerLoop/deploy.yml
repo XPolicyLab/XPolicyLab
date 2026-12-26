@@ -1,0 +1,73 @@
+# InnerLoop policy shell (XPolicyLab standard fields, then InnerLoop settings). Environment variables override:
+# INNERLOOP_RUN_ROOT / INNERLOOP_EPISODE_DIR, INNERLOOP_CODEX_HOME, INNERLOOP_AGENT_PYTHON, INNERLOOP_MODEL,
+# INNERLOOP_REASONING_EFFORT, INNERLOOP_MAX_PLANS, INNERLOOP_WALL_SECONDS, INNERLOOP_TURN_SECONDS,
+# INNERLOOP_CHECKPOINT_REVIEWER, INNERLOOP_JUDGE_URL, INNERLOOP_CONVERSATION_ROUNDS,
+# INNERLOOP_CODE_MOTION, INNERLOOP_CODEX_BIN, INNERLOOP_MODEL_ACCESS, INNERLOOP_API_BASE_URL, INNERLOOP_API_MODEL,
+# INNERLOOP_API_KEY_ENV, INNERLOOP_API_KEY_FILE.
+policy_name: InnerLoop
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: null
+gpu_id: null
+eval_batch: false
+# Episode records: <run_root>/<uuid>/ (or exactly INNERLOOP_EPISODE_DIR). A relative path is relative to this
+# folder; INNERLOOP_RUN_ROOT overrides.
+run_root: runs
+# Task text: only what the evaluator sends with the observation (the instruction and the official task description,
+# extra_info.detailed_instruction). Nothing about any task is stored in or selected by this policy.
+# For the origin of the budget keys below and of run_root, see third_party/NOTICE.md.
+# Budgets per episode (the control-step limit is the evaluator's).
+max_plans: 60
+wall_seconds: 5400
+turn_seconds: 900
+checkpoint_seconds: 60
+# Planner input tokens per episode (codex's count, cached included); 0 = no cap.
+max_input_tokens: 25000000
+# Planner: one planning round is one codex turn; tools are served over MCP by the planner process.
+model: gpt-6.2-astra
+reasoning_effort: high
+max_turn_retries: 2
+# Rounds per conversation: within one, the planner keeps its earlier rounds in full (images, calculations, tool
+# results); then a fresh conversation starts from its memory and round summaries. A conversation also ends when
+# its last request used more than conversation_context_share of the model's context window. 1 = a fresh
+# conversation every round (v0.1-v0.5). INNERLOOP_CONVERSATION_ROUNDS overrides.
+conversation_rounds: 12
+conversation_context_share: 0.6
+# Motion from code: inside run_python, robot.execute(group) runs one action group at once and returns its result
+# and a new observation, so one round can hold a short sequence with its own checks or a correction loop.
+# INNERLOOP_CODE_MOTION=0 turns it off (every motion then ends a round).
+code_motion: true
+# How the planner reaches its model (INNERLOOP_MODEL_ACCESS overrides).
+#   api: an endpoint that speaks the OpenAI Responses API (api_base_url) and a key; no account login is read.
+#     The key is read from the environment variable named by api_key_env, or else from the file api_key_file
+#     (keep that file outside the checkout, mode 0600). The key is never written to a setting, a record or a log.
+#     api_model is the endpoint's own name for the model when it differs from `model` above (a gateway's prefix,
+#     a dated snapshot); the request settings stay those of `model`. check_api.py sends one small request.
+#   account: a codex login in codex_home (INNERLOOP_CODEX_HOME), as versions 1.0 to 1.2 were run.
+model_access: api
+api_base_url: https://www.astorieai.com/v1
+api_model: gpt-6.2-astra
+api_key_env: INNERLOOP_API_KEY
+api_key_file: null
+codex_home: null
+# The codex program the planner starts (INNERLOOP_CODEX_BIN overrides): codex 0.170.0, the version every recorded
+# run with this model used. install.sh fetches it from PyPI (openai-codex-cli-bin 0.170.0) and checks its hash. The
+# planner's model catalog and feature switches are read from this program. A relative path is relative to
+# this folder.
+codex_bin: runtime/codex-0.170.0/bin/codex
+# The planner's Python (INNERLOOP_AGENT_PYTHON overrides): install.sh creates it from requirements-planner.txt.
+agent_python: runtime/planner-env/bin/python
+sandbox_python: null
+sandbox_memory_mib: 8192
+# Checkpoint reviewer between two groups of one submitted plan. judge: a local vision model served at judge_url,
+# when one answers there (the service is not part of this adapter); when none answers, the planning model is asked
+# instead. codex: the planning model always, once at checkpoint_effort without tools.
+checkpoint_reviewer: judge
+judge_url: http://127.0.0.1:8116
+checkpoint_effort: low
