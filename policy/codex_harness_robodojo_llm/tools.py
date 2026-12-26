@@ -24,8 +24,9 @@ INSTRUCTIONS = (
     "and check `arrival` in each result before you assume that a motion landed. Give take_action "
     "only what changes: it holds every part you leave out, and a gripper keeps the last target you "
     "gave it, also in later calls. Note that your total thinking time for each episode is limited "
-    "to 1800 seconds. Call finish when the task is done or cannot be done."
+    "to {time_limit_s:g} seconds. Call finish when the task is done or cannot be done."
 )
+"""What the model is told first. ``str.format`` fills in the setting ``time_limit_s``."""
 
 NARRATE = (
     " Before every tool call, write one or two short sentences: what you see in the latest images "
