@@ -24,8 +24,9 @@ INSTRUCTIONS = (
     "and check `arrival` in each result before you assume that a motion landed. Give take_action "
     "only what changes: it holds every part you leave out, and a gripper keeps the last target you "
     "gave it, also in later calls. Note that your total thinking time for each episode is limited "
-    "to 1800 seconds. Call finish when the task is done or cannot be done."
+    "to {time_limit_s:g} seconds. Call finish when the task is done or cannot be done."
 )
+"""What the model is told first. ``str.format`` fills in the setting ``time_limit_s``."""
 
 NARRATE = (
     " Before every tool call, write one or two short sentences: what you see in the latest images "
@@ -34,9 +35,12 @@ NARRATE = (
 """Added to ``INSTRUCTIONS`` with the setting ``narrate``."""
 
 SHELL = (
-    " For calculations, such as rotations and frame transforms, you also have a `run_shell` tool with python3 and "
-    "NumPy. Give the code in the command, with -c or as a here-document. The shell writes no files, keeps "
-    "nothing between commands and has no connection to the robot."
+    " For calculations, such as rotations and frame transforms, you also have a `run_shell` tool with python3. It has "
+    "the standard library, NumPy, SciPy, OpenCV (cv2), Pillow, scikit-image and transforms3d. Do not count "
+    "on any other package, and none can be installed. "
+    "Commands start in a folder with the last image that you received from each camera, such as "
+    "cam_head.jpg. Give the code in the command, with -c or as a here-document. The shell writes no files, "
+    "keeps nothing between commands and has no connection to the robot."
 )
 """Added to ``INSTRUCTIONS`` with the setting ``shell``."""
 

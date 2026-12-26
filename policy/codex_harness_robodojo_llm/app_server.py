@@ -529,6 +529,8 @@ def run_turn(
                         call_started = time.monotonic()
                         try:
                             data, images = tools.call(params.get("tool"), params.get("arguments"))
+                            if settings.shell:
+                                shell.keep_images(Path(work), images)
                         except Exception as failure:  # the simulator failed; Codex is stopped
                             tool_failure = failure
                             break

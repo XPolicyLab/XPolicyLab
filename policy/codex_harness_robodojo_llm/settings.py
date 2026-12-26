@@ -59,12 +59,14 @@ class Settings:
         if missing:
             raise ValueError(f"deploy.yml has no {', '.join(missing)}")
         values = {name: config[name] for name in names}
-        for name in ("auth_file", "codex_config", "record_dir"):
-            if not isinstance(values[name], str) and (values[name] is not None or name == "codex_config"):
+        for name in ("auth_file", "codex_config", "shell_python", "record_dir"):
+            needed = name in ("codex_config", "shell_python")
+            if not isinstance(values[name], str) and (needed or values[name] is not None):
                 raise ValueError(f"{name} must be a path, got {values[name]!r}")
         login = values["auth_file"] or Path(os.environ.get("CODEX_HOME") or "~/.codex") / "auth.json"
         values["auth_file"] = Path(login).expanduser()
         values["codex_config"] = Path(__file__).parent / Path(values["codex_config"]).expanduser()
+        values["shell_python"] = str(Path(__file__).parent / Path(values["shell_python"]).expanduser())
         if values["record_dir"]:
             values["record_dir"] = Path(values["record_dir"]).expanduser()
         if values["model"] is None:
@@ -93,8 +95,6 @@ class Settings:
             raise ValueError("api_format must be responses or chat")
         if self.api_format == "chat" and self.auth != "api_key":
             raise ValueError("api_format chat needs auth api_key")
-        if not os.path.isabs(self.shell_python):
-            raise ValueError("shell_python must be the full path of a Python")
         if self.auto_compact_tokens is not None and self.auto_compact_tokens < 1:
             raise ValueError("auto_compact_tokens must be at least 1, or null")
         if min(self.max_steps_per_call, self.max_waypoints) < 1:

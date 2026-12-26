@@ -24,7 +24,7 @@ Claude Code decides itself when it observes and acts, so `deploy.py` differs fro
 | --- | --- |
 | Policy environment | XPolicyLab, installed by `install.sh`. No GPU is used. |
 | Evaluation environment | RoboDojo's own. `claude_code_harness_robodojo_llm` uses Python stdlib only on top of XPolicyLab. |
-| Machine of the evaluation client | The Claude Code CLI (`claude`), and either a Claude subscription login (`claude auth login` / `claude setup-token`) or an API key (`ANTHROPIC_API_KEY`). The optional [shell](#a-shell-for-calculations) requires Linux `bwrap` (bubblewrap) and a Python 3 with NumPy. |
+| Machine of the evaluation client | The Claude Code CLI (`claude`), and either a Claude subscription login (`claude auth login` / `claude setup-token`) or an API key (`ANTHROPIC_API_KEY`). The [shell](#a-shell-for-calculations), on by default, requires Linux `bwrap` (bubblewrap) and the Python that `install.sh` sets up. |
 
 ```bash
 cd XPolicyLab/policy/claude_code_harness_robodojo_llm
@@ -89,7 +89,27 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/claude_code_harness
 
 ### A shell for calculations
 
-With `shell: true` in `deploy.yml`, the MCP server exposes an additional `run_shell` tool backed by Linux bubblewrap (`bwrap`) via [shell.py](shell.py). Built-in Claude Code tools remain disabled (`--tools ""`). Each command runs in an empty read-only directory with `/usr` and `shell_python` mounted read-only, minimal `/etc` (`alternatives`, `bash.bashrc`, `ld.so.cache`), `--unshare-all` (no network including `127.0.0.1`, isolated PID namespace), and `--clearenv` (no API key or OAuth token). Before Claude Code starts, `shell.check` verifies NumPy works and that none of the sandbox boundaries (including `auth_file`, `api_key_env`, and `CLAUDE_CODE_OAUTH_TOKEN`) can be read; otherwise the run stops without a score.
+With `shell: true` in `deploy.yml`, the MCP server exposes an additional `run_shell` tool backed by Linux bubblewrap (`bwrap`) via [shell.py](shell.py). Built-in Claude Code tools remain disabled (`--tools ""`). Each command starts in a read-only directory that holds only the last image Claude Code received from each camera, such as `cam_head.jpg`, with `/usr` and `shell_python` mounted read-only, minimal `/etc` (`alternatives`, `bash.bashrc`, `ld.so.cache`), `--unshare-all` (no network including `127.0.0.1`, isolated PID namespace), and `--clearenv` (no API key or OAuth token). Before Claude Code starts, `shell.check` verifies that Python has the packages below and that none of the sandbox boundaries (including `auth_file`, `api_key_env`, and `CLAUDE_CODE_OAUTH_TOKEN`) can be read; otherwise the run stops without a score. Set `shell: false` to run without the tool. A result with the shell is not comparable to one without it.
+
+The model can import the standard library and six packages. [shell_requirements.txt](shell_requirements.txt) lists them with the packages they need themselves, each with its version. To change the list, edit this file, run `install.sh` again and adapt `SHELL` in [tools.py](tools.py), which names the packages to the model.
+
+| Package | Import | For |
+| --- | --- | --- |
+| NumPy | `numpy` | arrays and linear algebra |
+| SciPy | `scipy` | rotations, optimisation, filters |
+| OpenCV | `cv2` | image processing and camera geometry |
+| Pillow | `PIL` | reading images |
+| scikit-image | `skimage` | segmentation and measuring of regions |
+| transforms3d | `transforms3d` | conversions between rotations |
+
+`install.sh` creates that Python from `/usr/bin/python3` in `.venv` of this folder, so run it on the machine of the evaluation client too. `uv` does the same:
+
+```bash
+uv venv --python /usr/bin/python3 .venv
+uv pip install --python .venv/bin/python -r shell_requirements.txt
+```
+
+It has to be Python 3.10 to 3.12. All of its files can be read in the sandbox, so do not point `shell_python` to RoboDojo's.
 
 ## Notes
 
@@ -104,7 +124,7 @@ Exposed via MCP server `robot` (`mcp__robot__<name>`):
 | `get_obs(cameras)` | RGB JPEG images (as MCP `image` blocks) + state + step counts. Does not advance simulation. |
 | `take_action(waypoints, get_obs)` | Executes up to `max_waypoints` / `max_steps_per_call` with arrival diagnostics and optional post-action images. |
 | `finish(status, summary)` | Ends the episode with `done` or `give_up`. |
-| `run_shell(command, timeout_s)` | Only present when `shell: true`; runs calculation commands in a read-only, network-disabled `bwrap` sandbox. |
+| `run_shell(command, timeout_s)` | Only present when `shell: true`; runs calculation commands, also on the last image of each camera, in a read-only, network-disabled `bwrap` sandbox. |
 
 ### Records
 

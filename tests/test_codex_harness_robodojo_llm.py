@@ -126,6 +126,7 @@ FAKE_APP_SERVER = textwrap.dedent(
         method = message.get("method")
         if method is None and "result" in message and state["waiting"]:
             record("reply", message["result"])
+            record("folder", {name: open(name, "rb").read().hex() for name in sorted(os.listdir())})
             keep({"type": "function_call_output", "output": message["result"]})
             state["waiting"] = False
             state["requests"] += 1
@@ -602,7 +603,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_codex_runs_without_tools_of_its_own(self):
         self.script(FINISH)
-        self.play()
+        self.play(time_limit_s=1234.5)
         (started,) = self.log("started")
         switches = app_server.codex_overrides(POLICY / "codex_config.toml")
         self.assertLessEqual({*switches, "--strict-config"}, set(started["args"]))
@@ -616,7 +617,9 @@ class PolicyTests(unittest.TestCase):
         # So there is no shell even if codex_config.toml switches one on.
         self.assertEqual((entry["shell_type"], self.log("command/exec")), ("disabled", []))
         (thread,) = self.log("thread/start")
-        self.assertEqual((thread["sandbox"], thread["baseInstructions"]), ("read-only", INSTRUCTIONS))
+        self.assertEqual((thread["sandbox"], thread["baseInstructions"]),
+                         ("read-only", INSTRUCTIONS.format(time_limit_s=1234.5)))
+        self.assertIn("limited to 1234.5 seconds", thread["baseInstructions"])
 
     def test_a_shell_comes_with_its_sandbox_and_leaves_a_record(self):
         command = {"type": "commandExecution", "command": "python3 -c 'print(6 * 7)'", "aggregatedOutput": "42\n",
@@ -631,7 +634,7 @@ class PolicyTests(unittest.TestCase):
         (started,), (thread,) = self.log("started"), self.log("thread/start")
         # Codex refuses to run its sandbox from a home in the folder for temporary files.
         self.assertFalse(started["env"]["CODEX_HOME"].startswith(started["env"]["TMPDIR"]))
-        self.assertEqual(thread["baseInstructions"], INSTRUCTIONS + SHELL)
+        self.assertEqual(thread["baseInstructions"], INSTRUCTIONS.format(**report["settings"]) + SHELL)
         self.assertNotIn("sandbox", thread)  # it would replace the permissions below
         switches = {}
         for key, _, value in (item.partition("=") for item in started["args"] if "=" in item):
@@ -644,6 +647,19 @@ class PolicyTests(unittest.TestCase):
         self.assertLessEqual({":minimal", sys.prefix, "/opt/codex/bin/codex"}, set(files))
         self.assertNotIn(started["env"]["CODEX_HOME"], files)
 
+    def test_commands_find_the_last_image_of_each_camera(self):
+        once = {"waypoints": [{"action": {}, "steps": 1}], "get_obs": {"cameras": ["cam_head"]}}
+        self.script({"tool": "get_doc"}, {"tool": "get_obs"}, {"tool": "take_action", "arguments": once}, FINISH)
+        self.play(shell=True, shell_python=sys.executable)
+        folders = self.log("folder")
+        self.assertEqual([list(folder) for folder in folders], [[], *3 * [["cam_head.jpg", "cam_left_wrist.jpg"]]])
+        for call, folder in ((2, folders[1]), (3, folders[2])):  # the very image that Codex received
+            self.assertEqual(folder["cam_head.jpg"], (self.folder / f"{call:03d}_cam_head.jpg").read_bytes().hex())
+        self.assertEqual(folders[1]["cam_left_wrist.jpg"], folders[3]["cam_left_wrist.jpg"])
+        self.script({"tool": "get_obs"}, FINISH)
+        self.play()
+        self.assertEqual(self.log("folder")[4:], [{}, {}])  # without the shell there is nothing to keep
+
     def test_a_shell_that_is_not_closed_stops_the_evaluation(self):
         wanted = SimpleNamespace(api_key_env="TEST_API_KEY", time_limit_s=60)
         secret = self.work / "report.json"
@@ -654,14 +670,17 @@ class PolicyTests(unittest.TestCase):
                                   env={"TEST_API_KEY": "key"}, cwd=self.work)
             return {"exitCode": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
 
-        with self.assertRaisesRegex(RuntimeError, "not closed") as caught:
+        here = {"numpy": np.__version__}
+        with patch.object(shell, "packages", return_value=here), patch.object(shell, "MODULES", ["numpy"]), \
+                self.assertRaisesRegex(RuntimeError, "not closed") as caught:
             shell.check(unprotected, [secret], wanted)
         for leak in (f"read {secret}", f"write to {self.work}", "reach the network", "read the API key"):
             self.assertIn(leak, str(caught.exception))
         self.assertEqual({file.name for file in self.work.iterdir()}, {"fake-codex", "operator", "report.json"})
-        broken = {"exitCode": 1, "stdout": "", "stderr": "No module named 'numpy'"}
-        with self.assertRaisesRegex(RuntimeError, "python3 with NumPy.*No module"):
-            shell.check(lambda params: broken, [secret], wanted)
+        other = {"numpy": "0.1"}
+        with patch.object(shell, "packages", return_value=other), \
+                self.assertRaisesRegex(RuntimeError, "shell_requirements.txt.*install.sh.*not {'numpy': '0.1'}"):
+            shell.check(unprotected, [secret], wanted)
 
     def test_a_conversation_is_summarized_only_when_asked(self):
         self.script({"tool": "get_obs", "says": [{"type": "contextCompaction", "id": "c"}]}, FINISH)
@@ -879,7 +898,7 @@ class PolicyTests(unittest.TestCase):
             ({"retries": -1}, ValueError, "not negative"),
             ({"decimals": 1.5}, ValueError, "decimals must be of type int, got 1.5"),
             ({"narrate": "false"}, ValueError, "narrate must be of type bool"),
-            ({"shell_python": "python3"}, ValueError, "full path of a Python"),
+            ({"shell_python": None}, ValueError, "shell_python must be a path"),
             ({"time_limit_s": float("inf")}, ValueError, "finite and positive"),
             ({"chat_timeout_s": 0}, ValueError, "finite and positive"),
             ({"step_limit_scale": 0}, ValueError, "finite and positive"),

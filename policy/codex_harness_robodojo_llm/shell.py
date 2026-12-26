@@ -1,9 +1,10 @@
 """The shell in which the model may calculate, closed off by Codex's own sandbox.
 
 With ``shell`` in ``deploy.yml`` the model can run commands, such as a few lines of Python. A
-command starts in an empty folder. It can run the system's programs and ``shell_python``, and read
-the folders these need, but no other file. It can write no file, and reach neither the network nor
-other processes. On Linux Codex enforces this with bubblewrap, which needs user namespaces.
+command starts in a folder that holds only the last image of each camera. It can run the system's
+programs and ``shell_python``, and read the folders these need, but no other file. It can write no
+file, and reach neither the network nor other processes. On Linux Codex enforces this with
+bubblewrap, which needs user namespaces.
 ``check`` tries it out before the model is asked anything, because not every machine allows them.
 """
 
@@ -26,11 +27,23 @@ PROFILE = "calculator"
 ETC = ("alternatives", "bash.bashrc", "ld.so.cache")
 """What programs need of /etc. The rest stays closed, because it can hold the machine's secrets."""
 
+REQUIREMENTS = Path(__file__).with_name("shell_requirements.txt")
+"""What the model can import besides the standard library."""
+
+MODULES = ("numpy", "scipy.optimize", "scipy.spatial.transform", "cv2", "PIL.Image", "skimage.measure",
+           "transforms3d")
+"""Modules of these packages that ``check`` imports, because an installed one can still be broken."""
+
 # Runs in the sandbox and prints what a command can do there but must not.
 PROBE = """
 import json, os, socket, sys, tempfile
-import numpy
+from importlib.metadata import version
 asked = json.loads(sys.argv[1])
+has = {name: version(name) for name in asked["packages"]}
+if has != asked["packages"]:
+    sys.exit(f"it has {has}, not {asked['packages']}")
+for name in asked["modules"]:
+    __import__(name)
 found = []
 def attempt(what, action):
     try:
@@ -53,6 +66,8 @@ print(json.dumps(sorted(set(found))))
 def switches(command: list[str], env: dict[str, str], folder: Path, settings: Settings) -> list[str]:
     """The ``key=value`` settings with which ``command``, a Codex, offers the closed shell in ``folder``."""
     python = settings.shell_python
+    if not os.access(python, os.X_OK):
+        raise RuntimeError(f"The shell has no Python at {python}. install.sh sets one up.")
     where = "import json, sys; print(json.dumps([sys.prefix, sys.base_prefix]))"
     prefixes = json.loads(_output([python, "-I", "-c", where], env, folder, settings))
     # Codex starts each command through a link in its home that leads to its own program.
@@ -88,17 +103,36 @@ def check(run: Callable[[dict[str, Any]], dict[str, Any]], files: list[Path], se
     with socket.create_server(("127.0.0.1", 0)) as listener:
         main = getattr(sys.modules["__main__"], "__file__", None)  # of the evaluation client
         closed = [os.path.abspath(file) for file in (*files, __file__, main, "/etc/hostname") if file]
-        asked = {"files": closed, "port": listener.getsockname()[1], "variable": settings.api_key_env}
+        asked = {"files": closed, "port": listener.getsockname()[1], "packages": packages(), "modules": MODULES,
+                 "variable": settings.api_key_env}
         result = run({
             "command": ["python3", "-c", PROBE, json.dumps(asked)],
             "timeoutMs": round(settings.time_limit_s * 1000),
         })
     if result["exitCode"] != 0:
         reason = (result["stderr"] or result["stdout"]).strip()[-1000:]
-        raise RuntimeError(f"The shell needs a python3 with NumPy that runs in Codex's sandbox: {reason}")
+        raise RuntimeError(f"The shell needs a python3 with the packages of {REQUIREMENTS} that runs in "
+                           f"Codex's sandbox. install.sh sets one up. {reason}")
     found = json.loads(result["stdout"])
     if found:
         raise RuntimeError(f"The shell is not closed. A command can {', '.join(found)}")
+
+
+def keep_images(folder: Path, images: dict[str, bytes]) -> None:
+    """Put the ``images`` that the model just received into ``folder``, where its commands start.
+
+    Each one replaces the last image of its camera. The model's commands can read but not change them.
+    """
+    for camera, image in images.items():
+        new = folder.with_name("next.jpg")  # moved into place, so no command reads half an image
+        new.write_bytes(image)
+        new.replace(folder / f"{camera}.jpg")
+
+
+def packages() -> dict[str, str]:
+    """The packages that the shell's Python must have, with their versions."""
+    lines = REQUIREMENTS.read_text(encoding="utf-8").splitlines()
+    return dict(line.split("==") for line in lines if line and not line.startswith("#"))
 
 
 def _output(command: list[str], env: dict[str, str], cwd: Path, settings: Settings) -> str:

@@ -1,0 +1,15 @@
+# The Python packages of the model's shell, for Python 3.10 to 3.12. install.sh installs them with pip,
+# and `uv pip install -r` takes this file too. shell.py checks the versions before each episode, so the
+# model finds the same packages on every machine.
+numpy==1.26.4
+scipy==1.15.3
+opencv-python-headless==4.11.0.86
+pillow==12.0.0
+scikit-image==0.25.2
+transforms3d==0.4.2
+# What these packages need themselves.
+imageio==2.38.0
+lazy-loader==0.6
+networkx==3.4.2
+packaging==26.4
+tifffile==2025.5.10

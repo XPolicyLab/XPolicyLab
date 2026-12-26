@@ -669,14 +669,15 @@ class PolicyTests(unittest.TestCase):
 
     def test_claude_runs_bare_isolated_and_never_leaks_api_key(self):
         self.script(FINISH)
-        self.play()
+        self.play(time_limit_s=1234.5)
         (started,) = self.log("started")
         self.assertIn("--bare", started["args"])
         self.assertNotIn("--safe-mode", started["args"])
         self.assertIn("--strict-mcp-config", started["args"])
         self.assertIn("--disable-slash-commands", started["args"])
         self.assertEqual(started["tools"], "")
-        self.assertEqual(started["system_prompt"], INSTRUCTIONS)
+        self.assertEqual(started["system_prompt"], INSTRUCTIONS.format(time_limit_s=1234.5))
+        self.assertIn("limited to 1234.5 seconds", started["system_prompt"])
         self.assertFalse(started["login_file"])
         self.assertEqual(started["env"]["ANTHROPIC_API_KEY"], "sk-ant-test-secret-value")
         self.assertEqual(started["env"]["ANTHROPIC_BASE_URL"], "https://api.example.test")
@@ -778,12 +779,32 @@ class PolicyTests(unittest.TestCase):
             report = self.play(shell=True, shell_python=sys.executable)
         self.assertEqual((report["commands"], report["tool_calls"], report["settings"]["shell"]), (1, 1, True))
         (started,) = self.log("started")
-        self.assertEqual(started["system_prompt"], INSTRUCTIONS + SHELL)
+        self.assertEqual(started["system_prompt"], INSTRUCTIONS.format(**report["settings"]) + SHELL)
         self.assertIn("run_shell", self.log("mcp_tools")[0])
         self.assertEqual(started["tools"], "")  # built-in Bash stays off
         transcript = (self.folder / "transcript.md").read_text()
         for text in ("```text\npython3 -c 'print(6 * 7)'\n```", "```text\n42\n[exit code 0]\n```"):
             self.assertIn(text, transcript)
+
+    def test_commands_find_the_last_image_of_each_camera(self):
+        seen = []
+
+        def create(folder, settings):
+            def run_command(command, timeout_s):
+                seen.append({file.name: file.read_bytes() for file in sorted(folder.iterdir())})
+                return {"exitCode": 0, "stdout": "", "stderr": ""}
+
+            closed = {"exitCode": 0, "stdout": "[]", "stderr": ""}
+            return SimpleNamespace(exec_argv=lambda argv, timeout_s: closed, run_command=run_command)
+
+        look = {"tool": "run_shell", "arguments": {"command": "ls"}}
+        once = {"waypoints": [{"action": {}, "steps": 1}], "get_obs": {"cameras": ["cam_head"]}}
+        self.script(look, {"tool": "get_obs"}, look, {"tool": "take_action", "arguments": once}, look, FINISH)
+        with patch.object(shell.SandboxedShell, "create", side_effect=create):
+            self.play(shell=True, shell_python=sys.executable)
+        self.assertEqual([list(folder) for folder in seen], [[], *2 * [["cam_head.jpg", "cam_left_wrist.jpg"]]])
+        for call, folder in ((1, seen[1]), (2, seen[2])):  # the very image that Claude Code received
+            self.assertEqual(folder["cam_head.jpg"], (self.folder / f"{call:03d}_cam_head.jpg").read_bytes())
 
     def test_a_shell_that_is_not_closed_stops_the_evaluation(self):
         wanted = SimpleNamespace(api_key_env="TEST_ANTHROPIC_KEY", time_limit_s=60)
@@ -800,13 +821,16 @@ class PolicyTests(unittest.TestCase):
             )
             return {"exitCode": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
 
-        with self.assertRaisesRegex(RuntimeError, "not closed") as caught:
+        here = {"numpy": np.__version__}
+        with patch.object(shell, "packages", return_value=here), patch.object(shell, "MODULES", ["numpy"]), \
+                self.assertRaisesRegex(RuntimeError, "not closed") as caught:
             shell.check(unprotected, [secret], wanted)
         for leak in (f"read {secret}", f"write to {self.work}", "reach the network", "read the API key"):
             self.assertIn(leak, str(caught.exception))
-        broken = {"exitCode": 1, "stdout": "", "stderr": "No module named 'numpy'"}
-        with self.assertRaisesRegex(RuntimeError, "python3 with NumPy.*No module"):
-            shell.check(lambda params: broken, [secret], wanted)
+        other = {"numpy": "0.1"}
+        with patch.object(shell, "packages", return_value=other), \
+                self.assertRaisesRegex(RuntimeError, "shell_requirements.txt.*install.sh.*not {'numpy': '0.1'}"):
+            shell.check(unprotected, [secret], wanted)
 
     def test_sandboxed_shell_remounts_readonly_and_clears_bwrap_parent_env(self):
         wanted = SimpleNamespace(shell_python=sys.executable, time_limit_s=60)
@@ -991,7 +1015,7 @@ class PolicyTests(unittest.TestCase):
             ({"auth": "api_key", "api_key_env": ""}, ValueError, "auth api_key needs an api_key_env"),
             ({"auto_compact_tokens": 50_000}, ValueError, "at least 100000"),
             ({"eval_batch": True}, ValueError, "eval_batch: false"),
-            ({"shell_python": "python3"}, ValueError, "full path of a Python"),
+            ({"shell_python": None}, ValueError, "shell_python must be a path"),
             ({"auth": "subscription", "auth_file": str(self.work / "missing/.credentials.json")},
              ClaudeFailed, "No Claude Code login"),
             ({"auth": "api_key", "api_key_env": "UNSET_CLAUDE_KEY"}, ClaudeFailed, "UNSET_CLAUDE_KEY holds no API key"),
