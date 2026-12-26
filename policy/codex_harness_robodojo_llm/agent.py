@@ -16,7 +16,7 @@ from .app_server import ToolError, codex_switches, run_turn
 from .chat_api import ChatApi
 from .record import Recorded, Transcript
 from .settings import Settings
-from .tools import INSTRUCTIONS, NARRATE, RobotTools
+from .tools import INSTRUCTIONS, NARRATE, SHELL, RobotTools
 
 
 class CodexFailed(ConnectionError):
@@ -52,11 +52,11 @@ def _play(tools: RobotTools, api_base: str | None) -> dict[str, Any]:
     print(f"[codex] record in {folder}", flush=True)
     transcript = Transcript(folder, env.task)
     failure: BaseException | None = None
+    instructions = INSTRUCTIONS + (SHELL if settings.shell else "") + (NARRATE if settings.narrate else "")
     try:
         turn = run_turn(
             Recorded(tools, folder, transcript), env.task, settings,
-            switches=switches, instructions=INSTRUCTIONS + (NARRATE if settings.narrate else ""),
-            record=folder, said=transcript.said,
+            switches=switches, instructions=instructions, record=folder, said=transcript.said,
         )
         if turn["stop_reason"] == "codex_error":
             failure = CodexFailed(f"Codex failed: {turn['error']}")

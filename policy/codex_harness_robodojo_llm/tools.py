@@ -32,6 +32,13 @@ NARRATE = (
 )
 """Added to ``INSTRUCTIONS`` with the setting ``narrate``."""
 
+SHELL = (
+    " For calculations, such as rotations and frame transforms, you also have a shell with python3 and "
+    "NumPy. Give the code in the command, with -c or as a here-document. The shell writes no files, keeps "
+    "nothing between commands and has no connection to the robot."
+)
+"""Added to ``INSTRUCTIONS`` with the setting ``shell``."""
+
 
 class BadArguments(ValueError):
     """The model's arguments cannot be used."""

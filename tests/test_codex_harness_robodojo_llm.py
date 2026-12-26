@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -29,14 +30,14 @@ from xml.etree import ElementTree
 import numpy as np
 import yaml
 
-from XPolicyLab.policy.codex_harness_robodojo_llm import app_server, chat_api, environment, settings
+from XPolicyLab.policy.codex_harness_robodojo_llm import app_server, chat_api, environment, settings, shell
 from XPolicyLab.policy.codex_harness_robodojo_llm.agent import CodexFailed
 from XPolicyLab.policy.codex_harness_robodojo_llm.chat_api import ChatApi
 from XPolicyLab.policy.codex_harness_robodojo_llm.deploy import eval_one_episode
 from XPolicyLab.policy.codex_harness_robodojo_llm.environment import Environment
 from XPolicyLab.policy.codex_harness_robodojo_llm.model import Model
 from XPolicyLab.policy.codex_harness_robodojo_llm.settings import Settings
-from XPolicyLab.policy.codex_harness_robodojo_llm.tools import INSTRUCTIONS, NARRATE, RobotTools
+from XPolicyLab.policy.codex_harness_robodojo_llm.tools import INSTRUCTIONS, NARRATE, SHELL, RobotTools
 from XPolicyLab.utils.action_chunks import validate_robot_state_dict
 from XPolicyLab.utils.process_data import decode_image_bit, encode_image_bit
 
@@ -50,7 +51,8 @@ POLICY = Path(__file__).resolve().parents[1] / "policy/codex_harness_robodojo_ll
 # turn with that codexErrorInfo, after which another turn goes on with the next
 # step. "sends" sends messages as they are and then waits, and "stall" makes it
 # stop reading after its tool call and ignore a termination. With no steps left it ends the turn. An
-# interrupt ends it too.
+# interrupt ends it too. It runs no command. Of ``command/exec`` it says that everything is closed,
+# and a commandExecution among what it "says" is also announced as started.
 # A thread that is not ephemeral gets a rollout file in $CODEX_HOME, like Codex's.
 FAKE_APP_SERVER = textwrap.dedent(
     """
@@ -63,6 +65,9 @@ FAKE_APP_SERVER = textwrap.dedent(
                                       "supported_reasoning_levels": [{"effort": "medium"}],
                                       "context_window": 272000}]}))
         sys.exit(0)
+    if "sandbox" in args:
+        print("/opt/codex/bin/codex")
+        sys.exit(0)
     print("fake app-server started", file=sys.stderr, flush=True)
     here = os.path.dirname(os.path.abspath(__file__))
     steps = json.load(open(os.path.join(here, "steps.json")))
@@ -71,7 +76,7 @@ FAKE_APP_SERVER = textwrap.dedent(
         "args": args,
         "pid": os.getpid(),
         "login": os.path.exists(os.path.join(os.environ["CODEX_HOME"], "auth.json")),
-        "env": {name: os.environ.get(name) for name in ("HOME", "CODEX_HOME", "TEST_API_KEY", "NO_PROXY")},
+        "env": {name: os.environ.get(name) for name in ("HOME", "CODEX_HOME", "TMPDIR", "TEST_API_KEY", "NO_PROXY")},
     }}) + "\\n")
     log.flush()
     state = {"waiting": False, "requests": 0, "done": False, "rollout": None}
@@ -104,6 +109,8 @@ FAKE_APP_SERVER = textwrap.dedent(
                     send(message)
                 return
             for item in step.get("says", []):
+                if item["type"] == "commandExecution":
+                    send({"method": "item/started", "params": {"item": item}})
                 send({"method": "item/completed", "params": {"item": item}})
             state["waiting"] = True
             send({"id": 500 + len(steps), "method": "item/tool/call",
@@ -141,6 +148,8 @@ FAKE_APP_SERVER = textwrap.dedent(
                     keep({"type": "session_meta", "id": "th"})
                 send({"id": message["id"], "result": {
                     "thread": {"id": "th", "path": state["rollout"]}, "model": "test-model"}})
+            elif method == "command/exec":
+                send({"id": message["id"], "result": {"exitCode": 0, "stdout": "[]", "stderr": ""}})
             elif method == "initialize":
                 send({"id": message["id"], "result": {"userAgent": "test/0.0.0"}})
             else:
@@ -604,6 +613,55 @@ class PolicyTests(unittest.TestCase):
         for key in ("tool_mode", "multi_agent_version", "apply_patch_tool_type", "context_window",
                     "max_context_window", "auto_compact_token_limit"):
             self.assertIsNone(entry[key], key)
+        # So there is no shell even if codex_config.toml switches one on.
+        self.assertEqual((entry["shell_type"], self.log("command/exec")), ("disabled", []))
+        (thread,) = self.log("thread/start")
+        self.assertEqual((thread["sandbox"], thread["baseInstructions"]), ("read-only", INSTRUCTIONS))
+
+    def test_a_shell_comes_with_its_sandbox_and_leaves_a_record(self):
+        command = {"type": "commandExecution", "command": "python3 -c 'print(6 * 7)'", "aggregatedOutput": "42\n",
+                   "exitCode": 0}
+        self.script({"tool": "get_obs", "says": [command]}, FINISH)
+        report = self.play(shell=True, shell_python=sys.executable)
+        self.assertEqual((report["commands"], report["tool_calls"], report["settings"]["shell"]), (1, 2, True))
+        transcript = (self.folder / "transcript.md").read_text()
+        for text in ("```text\npython3 -c 'print(6 * 7)'\n```", "```text\n42\n[exit code 0]\n```"):
+            self.assertIn(text, transcript)
+
+        (started,), (thread,) = self.log("started"), self.log("thread/start")
+        # Codex refuses to run its sandbox from a home in the folder for temporary files.
+        self.assertFalse(started["env"]["CODEX_HOME"].startswith(started["env"]["TMPDIR"]))
+        self.assertEqual(thread["baseInstructions"], INSTRUCTIONS + SHELL)
+        self.assertNotIn("sandbox", thread)  # it would replace the permissions below
+        switches = {}
+        for key, _, value in (item.partition("=") for item in started["args"] if "=" in item):
+            switches[key] = value  # the last one counts
+        self.assertEqual((switches["features.shell_tool"], switches["features.view_image"]), ("true", "false"))
+        self.assertEqual(switches["shell_environment_policy.inherit"], '"none"')
+        self.assertEqual(switches["permissions.calculator.network.enabled"], "false")
+        files = json.loads(switches["permissions.calculator.filesystem"].replace('" = "', '": "'))
+        self.assertNotIn("write", files.values())
+        self.assertLessEqual({":minimal", sys.prefix, "/opt/codex/bin/codex"}, set(files))
+        self.assertNotIn(started["env"]["CODEX_HOME"], files)
+
+    def test_a_shell_that_is_not_closed_stops_the_evaluation(self):
+        wanted = SimpleNamespace(api_key_env="TEST_API_KEY", time_limit_s=60)
+        secret = self.work / "report.json"
+        secret.write_text("{}")
+
+        def unprotected(params):
+            done = subprocess.run([sys.executable, *params["command"][1:]], capture_output=True, text=True,
+                                  env={"TEST_API_KEY": "key"}, cwd=self.work)
+            return {"exitCode": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
+
+        with self.assertRaisesRegex(RuntimeError, "not closed") as caught:
+            shell.check(unprotected, [secret], wanted)
+        for leak in (f"read {secret}", f"write to {self.work}", "reach the network", "read the API key"):
+            self.assertIn(leak, str(caught.exception))
+        self.assertEqual({file.name for file in self.work.iterdir()}, {"fake-codex", "operator", "report.json"})
+        broken = {"exitCode": 1, "stdout": "", "stderr": "No module named 'numpy'"}
+        with self.assertRaisesRegex(RuntimeError, "python3 with NumPy.*No module"):
+            shell.check(lambda params: broken, [secret], wanted)
 
     def test_a_conversation_is_summarized_only_when_asked(self):
         self.script({"tool": "get_obs", "says": [{"type": "contextCompaction", "id": "c"}]}, FINISH)
@@ -821,6 +879,7 @@ class PolicyTests(unittest.TestCase):
             ({"retries": -1}, ValueError, "not negative"),
             ({"decimals": 1.5}, ValueError, "decimals must be of type int, got 1.5"),
             ({"narrate": "false"}, ValueError, "narrate must be of type bool"),
+            ({"shell_python": "python3"}, ValueError, "full path of a Python"),
             ({"time_limit_s": float("inf")}, ValueError, "finite and positive"),
             ({"chat_timeout_s": 0}, ValueError, "finite and positive"),
             ({"step_limit_scale": 0}, ValueError, "finite and positive"),

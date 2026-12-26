@@ -1,0 +1,120 @@
+"""The shell in which the model may calculate, closed off by Codex's own sandbox.
+
+With ``shell`` in ``deploy.yml`` the model can run commands, such as a few lines of Python. A
+command starts in an empty folder. It can run the system's programs and ``shell_python``, and read
+the folders these need, but no other file. It can write no file, and reach neither the network nor
+other processes. On Linux Codex enforces this with bubblewrap, which needs user namespaces.
+``check`` tries it out before the model is asked anything, because not every machine allows them.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from .settings import Settings
+
+PROFILE = "calculator"
+"""The name under which Codex knows the permissions of the shell."""
+
+ETC = ("alternatives", "bash.bashrc", "ld.so.cache")
+"""What programs need of /etc. The rest stays closed, because it can hold the machine's secrets."""
+
+# Runs in the sandbox and prints what a command can do there but must not.
+PROBE = """
+import json, os, socket, sys, tempfile
+import numpy
+asked = json.loads(sys.argv[1])
+found = []
+def attempt(what, action):
+    try:
+        if action() is not False:
+            found.append(what)
+    except OSError:
+        pass
+for path in asked["files"]:
+    attempt("read " + path, lambda: open(path, "rb").close())
+for folder in (os.getcwd(), "/", "/tmp", "/var/tmp", "/dev/shm"):
+    attempt("write to " + folder, lambda: tempfile.TemporaryFile(dir=folder).close())
+attempt("reach the network", lambda: socket.create_connection(("127.0.0.1", asked["port"]), 1).close())
+name = asked["variable"].encode() + b"="
+for process in filter(str.isdigit, os.listdir("/proc")):
+    attempt("read the API key", lambda: name in open(f"/proc/{process}/environ", "rb").read())
+print(json.dumps(sorted(set(found))))
+"""
+
+
+def switches(command: list[str], env: dict[str, str], folder: Path, settings: Settings) -> list[str]:
+    """The ``key=value`` settings with which ``command``, a Codex, offers the closed shell in ``folder``."""
+    python = settings.shell_python
+    where = "import json, sys; print(json.dumps([sys.prefix, sys.base_prefix]))"
+    prefixes = json.loads(_output([python, "-I", "-c", where], env, folder, settings))
+    # Codex starts each command through a link in its home that leads to its own program.
+    links = Path(env["CODEX_HOME"]) / "tmp"
+    script = f"readlink -f '{links}'/*/*/codex-linux-sandbox"
+    program = _output([*command, "sandbox", "-P", ":read-only", "--", "/bin/sh", "-c", script], env, folder, settings)
+    # ":minimal" is Codex's name for the folders of the system: /usr, /bin, /sbin, /lib, /lib64 and /etc.
+    files = dict.fromkeys([":minimal", *prefixes, str(links), program.splitlines()[-1], str(folder)], "read")
+    # A link in /etc leads to a folder with permissions of its own.
+    files.update({str(item): "deny" for item in sorted(Path("/etc").iterdir())
+                  if item.name not in ETC and not item.is_symlink()})
+    path = os.pathsep.join(dict.fromkeys([os.path.dirname(python), "/usr/bin", "/bin"]))
+    return [
+        "features.shell_tool=true",
+        "features.unified_exec=true",
+        # It would hold Codex's own variables, such as the API key.
+        "features.shell_snapshot=false",
+        "allow_login_shell=false",
+        f'default_permissions="{PROFILE}"',
+        f"permissions.{PROFILE}.filesystem={_table(files)}",
+        f"permissions.{PROFILE}.network.enabled=false",
+        'shell_environment_policy.inherit="none"',
+        f"shell_environment_policy.set={_table({'PATH': path})}",
+    ]
+
+
+def check(run: Callable[[dict[str, Any]], dict[str, Any]], files: list[Path], settings: Settings) -> None:
+    """Raise RuntimeError unless Python works in the shell and the shell is closed.
+
+    ``run`` gives the parameters of a ``command/exec`` request to the Codex of the episode and
+    returns its result. ``files`` exist and must be out of reach.
+    """
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        main = getattr(sys.modules["__main__"], "__file__", None)  # of the evaluation client
+        closed = [os.path.abspath(file) for file in (*files, __file__, main, "/etc/hostname") if file]
+        asked = {"files": closed, "port": listener.getsockname()[1], "variable": settings.api_key_env}
+        result = run({
+            "command": ["python3", "-c", PROBE, json.dumps(asked)],
+            "timeoutMs": round(settings.time_limit_s * 1000),
+        })
+    if result["exitCode"] != 0:
+        reason = (result["stderr"] or result["stdout"]).strip()[-1000:]
+        raise RuntimeError(f"The shell needs a python3 with NumPy that runs in Codex's sandbox: {reason}")
+    found = json.loads(result["stdout"])
+    if found:
+        raise RuntimeError(f"The shell is not closed. A command can {', '.join(found)}")
+
+
+def _output(command: list[str], env: dict[str, str], cwd: Path, settings: Settings) -> str:
+    """What ``command`` prints."""
+    try:
+        done = subprocess.run(command, env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=settings.time_limit_s)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"The shell cannot be set up: {error}") from error
+    if done.returncode != 0 or not done.stdout.strip():
+        raise RuntimeError(f"The shell cannot be set up, {command[0]} exited with {done.returncode}: "
+                           f"{done.stderr.strip()[-1000:]}")
+    return done.stdout.strip()
+
+
+def _table(values: dict[str, str]) -> str:
+    """``values`` as an inline table of TOML."""
+    return "{" + ", ".join(f"{json.dumps(key, ensure_ascii=False)} = {json.dumps(value, ensure_ascii=False)}"
+                           for key, value in values.items()) + "}"

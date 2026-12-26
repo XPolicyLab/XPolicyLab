@@ -6,7 +6,8 @@ caller's ``call``. Token usage is read from Codex's own usage notifications.
 Codex reaches the model with a Codex login or with an API's address and key
 (``Settings.auth``). It gets a private home that holds at most the login, and
 the settings file (``codex_config.toml``) switches off its own tools, so the
-dynamic tools are all it can use. The whole rollout is kept: every message exchanged
+dynamic tools are all it can use, besides the shell of ``shell.py`` if
+``Settings.shell`` asks for it. The whole rollout is kept: every message exchanged
 with Codex, Codex's own record of the thread, its setup and its log. Standard
 library only.
 """
@@ -29,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import shell
 from .settings import Settings
 
 
@@ -304,6 +306,8 @@ def _private_codex(
         apply_patch_tool_type=None,
         experimental_supported_tools=[],
         supports_search_tool=False,
+        # Disabled, there is no shell whatever codex_config.toml says.
+        shell_type="unified_exec" if settings.shell else "disabled",
         include_skills_usage_instructions=False,
         include_apps_usage_instructions=False,
         include_plugin_usage_instructions=False,
@@ -312,6 +316,11 @@ def _private_codex(
         # With no window known, this alone decides when Codex compacts. None never does.
         auto_compact_token_limit=settings.auto_compact_tokens,
     )
+    if settings.shell:
+        # Codex cannot sandbox a command while its home is in the folder for temporary files.
+        env["TMPDIR"] = str(root / "tmp")
+        (root / "tmp").mkdir()
+        command += [arg for item in shell.switches(command, env, root / "work", settings) for arg in ("-c", item)]
     catalog = root / "models.json"
     catalog.write_text(json.dumps({"models": models}), encoding="utf-8")
     return [*command, "-c", f"model_catalog_json={json.dumps(str(catalog))}"], env, entry
@@ -329,7 +338,6 @@ def _plain_model(name: str) -> dict[str, Any]:
         "supported_reasoning_levels": [],
         "supports_reasoning_summary_parameter": False,
         "support_verbosity": False,
-        "shell_type": "disabled",
         "visibility": "list",
         "supported_in_api": True,
         "priority": 0,
@@ -362,7 +370,7 @@ def _content_items(data: dict[str, Any] | str, images: dict[str, bytes]) -> dict
 def _is_answer(method: str | None, params: dict[str, Any]) -> bool:
     """Whether this message shows that the model is answering."""
     if method in ("item/started", "item/completed"):
-        return params["item"]["type"] in ("agentMessage", "reasoning")
+        return params["item"]["type"] in ("agentMessage", "reasoning", "commandExecution")
     return method in ("thread/tokenUsage/updated", "item/tool/call") or str(method).startswith(
         ("item/agentMessage/", "item/reasoning/")
     )
@@ -402,8 +410,8 @@ def run_turn(
     new text, ``settings.retries`` times and ``settings.retry_wait_s`` apart.
 
     ``said(kind, text)`` receives what Codex writes besides its tool calls: each
-    ``message``, the model's ``reasoning`` or ``reasoning_summary``, whichever its API gives, and a
-    note at each ``compaction``.
+    ``message``, the model's ``reasoning`` or ``reasoning_summary``, whichever its API gives, each
+    ``command`` of the shell and its ``output``, and a note at each ``compaction``.
 
     The existing folder ``record`` receives the rollout however the turn ends:
     ``codex_messages.jsonl`` (see ``AppServer``), Codex's own ``rollout-*.jsonl``
@@ -413,7 +421,7 @@ def run_turn(
     started = time.monotonic()
     tool_time = 0.0
     usage: dict[str, dict] = {}  # running total per Codex thread
-    usage_updates = tool_calls = retries = compactions = 0
+    usage_updates = tool_calls = commands = retries = compactions = 0
     stop_reason, error, codex, actual_model = "model_stopped", None, None, None
     # Why the model is not answering, or None while it does. Time that runs out
     # meanwhile says nothing about the agent.
@@ -443,6 +451,11 @@ def run_turn(
                 deadline(),
             ).get("userAgent")
             server.send({"method": "initialized", "params": {}})
+            if settings.shell:
+                shell.check(
+                    lambda params: server.request("command/exec", params, deadline()),
+                    [record / "codex_messages.jsonl", Path(root) / "models.json"], settings,
+                )
             thread = server.request(
                 "thread/start",
                 {
@@ -451,7 +464,8 @@ def run_turn(
                     # Codex writes its rollout of the thread into its private home.
                     "ephemeral": False,
                     "approvalPolicy": "never",
-                    "sandbox": "read-only",
+                    # With the shell, the permissions among its switches apply.
+                    **({} if settings.shell else {"sandbox": "read-only"}),
                     "config": {"model_reasoning_effort": settings.effort} if settings.effort else {},
                     # Replaces Codex's instructions for coding work.
                     "baseInstructions": instructions,
@@ -525,6 +539,9 @@ def run_turn(
                         interrupt()
                     elif tools.ended and wind_down is None:
                         wind_down = time.monotonic() + settings.end_wait_s
+                elif method == "item/started" and params["item"]["type"] == "commandExecution":
+                    commands += 1  # here, because a command may still run when the turn ends
+                    said("command", params["item"]["command"])
                 elif method == "item/completed":
                     item = params["item"]
                     if item["type"] == "agentMessage" and item.get("text"):
@@ -535,6 +552,9 @@ def run_turn(
                                             ("reasoning_summary", item.get("summary"))):
                             if texts:
                                 said(kind, "\n\n".join(texts))
+                    elif item["type"] == "commandExecution":
+                        output = (item.get("aggregatedOutput") or "").rstrip()
+                        said("output", f"{output}\n[exit code {item.get('exitCode')}]".lstrip())
                     elif item["type"] == "contextCompaction":
                         compactions += 1
                         said("compaction", "The conversation up to here was replaced by a summary.")
@@ -614,6 +634,8 @@ def run_turn(
         "compactions": compactions,
         # Tool calls that Codex made, those returned with an error included.
         "tool_calls": tool_calls,
+        # Commands that the model ran in the shell. Always 0 without it.
+        "commands": commands,
         # Seconds that count toward time_limit_s: the turn without the time inside tool calls.
         "agent_time_s": round(elapsed - tool_time, 1),
         # Seconds inside tool calls, most of it simulation.
