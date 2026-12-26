@@ -36,6 +36,7 @@ from XPolicyLab.policy.claude_code_harness_robodojo_llm import (
     claude_runner,
     environment,
     mcp_server,
+    record,
     settings,
     shell,
 )
@@ -908,7 +909,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((report["commands"], report["tool_calls"], report["settings"]["shell"]), (1, 1, True))
         (started,) = self.log("started")
         self.assertEqual(started["system_prompt"],
-                         INSTRUCTIONS.format(**report["settings"]) + SHELL.format(history=HISTORY, folder_mb=500))
+                         INSTRUCTIONS.format(**report["settings"]) + SHELL.format(history=HISTORY, folder_mb=500, cpus=4))
         self.assertLessEqual({"run_shell", "view_image"}, set(self.log("mcp_tools")[0]))
         self.assertEqual(started["tools"], "")  # built-in Bash stays off
         transcript = (self.folder / "transcript.md").read_text()
@@ -982,7 +983,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse((self.work / "claude.jsonl").exists())
 
     def test_a_shell_that_is_not_closed_stops_the_evaluation(self):
-        wanted = SimpleNamespace(api_key_env="TEST_ANTHROPIC_KEY", time_limit_s=60, shell_folder_mb=500)
+        wanted = SimpleNamespace(api_key_env="TEST_ANTHROPIC_KEY", time_limit_s=60, shell_folder_mb=500, shell_cpus=0)
         secret = self.work / "report.json"
         secret.write_text("{}")
         (self.work / "images").mkdir()
@@ -1001,8 +1002,8 @@ class PolicyTests(unittest.TestCase):
         with patch.object(shell, "packages", return_value=here), patch.object(shell, "MODULES", ["numpy"]), \
                 self.assertRaisesRegex(RuntimeError, "not closed") as caught:
             shell.check(unprotected, [secret], wanted)
-        for leak in (f"read {secret}", "write to images", "write files of any size", "reach the network",
-                     "read the API key"):
+        for leak in (f"read {secret}", "write to images", "write files of any size", "use more processors",
+                     "reach the network", "read the API key"):
             self.assertIn(leak, str(caught.exception))
         other = {"numpy": "0.1"}
         with patch.object(shell, "packages", return_value=other), \
@@ -1010,7 +1011,7 @@ class PolicyTests(unittest.TestCase):
             shell.check(unprotected, [secret], wanted)
 
     def test_sandboxed_shell_remounts_readonly_and_clears_bwrap_parent_env(self):
-        wanted = SimpleNamespace(shell_python=sys.executable, time_limit_s=60, shell_folder_mb=500)
+        wanted = SimpleNamespace(shell_python=sys.executable, time_limit_s=60, shell_folder_mb=500, shell_cpus=1)
         with patch.object(shell.shutil, "which", return_value="/usr/bin/bwrap"), \
                 patch.object(shell, "_output", return_value=json.dumps([sys.prefix, sys.base_prefix])):
             box = shell.SandboxedShell.create(self.work, wanted)
@@ -1029,7 +1030,7 @@ class PolicyTests(unittest.TestCase):
 
         with patch.object(shell.subprocess, "Popen", side_effect=OSError) as started, self.assertRaises(OSError):
             box.exec_argv(["python3", "-c", "print('ok')"], 10.0)
-        self.assertEqual(started.call_args.args[0][1:3], ["--fsize=500000000", "/usr/bin/bwrap"])
+        self.assertIn("--fsize=500000000 /usr/bin/bwrap --unshare-all", " ".join(started.call_args.args[0]))
         self.assertEqual(started.call_args.kwargs["env"], {})
 
         with patch.object(shell.shutil, "which", return_value="/usr/bin/bwrap"), \
@@ -1076,22 +1077,61 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(started["autocompact"], "150000")
         self.assertIsNone(started["env"]["DISABLE_AUTO_COMPACT"])
 
-    def test_the_time_inside_tool_calls_is_not_the_agents(self):
+    def test_only_the_models_own_time_counts(self):
         simulated = 0.0
 
-        class Slow(Robot):
-            def take_action(self, action):
+        def passes(seconds, of=lambda *_, **__: None):
+            """``of``, taking ``seconds`` longer."""
+            def slow(*arguments, **options):
                 nonlocal simulated
-                simulated += 10_000.0
-                super().take_action(action)
+                simulated += seconds
+                return of(*arguments, **options)
+            return slow
 
-        self.script({"tool": "take_action", "arguments": {"waypoints": [{"action": {}, "steps": 1}]}}, FINISH)
-        clock = SimpleNamespace(monotonic=lambda: time.monotonic() + simulated, sleep=time.sleep)
-        with patch.object(claude_runner, "time", clock):
-            report = self.play(Slow())
-        self.assertEqual(report["stop_reason"], "episode_ended")
-        self.assertGreaterEqual(report["tool_time_s"], 10_000)
-        self.assertLess(report["agent_time_s"], 1000)
+        class Slow(Robot):
+            take_action = passes(10_000, Robot.take_action)
+
+        says = {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "Thinking."}]}}
+
+        class Overtaken(queue.Queue):
+            """Hands out the first tool call before every message of Claude Code."""
+
+            held = None
+
+            def get(self, *arguments, **options):
+                if self.held is None:
+                    self.held = [super().get(*arguments, **options)]
+                    while self.held[-1][0] != "mcp_call":
+                        self.held.append(super().get(*arguments, **options))
+                    return self.held.pop()
+                return self.held.pop(0) if self.held else super().get(*arguments, **options)
+
+        for order in (queue.Queue, Overtaken):
+            with self.subTest(order=order.__name__):
+                simulated = 0.0
+                self.script({"tool": "take_action", "arguments": {"waypoints": [{"action": {}, "steps": 1}]}},
+                            {"sends": [says]}, {"fail": "429 Too Many Requests"}, {"tool": "get_obs"}, FINISH)
+                clock = SimpleNamespace(monotonic=lambda: time.monotonic() + simulated, sleep=passes(5_000))
+                with patch.object(claude_runner, "time", clock), \
+                        patch.object(claude_runner, "queue", SimpleNamespace(Queue=order, Empty=queue.Empty)), \
+                        patch.object(claude_runner, "_private_env", passes(1_500, claude_runner._private_env)), \
+                        patch.object(record.Transcript, "said", passes(1_000)):
+                    report = self.play(Slow(), time_limit_s=1800)
+                self.assertEqual((report["stop_reason"], report["retries"]), ("episode_ended", 1))
+                self.assertGreaterEqual(report["tool_time_s"], 10_000)
+                self.assertTrue(1_000 <= report["agent_time_s"] < 1_300, report["agent_time_s"])
+                calls = [json.loads(line)["result"] for line in (self.folder / "calls.jsonl").read_text().splitlines()]
+                first, then = (call["agent_time_s"] for call in calls[:2])
+                self.assertTrue(0 <= first["used"] < 300 and 1_000 <= then["used"] < 1_300, (first, then))
+                self.assertEqual((then["limit"], then["used"] + then["remaining"]), (1800, 1800))
+                self.assertIn(json.dumps(then), self.log("reply")[-2]["content"][0]["text"])
+
+    def test_commands_run_on_few_processors(self):
+        count = [sys.executable, "-c", "import os; print(len(os.sched_getaffinity(0)))"]
+        allowed = len(os.sched_getaffinity(0))
+        for cpus in (1, 100_000):
+            command = [*shell.few_cpus(SimpleNamespace(shell_cpus=cpus)), *count]
+            self.assertEqual(int(subprocess.check_output(command)), min(cpus, allowed))
 
     def test_a_call_after_finish_does_not_reach_the_robot(self):
         opened = {"left_ee": {"joint_state": [0.0]}}
@@ -1167,12 +1207,6 @@ class PolicyTests(unittest.TestCase):
         self.script(limited, limited, limited, FINISH)
         with self.assertRaisesRegex(ClaudeFailed, "429"):
             self.play(retries=2, retry_wait_s=0)
-
-        self.script(limited, FINISH)
-        started = time.monotonic()
-        with self.assertRaisesRegex(ClaudeFailed, "429"):
-            self.play(retries=2, retry_wait_s=30, time_limit_s=5)
-        self.assertLess(time.monotonic() - started, 10)
 
     def test_context_full_and_refusal_and_fatal_errors(self):
         self.script({"tool": "get_obs"}, {"fail": "prompt is too long: 210000 tokens"}, FINISH)

@@ -63,7 +63,7 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/codex_harness_robod
   --ckpt gpt-6.3-astra --policy-env codex_harness --action-type ee --seed 0 --eval-num 1
 ```
 
-- **Time.** `time_limit_s` in `deploy.yml` limits Codex's own time per episode, and the instructions tell the model this limit. The simulation does not count.
+- **Time.** `time_limit_s` in `deploy.yml` limits the model's own time per episode, from the moment Codex gets the task. Its thinking, the delays of its API and the commands of its shell count. The simulation, the other tools and the waits of `retry_wait_s` do not. The instructions tell the model the limit, and every result of `get_obs` and `take_action` shows it the time used and remaining as `agent_time_s`. A busy machine makes commands slower, so do not run more episodes at once than its processors can serve.
 - **Early finish.** When Codex calls `finish`, stops or runs out of time, the robot holds still for the remaining steps and RoboDojo scores the episode as usual. The grippers keep their last targets. The same happens when the conversation outgrows the model's context window, or when the model's API refuses to go on with it. If the API refuses before the robot has made a step, a setting is probably wrong, such as a model that takes no images. The evaluation then stops at once without a score.
 - **Failures.** Codex repeats a failed model request a few times. When it gives up, which at a rate limit it does at once, the policy asks it to go on with the same conversation, `retries` times and `retry_wait_s` seconds apart. After that, or when the time runs out while the model does not answer, the evaluation stops with exit status 1 and the episode is not scored. Run the same command with the same `ROBODOJO_RUN_ID` to continue after the finished episodes. The client prints that ID when it starts. Failures of the simulator are left to RoboDojo.
 - **One environment.** Keep `eval_batch: false`.
@@ -151,7 +151,7 @@ The model can import the standard library and nine packages. [shell_requirements
 
 Before the first request to the model, the policy tries out in the sandbox that Python has these packages and that these limits hold. If not, the evaluation stops without a score. It never goes on with a weaker sandbox. The following is needed on the machine of the evaluation client, unless you set `shell: false`:
 
-- **Linux with user namespaces and `prlimit`**, which is part of util-linux. `codex sandbox -P :read-only -- true` shows whether Codex can start its sandbox. Containers and Ubuntu 24.04 often forbid it by default.
+- **Linux with user namespaces, `prlimit` and `taskset`.** The last two are part of util-linux. `codex sandbox -P :read-only -- true` shows whether Codex can start its sandbox. Containers and Ubuntu 24.04 often forbid it by default.
 - **The shell's own Python, 3.10 to 3.12.** `shell_python` names it. All of its files can be read in the sandbox, so do not name RoboDojo's.
 
 `install.sh` creates that Python from `/usr/bin/python3` in `.venv` of this folder. It takes about 550 MB. Run it on the machine of the evaluation client too, in an environment of the policy and not in RoboDojo's, and not while an evaluation uses the folder. If the system's Python has another version, name one that fits: `SHELL_PYTHON=/path/to/python3 bash install.sh`. The sandbox can then read its whole installation. `uv` works without any environment:
@@ -161,7 +161,9 @@ uv venv --clear --python /usr/bin/python3 .venv   # or --python 3.12
 uv pip install --python .venv/bin/python -r shell_requirements.txt
 ```
 
-The limits are about what a command can reach. It can still use the processor, the memory and the temporary disk space of the machine until the turn ends. The time of the commands counts toward `time_limit_s`.
+`shell_cpus` sets on how many processors the commands run, 4 by default. They are chosen at random for each episode. This keeps ordinary programs, also those with many processes, from taking the whole machine. It is not a barrier, because a program can ask the system for other processors.
+
+The memory and the temporary disk space of the machine are not limited until the turn ends. The time of the commands counts toward `time_limit_s`.
 
 ## Notes
 
@@ -171,8 +173,8 @@ The limits are about what a command can reach. It can still use the processor, t
 | --- | --- |
 | `get_doc()` | The task, the control rate and step budget, every state, camera and action field with its shape, unit and frame, and where the arms and the head camera are mounted. |
 | `get_robot_description()` | The robot's parts with their joints and links, the joints of its URDF (parent, child, origin, axis and limits), the fingertips, the cameras' mount links, intrinsics and extrinsics, and the joint or link that each component of a field belongs to. |
-| `get_obs(cameras)` | RGB images of the chosen cameras, by default all, the robot state, and the steps used and remaining. Does not advance the simulation. |
-| `take_action(waypoints, get_obs)` | Runs a list of waypoints. Each has an `action`, `{part: {field: [numbers]}}`, and the `steps` for which it is held. Returns the state after the last step, the steps used and remaining, and images if `get_obs` is given. |
+| `get_obs(cameras)` | RGB images of the chosen cameras, by default all, the robot state, and the steps and the time used and remaining. Does not advance the simulation. |
+| `take_action(waypoints, get_obs)` | Runs a list of waypoints. Each has an `action`, `{part: {field: [numbers]}}`, and the `steps` for which it is held. Returns the state after the last step, the steps and the time used and remaining, and images if `get_obs` is given. |
 | `finish(status, summary)` | Ends Codex's turn with `done` or `give_up`. |
 | `view_image(path)` | Only with `shell: true`. Shows a picture from the [model's folder](#a-shell-for-calculations), scaled down to `view_image_pixels`. Does not advance the simulation. |
 

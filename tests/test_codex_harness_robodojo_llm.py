@@ -32,7 +32,7 @@ import cv2
 import numpy as np
 import yaml
 
-from XPolicyLab.policy.codex_harness_robodojo_llm import app_server, chat_api, environment, settings, shell
+from XPolicyLab.policy.codex_harness_robodojo_llm import app_server, chat_api, environment, record, settings, shell
 from XPolicyLab.policy.codex_harness_robodojo_llm.agent import CodexFailed
 from XPolicyLab.policy.codex_harness_robodojo_llm.chat_api import ChatApi
 from XPolicyLab.policy.codex_harness_robodojo_llm.deploy import eval_one_episode
@@ -772,7 +772,7 @@ class PolicyTests(unittest.TestCase):
         # Codex refuses to run its sandbox from a home in the folder for temporary files.
         self.assertFalse(started["env"]["CODEX_HOME"].startswith(started["env"]["TMPDIR"]))
         self.assertEqual(thread["baseInstructions"],
-                         INSTRUCTIONS.format(**report["settings"]) + SHELL.format(history=HISTORY, folder_mb=500))
+                         INSTRUCTIONS.format(**report["settings"]) + SHELL.format(history=HISTORY, folder_mb=500, cpus=4))
         self.assertNotIn("sandbox", thread)  # it would replace the permissions below
         switches = {}
         for key, _, value in (item.partition("=") for item in started["args"] if "=" in item):
@@ -846,12 +846,13 @@ class PolicyTests(unittest.TestCase):
             self.play(shell=True, shell_python=sys.executable)
         self.assertEqual((self.log("thread/start"), self.robot.actions), ([], []))
         here = shutil.which
-        with patch.object(shutil, "which", lambda name: None if name == "prlimit" else here(name)), \
-                self.assertRaisesRegex(ConnectionError, "needs `prlimit`"):
-            self.play(shell=True, shell_python=sys.executable)
+        for missing in ("prlimit", "taskset"):
+            with patch.object(shutil, "which", lambda name: None if name == missing else here(name)), \
+                    self.assertRaisesRegex(ConnectionError, f"needs `{missing}`"):
+                self.play(shell=True, shell_python=sys.executable)
 
     def test_a_shell_that_is_not_closed_stops_the_evaluation(self):
-        wanted = SimpleNamespace(api_key_env="TEST_API_KEY", time_limit_s=60, shell_folder_mb=500)
+        wanted = SimpleNamespace(api_key_env="TEST_API_KEY", time_limit_s=60, shell_folder_mb=500, shell_cpus=0)
         secret = self.work / "report.json"
         secret.write_text("{}")
         (self.work / "images").mkdir()
@@ -865,8 +866,8 @@ class PolicyTests(unittest.TestCase):
         with patch.object(shell, "packages", return_value=here), patch.object(shell, "MODULES", ["numpy"]), \
                 self.assertRaisesRegex(RuntimeError, "not closed") as caught:
             shell.check(unprotected, [secret], wanted)
-        for leak in (f"read {secret}", "write to images", "write files of any size", "reach the network",
-                     "read the API key"):
+        for leak in (f"read {secret}", "write to images", "write files of any size", "use more processors",
+                     "reach the network", "read the API key"):
             self.assertIn(leak, str(caught.exception))
         self.assertEqual({file.name for file in self.work.iterdir()},
                          {"fake-codex", "images", "operator", "report.json"})
@@ -891,22 +892,46 @@ class PolicyTests(unittest.TestCase):
         # 12.5 is rounded as RoboDojo rounds it.
         self.assertEqual(report["steps"]["limit"], 12)
 
-    def test_the_time_inside_tool_calls_is_not_the_agents(self):
+    def test_only_the_models_own_time_counts(self):
         simulated = 0.0
 
-        class Slow(Robot):
-            def take_action(self, action):
+        def passes(seconds, of=lambda *_, **__: None):
+            """``of``, taking ``seconds`` longer."""
+            def slow(*arguments, **options):
                 nonlocal simulated
-                simulated += 10_000.0
-                super().take_action(action)
+                simulated += seconds
+                return of(*arguments, **options)
+            return slow
 
-        self.script({"tool": "take_action", "arguments": {"waypoints": [{"action": {}, "steps": 1}]}}, FINISH)
-        clock = SimpleNamespace(monotonic=lambda: time.monotonic() + simulated)
-        with patch.object(app_server, "time", clock):
-            report = self.play(Slow())
-        self.assertEqual(report["stop_reason"], "episode_ended")
+        class Slow(Robot):
+            take_action = passes(10_000, Robot.take_action)
+
+        # Its start and its end take 500 s each.
+        command = {"type": "commandExecution", "id": "c", "command": "python3 p.py", "aggregatedOutput": "",
+                   "exitCode": 0}
+        self.script({"tool": "take_action", "arguments": {"waypoints": [{"action": {}, "steps": 1}]}},
+                    {"fail": {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}},
+                    {"tool": "get_obs", "says": [command]}, FINISH)
+        clock = SimpleNamespace(monotonic=lambda: time.monotonic() + simulated, sleep=passes(5_000))
+        with patch.object(app_server, "time", clock), \
+                patch.object(app_server, "_private_codex", passes(1_500, app_server._private_codex)), \
+                patch.object(record.Transcript, "said", passes(500)):
+            report = self.play(Slow(), time_limit_s=1800)
+        self.assertEqual((report["stop_reason"], report["retries"]), ("episode_ended", 1))
         self.assertGreaterEqual(report["tool_time_s"], 10_000)
-        self.assertLess(report["agent_time_s"], 1000)
+        self.assertTrue(1_000 <= report["agent_time_s"] < 1_300, report["agent_time_s"])
+        calls = [json.loads(line)["result"] for line in (self.folder / "calls.jsonl").read_text().splitlines()]
+        first, then = (call["agent_time_s"] for call in calls[:2])
+        self.assertTrue(0 <= first["used"] < 300 and 1_000 <= then["used"] < 1_300, (first, then))
+        self.assertEqual((then["limit"], then["used"] + then["remaining"]), (1800, 1800))
+        self.assertIn(json.dumps(then), self.log("reply")[1]["contentItems"][0]["text"])
+
+    def test_commands_run_on_few_processors(self):
+        count = [sys.executable, "-c", "import os; print(len(os.sched_getaffinity(0)))"]
+        allowed = len(os.sched_getaffinity(0))
+        for cpus in (1, 100_000):
+            command = [*shell.few_cpus(SimpleNamespace(shell_cpus=cpus)), *count]
+            self.assertEqual(int(subprocess.check_output(command)), min(cpus, allowed))
 
     def test_a_call_after_finish_does_not_reach_the_robot(self):
         opened = {"left_ee": {"joint_state": [0.0]}}
@@ -971,12 +996,6 @@ class PolicyTests(unittest.TestCase):
         self.script(limited, limited, limited, FINISH)
         with self.assertRaisesRegex(CodexFailed, "429"):
             self.play(retries=2, retry_wait_s=0)
-
-        self.script(limited, FINISH)
-        started = time.monotonic()
-        with self.assertRaisesRegex(CodexFailed, "429"):  # no time is left for the next try
-            self.play(retries=2, retry_wait_s=30, time_limit_s=20)
-        self.assertLess(time.monotonic() - started, 10)
 
     def test_a_full_context_ends_an_episode_that_counts(self):
         self.script({"tool": "get_obs"}, {"fail": "contextWindowExceeded"}, FINISH)
@@ -1097,6 +1116,7 @@ class PolicyTests(unittest.TestCase):
             ({"time_limit_s": float("inf")}, ValueError, "finite and positive"),
             ({"chat_timeout_s": 0}, ValueError, "finite and positive"),
             ({"step_limit_scale": 0}, ValueError, "finite and positive"),
+            ({"shell_cpus": 0}, ValueError, "at least 1"),
             ({"auto_compact_tokens": 0}, ValueError, "auto_compact_tokens must be at least 1"),
             ({"auto_compact_tokens": 0.8}, ValueError, "auto_compact_tokens must be of type int"),
             ({"eval_batch": True}, ValueError, "eval_batch: false"),

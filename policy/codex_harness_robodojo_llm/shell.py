@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import random
 import shutil
 import socket
 import stat
@@ -69,6 +70,8 @@ for folder in ("images", "/", "/tmp", "/var/tmp", "/dev/shm"):
     attempt("write to " + folder, lambda: tempfile.TemporaryFile(dir=folder).close())
 if resource.getrlimit(resource.RLIMIT_FSIZE) != (asked["file_bytes"],) * 2:
     found.append("write files of any size")
+if len(os.sched_getaffinity(0)) > asked["cpus"]:
+    found.append("use more processors")
 attempt("reach the network", lambda: socket.create_connection(("127.0.0.1", asked["port"]), 1).close())
 name = asked["variable"].encode() + b"="
 for process in filter(str.isdigit, os.listdir("/proc")):
@@ -114,11 +117,11 @@ def switches(command: list[str], env: dict[str, str], folder: Path, settings: Se
 
 
 def limited(command: list[str], settings: Settings) -> list[str]:
-    """``command`` such that neither it nor what it starts can write a file above the folder's limit."""
+    """``command`` such that it and what it starts run on few processors and write no file above the folder's limit."""
     prlimit = shutil.which("prlimit")
     if prlimit is None:
         raise RuntimeError("The shell needs `prlimit`, a part of util-linux, which was not found.")
-    return [prlimit, f"--fsize={_limit_bytes(settings)}", *command]
+    return [*few_cpus(settings), prlimit, f"--fsize={_limit_bytes(settings)}", *command]
 
 
 def check(run: Callable[[dict[str, Any]], dict[str, Any]], files: list[Path], settings: Settings) -> None:
@@ -131,7 +134,7 @@ def check(run: Callable[[dict[str, Any]], dict[str, Any]], files: list[Path], se
         main = getattr(sys.modules["__main__"], "__file__", None)  # of the evaluation client
         closed = [os.path.abspath(file) for file in (*files, __file__, main, "/etc/hostname") if file]
         asked = {"files": closed, "port": listener.getsockname()[1], "packages": packages(), "modules": MODULES,
-                 "variable": settings.api_key_env, "file_bytes": _limit_bytes(settings)}
+                 "variable": settings.api_key_env, "file_bytes": _limit_bytes(settings), "cpus": settings.shell_cpus}
         result = run({
             "command": ["python3", "-c", PROBE, json.dumps(asked)],
             "timeoutMs": round(settings.time_limit_s * 1000),
@@ -219,6 +222,20 @@ def archive(folder: Path, target: Path, settings: Settings) -> None:
         copy = target / file.relative_to(folder)
         copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(file, copy)
+
+
+def few_cpus(settings: Settings) -> list[str]:
+    """The start of a command that then runs on ``shell_cpus`` of this process's processors only.
+
+    They are chosen at random, so that evaluations side by side seldom get the same. What the command starts
+    runs on them too, but a program can ask the system for others, which nothing here forbids.
+    """
+    taskset = shutil.which("taskset")
+    if taskset is None:
+        raise RuntimeError("The shell needs `taskset`, a part of util-linux, which was not found.")
+    cpus = sorted(os.sched_getaffinity(0))
+    chosen = random.sample(cpus, min(settings.shell_cpus, len(cpus)))
+    return [taskset, "-c", ",".join(map(str, sorted(chosen)))]
 
 
 def packages() -> dict[str, str]:

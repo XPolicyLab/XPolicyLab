@@ -55,7 +55,7 @@ def _play(tools: RobotTools, api_base: str | None) -> dict[str, Any]:
     instructions = INSTRUCTIONS.format(time_limit_s=settings.time_limit_s)
     if settings.shell:
         history = HISTORY if settings.shell_image_history else LATEST
-        instructions += SHELL.format(folder_mb=settings.shell_folder_mb, history=history)
+        instructions += SHELL.format(folder_mb=settings.shell_folder_mb, cpus=settings.shell_cpus, history=history)
     if settings.narrate:
         instructions += NARRATE
     try:

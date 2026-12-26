@@ -25,7 +25,7 @@ Claude Code decides itself when it observes and acts, so `deploy.py` differs fro
 | --- | --- |
 | Policy environment | XPolicyLab, installed by `install.sh`. No GPU is used. |
 | Evaluation environment | RoboDojo's own. `claude_code_harness_robodojo_llm` uses Python stdlib only on top of XPolicyLab. |
-| Machine of the evaluation client | The Claude Code CLI (`claude`), and either a Claude subscription login (`claude auth login` / `claude setup-token`) or an API key (`ANTHROPIC_API_KEY`). The [shell](#a-shell-for-calculations), on by default, requires Linux with user namespaces, `bwrap` (bubblewrap), `prlimit` (util-linux) and the Python that `install.sh` sets up. |
+| Machine of the evaluation client | The Claude Code CLI (`claude`), and either a Claude subscription login (`claude auth login` / `claude setup-token`) or an API key (`ANTHROPIC_API_KEY`). The [shell](#a-shell-for-calculations), on by default, requires Linux with user namespaces, `bwrap` (bubblewrap), `prlimit` and `taskset` (util-linux) and the Python that `install.sh` sets up. |
 
 ```bash
 cd XPolicyLab/policy/claude_code_harness_robodojo_llm
@@ -64,7 +64,7 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/claude_code_harness
   --ckpt claude-opus-5-5 --policy-env claude_code_harness --action-type ee --seed 0 --eval-num 1
 ```
 
-- **Time.** `time_limit_s` in `deploy.yml` limits Claude Code's own time per episode. Robot tool calls (and thus simulation) do not count.
+- **Time.** `time_limit_s` in `deploy.yml` limits the model's own time per episode, from the moment Claude Code gets the task. Its thinking, the delays of its API and the commands of its shell count. The simulation, the other tools and the waits of `retry_wait_s` do not. The instructions tell the model the limit, and every result of `get_obs` and `take_action` shows it the time used and remaining as `agent_time_s`. A busy machine makes commands slower, so do not run more episodes at once than its processors can serve.
 - **Early finish.** When Claude Code calls `finish`, stops on its own, hits the context limit, or runs out of time, the robot holds still for the remaining steps and RoboDojo scores the episode as usual. Grippers keep their last commanded targets.
 - **Failures.** On transient errors (such as 429 or 5xx), the runner resumes the same Claude Code session (`--resume <session_id>`) up to `retries` times, waiting `retry_wait_s` seconds between attempts. After retries are exhausted, or on fatal API/auth/CLI failures (or a refusal before step 1), the episode raises `ClaudeFailed` (`ConnectionError`) and exits with status 1 so RoboDojo does not score it.
 - **One environment.** Keep `eval_batch: false`.
@@ -104,6 +104,8 @@ The names count control steps, because the simulation stands still while the mod
 
 `shell_folder_mb` limits what the model may keep, the images not counted. Above it, every tool except `run_shell` and `finish` answers that files have to be deleted, and nothing moves. No single file can grow beyond the limit. The total is only checked when one of these tools is called, so a running command can fill the disk with the machine's temporary files until then. At the end the model's files go into the [record](#records) as `scratch/`, the smallest first and up to the same limit.
 
+`shell_cpus` sets on how many processors the commands run, 4 by default. They are chosen at random for each episode. This keeps ordinary programs, also those with many processes, from taking the whole machine. It is not a barrier, because a program can ask the system for other processors.
+
 The model can import the standard library and nine packages. [shell_requirements.txt](shell_requirements.txt) lists them with the packages they need themselves, each with its version. To change the list, edit this file, run `install.sh` again and adapt `SHELL` in [tools.py](tools.py), which names the packages to the model.
 
 | Package | Import | For |
@@ -137,8 +139,8 @@ Exposed via MCP server `robot` (`mcp__robot__<name>`):
 | --- | --- |
 | `get_doc()` | Environment document: task, control rate, step budget, state/camera/action schemas, mounts. |
 | `get_robot_description()` | Robot parts, URDF joints/origins/axes/limits, fingertips, camera mounts, intrinsics/extrinsics, and control mapping. |
-| `get_obs(cameras)` | RGB JPEG images (as MCP `image` blocks) + state + step counts. Does not advance simulation. |
-| `take_action(waypoints, get_obs)` | Executes up to `max_waypoints` / `max_steps_per_call` with arrival diagnostics and optional post-action images. |
+| `get_obs(cameras)` | RGB JPEG images (as MCP `image` blocks) + state + the steps and the time used and remaining. Does not advance simulation. |
+| `take_action(waypoints, get_obs)` | Executes up to `max_waypoints` / `max_steps_per_call` with arrival diagnostics, the steps and the time used and remaining, and optional post-action images. |
 | `finish(status, summary)` | Ends the episode with `done` or `give_up`. |
 | `view_image(path)` | Only present when `shell: true`; shows a picture from the [model's folder](#a-shell-for-calculations), scaled down to `view_image_pixels`. Does not advance simulation. |
 | `run_shell(command, timeout_s)` | Only present when `shell: true`; runs calculation commands, also on the images received, in a network-disabled `bwrap` sandbox that can write to the model's folder only. A command is stopped after `timeout_s`, 30 s by default and 120 s at most, and other tools wait until it ends. Each of its two output streams is cut to 32,000 bytes by leaving out the middle. |

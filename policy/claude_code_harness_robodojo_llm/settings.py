@@ -34,6 +34,7 @@ class Settings:
     shell_python: str
     shell_image_history: bool
     shell_folder_mb: float
+    shell_cpus: int
     view_image_pixels: int
     step_limit_scale: float
     time_limit_s: float
@@ -93,8 +94,8 @@ class Settings:
             raise ValueError("claude_bin must name the Claude Code executable")
         if self.auto_compact_tokens is not None and self.auto_compact_tokens < 100_000:
             raise ValueError("auto_compact_tokens must be at least 100000, or null")
-        if min(self.max_steps_per_call, self.max_waypoints) < 1:
-            raise ValueError("max_steps_per_call and max_waypoints must be at least 1")
+        if min(self.shell_cpus, self.max_steps_per_call, self.max_waypoints) < 1:
+            raise ValueError("shell_cpus, max_steps_per_call and max_waypoints must be at least 1")
         if not 1 <= self.jpeg_quality <= 100:
             raise ValueError("jpeg_quality must lie between 1 and 100")
         if not all(0 <= value < math.inf for value in (self.decimals, self.retries, self.retry_wait_s)):

@@ -27,8 +27,10 @@ INSTRUCTIONS = (
     "long or delicate moves into intermediate take_action waypoints that keep clear of objects, "
     "and check `arrival` in each result before you assume that a motion landed. Give take_action "
     "only what changes: it holds every part you leave out, and a gripper keeps the last target you "
-    "gave it, also in later calls. Note that your total thinking time for each episode is limited "
-    "to {time_limit_s:g} seconds. Call finish when the task is done or cannot be done."
+    "gave it, also in later calls. Your time for the episode is limited to {time_limit_s:g} seconds. Your "
+    "thinking counts, the robot tools do not. The results of get_obs and take_action show it as "
+    "`agent_time_s`. When it is used up, you can no longer act and the robot holds still. "
+    "Call finish when the task is done or cannot be done."
 )
 """What the model is told first. ``str.format`` fills in the setting ``time_limit_s``."""
 
@@ -42,7 +44,8 @@ SHELL = (
     " For calculations, such as rotations and frame transforms, you also have a shell with python3. It has "
     "the standard library, NumPy, SciPy, OpenCV (cv2), Pillow, scikit-image, scikit-learn, Shapely, "
     "Matplotlib and transforms3d. Do not count on any other package, and none can be installed. "
-    "Commands start in a folder of your own. What you write there, such as scripts and pictures, stays "
+    "The time that your commands take counts toward your time limit, and they run on at most {cpus} "
+    "processors. Commands start in a folder of your own. What you write there, such as scripts and pictures, stays "
     "until the episode ends, at most {folder_mb:g} MB. Give paths relative to it. Its subfolder images, "
     "which you can only read, holds the last image that you received from each camera, such as "
     "images/cam_head.jpg, and the last robot state, images/state.json, with its control step, its time "
@@ -50,8 +53,8 @@ SHELL = (
     "view_image shows you a picture from your folder, such as an enlarged part of a camera image. The shell "
     "has no connection to the robot."
 )
-"""Added to ``INSTRUCTIONS`` with the setting ``shell``. ``str.format`` fills in the setting
-``shell_folder_mb`` and one of the next two."""
+"""Added to ``INSTRUCTIONS`` with the setting ``shell``. ``str.format`` fills in the settings
+``shell_folder_mb`` and ``shell_cpus`` and one of the next two."""
 
 HISTORY = (
     "What you received earlier in the episode is there too, under its control step, such as "
@@ -132,7 +135,7 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
             "description": (
                 "Return RGB images from the chosen cameras (all cameras if none are named), each "
                 "after a line with its camera's name, and "
-                "the robot state at the latest control step, with the steps used and remaining "
+                "the robot state at the latest control step, with the steps and the time used and remaining "
                 "and whether the episode is done. Does not advance the simulation."
             ),
             "inputSchema": observe,
@@ -155,7 +158,7 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
                 'So {"action": {}, "steps": 1} holds still for one step. One call takes '
                 f"at most {settings.max_waypoints} waypoints and {settings.max_steps_per_call} "
                 "steps; every step counts toward the step budget. Returns the steps executed, the "
-                "steps used and remaining, whether the episode is done and the robot state after "
+                "steps and the time used and remaining, whether the episode is done and the robot state after "
                 "the last step as get_obs reads it. `arrival` compares that state with what you "
                 "asked for: how far each arm you moved ended from the last target you gave it, "
                 "and the target of each gripper or hand next to its reading. A large error means "
@@ -220,12 +223,16 @@ class RobotTools:
         self.scratch: Path | None = None
         # The control step of the last image of each camera.
         self._image_steps: dict[str, int] = {}
+        # How much of time_limit_s the model had used at the current call.
+        self._used_s = 0.0
 
     @property
     def ended(self) -> bool:
         return self.finish is not None or self.env.done
 
-    def call(self, name: str, arguments: Any) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
+    def call(self, name: str, arguments: Any, used_s: float = 0.0) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
+        """Run one call. ``used_s`` is how much of ``time_limit_s`` the model has used, which it is told."""
+        self._used_s = used_s
         handlers = {
             "get_doc": self.get_doc,
             "get_robot_description": self.get_robot_description,
@@ -448,8 +455,14 @@ class RobotTools:
         return {"used": used, "limit": limit, "remaining": limit - used}
 
     def _status(self) -> dict[str, Any]:
-        """The step count and the state, with the instruction once it is no longer the first one."""
-        status = {"steps": self.steps(), "done": self.env.done, "state": self._plain(self.env.state)}
+        """The steps, the time and the state, with the instruction once it is no longer the first one."""
+        limit = self.settings.time_limit_s
+        status = {
+            "steps": self.steps(),
+            "agent_time_s": {"used": round(self._used_s), "limit": limit, "remaining": max(round(limit - self._used_s), 0)},
+            "done": self.env.done,
+            "state": self._plain(self.env.state),
+        }
         if self.env.instruction != self._instruction:
             status["instruction"] = self.env.instruction
         return status

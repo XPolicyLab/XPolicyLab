@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import random
 import shutil
 import signal
 import socket
@@ -102,6 +103,8 @@ for folder in ("images", "/", "/tmp", "/var/tmp", "/dev/shm"):
     attempt("write to " + folder, lambda d=folder: tempfile.TemporaryFile(dir=d).close())
 if resource.getrlimit(resource.RLIMIT_FSIZE) != (asked["file_bytes"],) * 2:
     found.append("write files of any size")
+if len(os.sched_getaffinity(0)) > asked["cpus"]:
+    found.append("use more processors")
 attempt("reach the network", lambda: socket.create_connection(("127.0.0.1", asked["port"]), 1).close())
 for var in asked["variables"]:
     if var in os.environ:
@@ -199,7 +202,7 @@ class SandboxedShell:
             "--remount-ro", "/dev",
         ])
         # Neither bwrap nor what it starts can write a file above the folder's limit.
-        return cls([prlimit, f"--fsize={_limit_bytes(settings)}", bwrap], args, folder)
+        return cls([*few_cpus(settings), prlimit, f"--fsize={_limit_bytes(settings)}", bwrap], args, folder)
 
     def exec_argv(self, argv: list[str], timeout_s: float) -> dict[str, Any]:
         """Run ``argv`` inside the sandbox and return ``exitCode``, ``stdout``, ``stderr``."""
@@ -277,7 +280,7 @@ def check(run: Callable[[dict[str, Any]], dict[str, Any]], files: list[Path], se
         closed = [os.path.abspath(file) for file in (*files, __file__, main, "/etc/hostname") if file]
         variables = sorted({v for v in (settings.api_key_env, "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN") if v})
         asked = {"files": closed, "port": listener.getsockname()[1], "packages": packages(), "modules": MODULES,
-                 "variables": variables, "file_bytes": _limit_bytes(settings)}
+                 "variables": variables, "file_bytes": _limit_bytes(settings), "cpus": settings.shell_cpus}
         result = run({
             "command": ["python3", "-c", PROBE, json.dumps(asked)],
             "timeoutMs": round(settings.time_limit_s * 1000),
@@ -368,6 +371,20 @@ def archive(folder: Path, target: Path, settings: Settings) -> None:
         copy = target / file.relative_to(folder)
         copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(file, copy)
+
+
+def few_cpus(settings: Settings) -> list[str]:
+    """The start of a command that then runs on ``shell_cpus`` of this process's processors only.
+
+    They are chosen at random, so that evaluations side by side seldom get the same. What the command starts
+    runs on them too, but a program can ask the system for others, which nothing here forbids.
+    """
+    taskset = shutil.which("taskset")
+    if taskset is None:
+        raise RuntimeError("The shell needs `taskset`, a part of util-linux, which was not found.")
+    cpus = sorted(os.sched_getaffinity(0))
+    chosen = random.sample(cpus, min(settings.shell_cpus, len(cpus)))
+    return [taskset, "-c", ",".join(map(str, sorted(chosen)))]
 
 
 def packages() -> dict[str, str]:

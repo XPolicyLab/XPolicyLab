@@ -86,7 +86,7 @@ class Recorded:
     def scratch(self, folder: Path) -> None:
         self.tools.scratch = folder
 
-    def call(self, name: str, arguments: Any) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
+    def call(self, name: str, arguments: Any, used_s: float) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
         self._calls += 1
         started = time.monotonic()
         entry: dict[str, Any] = {
@@ -97,7 +97,7 @@ class Recorded:
         }
         self.transcript.calling(self._calls, name, arguments)
         try:
-            data, images = self.tools.call(name, arguments)
+            data, images = self.tools.call(name, arguments, used_s)
         except Exception as error:
             entry["raised"] = f"{type(error).__name__}: {error}"
             self._write(entry)
