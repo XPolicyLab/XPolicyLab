@@ -139,8 +139,8 @@ Exposed via MCP server `robot` (`mcp__robot__<name>`):
 | --- | --- |
 | `get_doc()` | Environment document: task, control rate, step budget, state/camera/action schemas, mounts. |
 | `get_robot_description()` | Robot parts, URDF joints/origins/axes/limits, fingertips, camera mounts, intrinsics/extrinsics, and control mapping. |
-| `get_obs(cameras)` | RGB JPEG images (as MCP `image` blocks) + state + the steps and the time used and remaining. Does not advance simulation. |
-| `take_action(waypoints, get_obs)` | Executes up to `max_waypoints` / `max_steps_per_call` with arrival diagnostics, the steps and the time used and remaining, and optional post-action images. |
+| `get_obs(cameras)` | RGB JPEG images (as MCP `image` blocks) + state + step counts. Does not advance simulation. |
+| `take_action(waypoints, get_obs)` | Executes up to `max_waypoints` / `max_steps_per_call` with arrival diagnostics and optional post-action images. |
 | `finish(status, summary)` | Ends the episode with `done` or `give_up`. |
 | `view_image(path)` | Only present when `shell: true`; shows a picture from the [model's folder](#a-shell-for-calculations), scaled down to `view_image_pixels`. Does not advance simulation. |
 | `run_shell(command, timeout_s)` | Only present when `shell: true`; runs calculation commands, also on the images received, in a network-disabled `bwrap` sandbox that can write to the model's folder only. A command is stopped after `timeout_s`, 30 s by default and 120 s at most, and other tools wait until it ends. Each of its two output streams is cut to 32,000 bytes by leaving out the middle. |

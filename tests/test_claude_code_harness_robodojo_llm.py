@@ -485,8 +485,8 @@ class ToolTests(unittest.TestCase):
                  "Pillow": ("PIL", "pillow"), "scikit-image": ("skimage", "scikit-image"),
                  "scikit-learn": ("sklearn", "scikit-learn"), "Shapely": ("shapely", "shapely"),
                  "Matplotlib": ("matplotlib", "matplotlib"), "transforms3d": ("transforms3d", "transforms3d")}
-        told = re.search(r"the standard library, (.*?)\. Do not count on any other", SHELL).group(1)
-        self.assertEqual(set(re.split(r", | and ", told.replace(" (cv2)", ""))), set(names))
+        told = re.search(r"the standard library, (.*?)\. Do not rely on any other", SHELL).group(1)
+        self.assertEqual(set(re.split(r",? and |, ", told.replace(" (cv2)", ""))), set(names))
         self.assertEqual({module.split(".")[0] for module in shell.MODULES}, {name for name, _ in names.values()})
         self.assertLessEqual({package for _, package in names.values()}, set(shell.packages()))
 

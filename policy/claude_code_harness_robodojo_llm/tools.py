@@ -22,15 +22,13 @@ from .settings import Settings
 from .shell import excess, keep_observation, read_inside
 
 INSTRUCTIONS = (
-    "You control a robot in a simulator through your tools. Call get_doc first. "
-    "Plan safe trajectories yourself: split "
-    "long or delicate moves into intermediate take_action waypoints that keep clear of objects, "
-    "and check `arrival` in each result before you assume that a motion landed. Give take_action "
-    "only what changes: it holds every part you leave out, and a gripper keeps the last target you "
-    "gave it, also in later calls. Your time for the episode is limited to {time_limit_s:g} seconds. Your "
-    "thinking counts, the robot tools do not. The results of get_obs and take_action show it as "
-    "`agent_time_s`. When it is used up, you can no longer act and the robot holds still. "
-    "Call finish when the task is done or cannot be done."
+    "You control a simulated robot through your tools. Call get_doc first. Plan safe trajectories "
+    "yourself: split long or delicate moves into intermediate take_action waypoints that stay clear of "
+    "objects, and check `arrival` in each result before assuming a move reached its target. Pass "
+    "take_action only what changes. It holds any part you omit, and a gripper keeps its last target "
+    "across later calls. Your thinking time for this episode is limited to {time_limit_s:g} seconds. "
+    "Results from get_obs and take_action report it in `agent_time_s`. When it runs out, you can no "
+    "longer act and the robot holds still. Call finish when the task is complete or cannot be completed."
 )
 """What the model is told first. ``str.format`` fills in the setting ``time_limit_s``."""
 
@@ -41,27 +39,29 @@ NARRATE = (
 """Added to ``INSTRUCTIONS`` with the setting ``narrate``."""
 
 SHELL = (
-    " For calculations, such as rotations and frame transforms, you also have a `run_shell` tool with python3. It has "
-    "the standard library, NumPy, SciPy, OpenCV (cv2), Pillow, scikit-image, scikit-learn, Shapely, "
-    "Matplotlib and transforms3d. Do not count on any other package, and none can be installed. "
-    "The time that your commands take counts toward your time limit, and they run on at most {cpus} "
-    "processors. Commands start in a folder of your own. What you write there, such as scripts and pictures, stays "
-    "until the episode ends, at most {folder_mb:g} MB. Give paths relative to it. Its subfolder images, "
-    "which you can only read, holds the last image that you received from each camera, such as "
-    "images/cam_head.jpg, and the last robot state, images/state.json, with its control step, its time "
-    "in seconds and the control step of each image, which can be an earlier one. {history} The tool "
-    "view_image shows you a picture from your folder, such as an enlarged part of a camera image. A path "
-    "that is shown next to an image in a tool result cannot be opened, so use images/ instead. "
-    "The shell has no connection to the robot. The results of run_shell and view_image show `agent_time_s` too."
+    " For calculations such as rotations and frame transforms, you also have a `run_shell` tool with python3. It "
+    "includes the standard library, NumPy, SciPy, OpenCV (cv2), Pillow, scikit-image, scikit-learn, Shapely, "
+    "Matplotlib, and transforms3d. Do not rely on any other packages; none can be installed. Running commands "
+    "uses the same time budget and at most {cpus} CPUs. Commands start in your own working directory. Files "
+    "you write there, such as scripts and images, persist until the episode ends, up to {folder_mb:g} MB. Use "
+    "paths relative to this directory. Its read-only images/ subdirectory holds the latest image received from "
+    "each camera, such as images/cam_head.jpg, and the latest robot state in images/state.json. That file "
+    "includes the state's control step, its time in seconds, and each image's control step, which may be "
+    "earlier. {history} Use view_image to inspect an image from your working directory, such as an enlarged "
+    "section of a camera image. Paths shown next to images in tool results cannot be opened. Use "
+    "images/ instead. The shell has no connection to the robot. Results from `run_shell` and "
+    "view_image also include `agent_time_s`."
 )
 """Added to ``INSTRUCTIONS`` with the setting ``shell``. ``str.format`` fills in the settings
 ``shell_folder_mb`` and ``shell_cpus`` and one of the next two."""
 
 HISTORY = (
-    "What you received earlier in the episode is there too, under its control step, such as "
+    "Earlier images and states you received in this episode are also stored in images/ by control step, such as "
     "images/step0120_cam_head.jpg and images/step0120_state.json."
 )
-LATEST = "A new image replaces the last one of its camera, so copy an image that you want to compare later."
+LATEST = (
+    "Each new image overwrites the previous one from that camera, so copy any image you want to compare later."
+)
 
 MAX_PIXELS = 50_000_000
 """Of a picture that ``view_image`` opens. A small file can hold a picture that would fill the memory."""
@@ -101,8 +101,8 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
     view = {
         "name": "view_image",
         "description": (
-            "Show you a picture file (JPEG or PNG) from the folder in which your commands start, such as one that "
-            "you cut out, enlarged or drew on. Does not advance the simulation."
+            "Display a JPEG or PNG image from your shell working directory, such as one you cropped, enlarged, or "
+            "drew on. Does not advance the simulation."
         ),
         "inputSchema": {
             "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],

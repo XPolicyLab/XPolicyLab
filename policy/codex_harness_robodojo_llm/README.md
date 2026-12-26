@@ -173,8 +173,8 @@ The memory and the temporary disk space of the machine are not limited until the
 | --- | --- |
 | `get_doc()` | The task, the control rate and step budget, every state, camera and action field with its shape, unit and frame, and where the arms and the head camera are mounted. |
 | `get_robot_description()` | The robot's parts with their joints and links, the joints of its URDF (parent, child, origin, axis and limits), the fingertips, the cameras' mount links, intrinsics and extrinsics, and the joint or link that each component of a field belongs to. |
-| `get_obs(cameras)` | RGB images of the chosen cameras, by default all, the robot state, and the steps and the time used and remaining. Does not advance the simulation. |
-| `take_action(waypoints, get_obs)` | Runs a list of waypoints. Each has an `action`, `{part: {field: [numbers]}}`, and the `steps` for which it is held. Returns the state after the last step, the steps and the time used and remaining, and images if `get_obs` is given. |
+| `get_obs(cameras)` | RGB images of the chosen cameras, by default all, the robot state, and the steps used and remaining. Does not advance the simulation. |
+| `take_action(waypoints, get_obs)` | Runs a list of waypoints. Each has an `action`, `{part: {field: [numbers]}}`, and the `steps` for which it is held. Returns the state after the last step, the steps used and remaining, and images if `get_obs` is given. |
 | `finish(status, summary)` | Ends Codex's turn with `done` or `give_up`. |
 | `view_image(path)` | Only with `shell: true`. Shows a picture from the [model's folder](#a-shell-for-calculations), scaled down to `view_image_pixels`. Does not advance the simulation. |
 

@@ -59,9 +59,9 @@ MAX_TIMEOUT_S = 120.0
 TOOL_SPEC: dict[str, Any] = {
     "name": "run_shell",
     "description": (
-        "Run a shell command for calculations, such as python3 -c '...' with NumPy, SciPy or OpenCV, in a "
-        "sandbox without network. Starts in your own folder, whose subfolder images holds the camera images "
-        "and is read-only. The files that you write there are all that stays between calls. No connection to "
+        "Run a shell command for calculations, such as python3 -c '...' with NumPy, SciPy, or OpenCV, in a "
+        "sandbox with no network access. Starts in your own working directory, with camera images in its "
+        "read-only images/ subdirectory. Only files you write there persist between calls. No connection to "
         "the robot."
     ),
     "inputSchema": {
