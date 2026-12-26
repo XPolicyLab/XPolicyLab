@@ -69,6 +69,9 @@ class Tools(Protocol):
     ended: bool
     """True once the episode is over; Claude Code is then stopped."""
 
+    scratch: Path | None
+    """The folder of the model's shell, which ``run_turn`` sets when it offers one."""
+
     def call(self, name: str, arguments: Any) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
         """Run one tool call and return its data or text and its JPEG images by name."""
 
@@ -451,10 +454,11 @@ def run_turn(
     def deadline() -> float:
         return started + tool_time + settings.time_limit_s
 
-    with tempfile.TemporaryDirectory(prefix="claude-harness-") as root_str:
+    with tempfile.TemporaryDirectory(prefix="claude-harness-", ignore_cleanup_errors=True) as root_str:
         root = Path(root_str)
         work = root / "work"
         work.mkdir()
+        shell_work = root / "shell_work"
         env = _private_env(root, settings, auth)
         events: queue.Queue[tuple[str, Any]] = queue.Queue()
         sandbox_shell: shell.SandboxedShell | None = None
@@ -463,8 +467,8 @@ def run_turn(
 
         try:
             if settings.shell:
-                shell_work = root / "shell_work"
-                shell_work.mkdir()
+                (shell_work / shell.IMAGES).mkdir(parents=True)
+                tools.scratch = shell_work
                 sandbox_shell = shell.SandboxedShell.create(shell_work, settings)
                 # Touch a record file so the probe verifies the sandbox cannot read episode records.
                 probe_target = record / "claude_messages.jsonl"
@@ -563,8 +567,6 @@ def run_turn(
                                 call_started = time.monotonic()
                                 try:
                                     data, images = tools.call(call.name, call.arguments)
-                                    if settings.shell:
-                                        shell.keep_images(shell_work, images)
                                 except Exception as failure:
                                     tool_failure = failure
                                     call.result = format_tool_result(
@@ -711,6 +713,8 @@ def run_turn(
             if process is not None:
                 process.close(settings.end_wait_s)
             _keep_rollouts(root / "claude", record)
+            if shell_work.is_dir():
+                shell.archive(shell_work, record / "scratch", settings)
 
     if tool_failure is not None:
         stop_reason, error = "tool_error", f"{type(tool_failure).__name__}: {tool_failure}"

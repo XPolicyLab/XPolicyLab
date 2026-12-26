@@ -32,6 +32,9 @@ class Settings:
     claude_bin: str
     shell: bool
     shell_python: str
+    shell_image_history: bool
+    shell_folder_mb: float
+    view_image_pixels: int
     step_limit_scale: float
     time_limit_s: float
     end_wait_s: float
@@ -96,7 +99,7 @@ class Settings:
             raise ValueError("jpeg_quality must lie between 1 and 100")
         if not all(0 <= value < math.inf for value in (self.decimals, self.retries, self.retry_wait_s)):
             raise ValueError("decimals, retries and retry_wait_s must be finite and not negative")
-        positive = ("step_limit_scale", "time_limit_s", "end_wait_s")
+        positive = ("step_limit_scale", "time_limit_s", "end_wait_s", "shell_folder_mb", "view_image_pixels")
         if not all(0 < getattr(self, name) < math.inf for name in positive):
             raise ValueError(f"{', '.join(positive)} must be finite and positive")
 

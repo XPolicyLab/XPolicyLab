@@ -1,4 +1,4 @@
-"""The five tools Codex uses on one episode.
+"""The tools Codex uses on one episode.
 
 ``take_action`` runs a list of waypoints, each held for a number of control steps. All of them
 are completed and checked before the first one runs. A mistake in the arguments goes back to the
@@ -8,14 +8,17 @@ model and nothing moves. An error of the simulator is raised.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 
 from XPolicyLab.utils.process_data import encode_image_bit
 
 from .environment import Environment, State, is_arm
 from .settings import Settings
+from .shell import excess, keep_observation, read_inside
 
 INSTRUCTIONS = (
     "You control a robot in a simulator through your tools. Call get_doc first. "
@@ -36,13 +39,23 @@ NARRATE = (
 
 SHELL = (
     " For calculations, such as rotations and frame transforms, you also have a shell with python3. It has "
-    "the standard library, NumPy, SciPy, OpenCV (cv2), Pillow, scikit-image and transforms3d. Do not count "
-    "on any other package, and none can be installed. "
-    "Commands start in a folder with the last image that you received from each camera, such as "
-    "cam_head.jpg. Give the code in the command, with -c or as a here-document. The shell writes no files, "
-    "keeps nothing between commands and has no connection to the robot."
+    "the standard library, NumPy, SciPy, OpenCV (cv2), Pillow, scikit-image, scikit-learn, Shapely, "
+    "Matplotlib and transforms3d. Do not count on any other package, and none can be installed. "
+    "Commands start in a folder of your own. What you write there, such as scripts and pictures, stays "
+    "until the episode ends, at most {folder_mb:g} MB. Give paths relative to it. Its subfolder images, "
+    "which you can only read, holds the last image that you received from each camera, such as "
+    "images/cam_head.jpg, and the last robot state, images/state.json, with its control step and its time "
+    "in seconds. {history} The tool view_image shows you a picture from your folder, such as an enlarged "
+    "part of a camera image. The shell has no connection to the robot."
 )
-"""Added to ``INSTRUCTIONS`` with the setting ``shell``."""
+"""Added to ``INSTRUCTIONS`` with the setting ``shell``. ``str.format`` fills in the setting
+``shell_folder_mb`` and one of the next two."""
+
+HISTORY = (
+    "What you received earlier in the episode is there too, under its control step, such as "
+    "images/step0120_cam_head.jpg and images/step0120_state.json."
+)
+LATEST = "A new image replaces the last one of its camera, so copy an image that you want to compare later."
 
 
 class BadArguments(ValueError):
@@ -75,6 +88,17 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
         },
         "required": ["action", "steps"],
         "additionalProperties": False,
+    }
+    view = {
+        "name": "view_image",
+        "description": (
+            "Show you a picture file (JPEG or PNG) from the folder in which your commands start, such as one that "
+            "you cut out, enlarged or drew on. Does not advance the simulation."
+        ),
+        "inputSchema": {
+            "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
+            "additionalProperties": False,
+        },
     }
     return [
         {
@@ -170,6 +194,7 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
                 "additionalProperties": False,
             },
         },
+        *([view] if settings.shell else []),
     ]
 
 
@@ -186,6 +211,8 @@ class RobotTools:
         self._ee_targets: State = {}
         # The last targets that the model gave the arms in the current call.
         self._arm_targets: State = {}
+        # The model's own folder, once there is one. See shell.py.
+        self.scratch: Path | None = None
 
     @property
     def ended(self) -> bool:
@@ -198,12 +225,15 @@ class RobotTools:
             "get_obs": self.get_obs,
             "take_action": self.take_action,
             "finish": self.finish_turn,
+            **({"view_image": self.view_image} if self.settings.shell else {}),
         }
         if name not in handlers:
             return _error("UNKNOWN_TOOL", f"No tool {name!r}; the tools are {list(handlers)}."), {}
         arguments = {} if arguments is None else arguments
         if not isinstance(arguments, dict):
             return _error("BAD_ARGUMENTS", "Arguments must be a JSON object."), {}
+        if self.scratch is not None and name != "finish" and (problem := excess(self.scratch, self.settings)):
+            return _error("FOLDER_FULL", problem), {}
         try:
             return handlers[name](arguments)
         except BadArguments as problem:
@@ -220,7 +250,7 @@ class RobotTools:
         return self._plain(self.env.describe_robot()), {}
 
     def get_obs(self, arguments: dict) -> tuple[dict[str, Any], dict[str, bytes]]:
-        return self._status(), self._images(self._cameras(arguments))
+        return self._keep(self._status(), self._images(self._cameras(arguments)))
 
     def take_action(self, arguments: dict) -> tuple[dict[str, Any], dict[str, bytes]]:
         _only(arguments, ("waypoints", "get_obs"), "take_action")
@@ -236,7 +266,27 @@ class RobotTools:
         cut_short = self._run(waypoints, start)
         data = {**cut_short, "executed_steps": self.env.used - before, **self._status(),
                 "arrival": self._plain(self._arrival())}
-        return data, self._images(cameras)
+        return self._keep(data, self._images(cameras))
+
+    def view_image(self, arguments: dict) -> tuple[dict[str, Any], dict[str, bytes]]:
+        _only(arguments, ("path",), "view_image")
+        path = arguments.get("path")
+        if not isinstance(path, str) or not path:
+            raise BadArguments("path must name a picture file in your folder.")
+        try:
+            content = np.frombuffer(read_inside(self.scratch, path), np.uint8)
+            image = cv2.imdecode(content, cv2.IMREAD_COLOR) if content.size else None
+        except (OSError, ValueError, cv2.error) as error:
+            raise BadArguments(f"Cannot open {path!r} in your folder: {error}") from error
+        if image is None:
+            raise BadArguments(f"{path!r} is not a picture that can be shown.")
+        height, width = image.shape[:2]
+        scale = min(1.0, self.settings.view_image_pixels / max(height, width))
+        if scale < 1:
+            size = max(round(width * scale), 1), max(round(height * scale), 1)
+            image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        shown = encode_image_bit(np.ascontiguousarray(image[..., ::-1]), self.settings.jpeg_quality)
+        return {"width": width, "height": height, "shown_at_scale": round(scale, 3)}, {"view": shown}
 
     def finish_turn(self, arguments: dict) -> tuple[dict[str, Any], dict[str, bytes]]:
         _only(arguments, ("status", "summary"), "finish")
@@ -401,6 +451,14 @@ class RobotTools:
         if not isinstance(cameras, list) or any(camera not in self.env.cameras for camera in cameras):
             raise BadArguments(f"cameras must be a list drawn from {self.env.cameras}.")
         return cameras or self.env.cameras
+
+    def _keep(self, data: dict[str, Any], images: dict[str, bytes]) -> tuple[dict[str, Any], dict[str, bytes]]:
+        """What this call returns. With the shell it also goes into the model's folder."""
+        if self.scratch is not None:
+            step, rate = self.env.used, self.env.rate
+            seen = {"step": step, "time_s": round(step / rate, 3) if rate else None, "state": data["state"]}
+            keep_observation(self.scratch, images, seen, self.settings.shell_image_history)
+        return data, images
 
     def _images(self, cameras: list[str]) -> dict[str, bytes]:
         quality = self.settings.jpeg_quality

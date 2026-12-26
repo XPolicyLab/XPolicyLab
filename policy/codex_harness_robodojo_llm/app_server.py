@@ -43,6 +43,9 @@ class Tools(Protocol):
     ended: bool
     """True once the episode is over; Codex is then stopped."""
 
+    scratch: Path | None
+    """The folder of the model's shell, which ``run_turn`` sets when it offers one."""
+
     def call(self, name: str, arguments: Any) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
         """Run one tool call and return its data or text and its JPEG images by name."""
 
@@ -321,6 +324,7 @@ def _private_codex(
         env["TMPDIR"] = str(root / "tmp")
         (root / "tmp").mkdir()
         command += [arg for item in shell.switches(command, env, root / "work", settings) for arg in ("-c", item)]
+        command = shell.limited(command, settings)
     catalog = root / "models.json"
     catalog.write_text(json.dumps({"models": models}), encoding="utf-8")
     return [*command, "-c", f"model_catalog_json={json.dumps(str(catalog))}"], env, entry
@@ -416,7 +420,8 @@ def run_turn(
     The existing folder ``record`` receives the rollout however the turn ends:
     ``codex_messages.jsonl`` (see ``AppServer``), Codex's own ``rollout-*.jsonl``
     files, ``codex_setup.json`` with the command and model entry Codex ran
-    with, and ``codex_stderr.log``.
+    with, ``codex_stderr.log``, and with the shell ``scratch``, the files that
+    the model left in its folder.
     """
     started = time.monotonic()
     tool_time = 0.0
@@ -431,9 +436,12 @@ def run_turn(
     def deadline() -> float:
         return started + tool_time + settings.time_limit_s
 
-    with tempfile.TemporaryDirectory(prefix="codex-harness-") as root:
+    with tempfile.TemporaryDirectory(prefix="codex-harness-", ignore_cleanup_errors=True) as root:
         work = os.path.join(root, "work")
         os.mkdir(work)
+        if settings.shell:
+            os.mkdir(os.path.join(work, shell.IMAGES))
+            tools.scratch = Path(work)
         server: AppServer | None = None
         try:
             command, env, entry = _private_codex(Path(root), settings, switches)
@@ -529,8 +537,6 @@ def run_turn(
                         call_started = time.monotonic()
                         try:
                             data, images = tools.call(params.get("tool"), params.get("arguments"))
-                            if settings.shell:
-                                shell.keep_images(Path(work), images)
                         except Exception as failure:  # the simulator failed; Codex is stopped
                             tool_failure = failure
                             break
@@ -595,6 +601,8 @@ def run_turn(
             if server is not None:
                 server.close(settings.end_wait_s)
             _keep_rollouts(Path(root) / "codex", record)
+            if settings.shell:
+                shell.archive(Path(work), record / "scratch", settings)
 
     if tool_failure is not None:
         stop_reason, error = "tool_error", f"{type(tool_failure).__name__}: {tool_failure}"

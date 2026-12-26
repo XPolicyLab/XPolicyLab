@@ -1,5 +1,5 @@
 # Codex settings of every episode. They switch off Codex's own tools and
-# prompts, so the model gets our instructions, our five tools and the task only.
+# prompts, so the model gets our instructions, our tools and the task only.
 # The shell is on when deploy.yml says `shell: true`, whatever is set for it here.
 #
 # Write one `key = value` per line with a dotted key, and comments on lines of

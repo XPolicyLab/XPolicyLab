@@ -78,6 +78,14 @@ class Recorded:
     def ended(self) -> bool:
         return self.tools.ended
 
+    @property
+    def scratch(self) -> Path:
+        return self.tools.scratch
+
+    @scratch.setter
+    def scratch(self, folder: Path) -> None:
+        self.tools.scratch = folder
+
     def call(self, name: str, arguments: Any) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
         self._calls += 1
         started = time.monotonic()

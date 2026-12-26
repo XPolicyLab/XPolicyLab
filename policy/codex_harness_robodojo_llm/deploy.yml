@@ -38,15 +38,24 @@ codex_bin: codex
 # Codex's own settings. A relative path starts at this directory.
 codex_config: codex_config.toml
 
-# Give the model a shell for calculations, with the Python packages of shell_requirements.txt and the
-# last image of each camera. Its commands run in Codex's sandbox: they can start the system's programs,
-# but read no other file, write none and reach no network. The evaluation stops if this machine
-# cannot enforce that. It needs Linux with user namespaces. A result with the shell is not
-# comparable to one without it.
+# Give the model a shell for calculations, with the Python packages of shell_requirements.txt, the camera
+# images that it received and a folder of its own for scripts and pictures. Its commands run in Codex's
+# sandbox: they can start the system's programs, but read and write no other file and reach no network.
+# The evaluation stops if this machine cannot enforce that. It needs Linux with user namespaces. A result
+# with the shell is not comparable to one without it.
 shell: true
 # The Python of that shell, which install.sh sets up. A relative path starts at this folder. Its whole
 # installation can then be read in the sandbox, so do not name the environment of the benchmark.
 shell_python: .venv/bin/python
+# Keep every image and robot state that the model received in that folder, under their control step.
+# With false it only finds the last ones.
+shell_image_history: true
+# How many MB the model may keep in that folder, the camera images not counted. Above it the other tools
+# only answer that files have to be deleted. No single file can grow beyond it either. This includes the
+# files that Codex itself writes, such as its record of the conversation, so leave it at 100 or more.
+shell_folder_mb: 500
+# The longest side of a picture that view_image shows, in pixels. A larger picture is scaled down.
+view_image_pixels: 1280
 
 # The factor on RoboDojo's step limit of each task, which step_limits.yml lists. 2 doubles it. RoboDojo
 # has to read this value too and end the episode by it. Otherwise it still ends at its own limit.

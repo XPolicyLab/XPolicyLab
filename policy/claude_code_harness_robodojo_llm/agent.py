@@ -14,7 +14,7 @@ from typing import Any
 from .claude_runner import ClaudeAuth, ToolError, resolve_auth, run_turn
 from .record import Recorded, Transcript
 from .settings import Settings
-from .tools import INSTRUCTIONS, NARRATE, SHELL, RobotTools
+from .tools import HISTORY, INSTRUCTIONS, LATEST, NARRATE, SHELL, RobotTools
 
 
 class ClaudeFailed(ConnectionError):
@@ -42,7 +42,11 @@ def play(tools: RobotTools) -> dict[str, Any]:
     transcript = Transcript(folder, env.task)
     failure: BaseException | None = None
     instructions = INSTRUCTIONS.format(time_limit_s=settings.time_limit_s)
-    instructions += (SHELL if settings.shell else "") + (NARRATE if settings.narrate else "")
+    if settings.shell:
+        history = HISTORY if settings.shell_image_history else LATEST
+        instructions += SHELL.format(folder_mb=settings.shell_folder_mb, history=history)
+    if settings.narrate:
+        instructions += NARRATE
     try:
         turn = run_turn(
             Recorded(tools, folder, transcript),

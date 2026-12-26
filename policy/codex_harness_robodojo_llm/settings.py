@@ -32,6 +32,9 @@ class Settings:
     codex_config: Path
     shell: bool
     shell_python: str
+    shell_image_history: bool
+    shell_folder_mb: float
+    view_image_pixels: int
     step_limit_scale: float
     time_limit_s: float
     chat_timeout_s: float
@@ -95,6 +98,8 @@ class Settings:
             raise ValueError("api_format must be responses or chat")
         if self.api_format == "chat" and self.auth != "api_key":
             raise ValueError("api_format chat needs auth api_key")
+        if self.shell_folder_mb < 100:
+            raise ValueError("shell_folder_mb must be at least 100, because it also limits Codex's own files")
         if self.auto_compact_tokens is not None and self.auto_compact_tokens < 1:
             raise ValueError("auto_compact_tokens must be at least 1, or null")
         if min(self.max_steps_per_call, self.max_waypoints) < 1:
@@ -103,6 +108,7 @@ class Settings:
             raise ValueError("jpeg_quality must lie between 1 and 100")
         if not all(0 <= value < math.inf for value in (self.decimals, self.retries, self.retry_wait_s)):
             raise ValueError("decimals, retries and retry_wait_s must be finite and not negative")
-        positive = ("step_limit_scale", "time_limit_s", "chat_timeout_s", "end_wait_s")
+        positive = ("step_limit_scale", "time_limit_s", "chat_timeout_s", "end_wait_s", "shell_folder_mb",
+                    "view_image_pixels")
         if not all(0 < getattr(self, name) < math.inf for name in positive):
             raise ValueError(f"{', '.join(positive)} must be finite and positive")
