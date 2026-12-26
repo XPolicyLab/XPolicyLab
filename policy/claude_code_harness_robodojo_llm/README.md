@@ -102,7 +102,7 @@ Exposed via MCP server `robot` (`mcp__robot__<name>`):
 | `get_doc()` | Environment document: task, control rate, step budget, state/camera/action schemas, mounts. |
 | `get_robot_description()` | Robot parts, URDF joints/origins/axes/limits, fingertips, camera mounts, intrinsics/extrinsics, and control mapping. |
 | `get_obs(cameras)` | RGB JPEG images (as MCP `image` blocks) + state + step counts. Does not advance simulation. |
-| `take_action(waypoints, get_obs)` | Executes up to `max_waypoints` / `max_steps_per_call` with arrival diagnostics and optional post-action images. |
+| `take_action(waypoints, get_obs)` | Executes up to `max_waypoints` / `max_steps_per_call`, interpolating evenly to each waypoint across its `steps`, with arrival diagnostics and optional post-action images. |
 | `finish(status, summary)` | Ends the episode with `done` or `give_up`. |
 | `run_shell(command, timeout_s)` | Only present when `shell: true`; runs calculation commands in a read-only, network-disabled `bwrap` sandbox. |
 

@@ -1,6 +1,6 @@
 """The five tools Claude Code uses on one episode.
 
-``take_action`` runs a list of waypoints, each held for a number of control steps. All of them
+``take_action`` runs a list of waypoints, each reached in a number of control steps. All of them
 are completed and checked before the first one runs. A mistake in the arguments goes back to the
 model and nothing moves. An error of the simulator is raised.
 """
@@ -67,7 +67,15 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
                 },
                 "description": "{part: {field: [numbers]}} with fields of get_doc's Action section",
             },
-            "steps": {"type": "integer", "minimum": 1, "maximum": settings.max_steps_per_call},
+            "steps": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": settings.max_steps_per_call,
+                "description": (
+                    "Number of control steps over which to interpolate evenly to the waypoint; more "
+                    "steps mean slower motion."
+                ),
+            },
         },
         "required": ["action", "steps"],
         "additionalProperties": False,
@@ -107,19 +115,23 @@ def tool_specs(cameras: Sequence[str], settings: Settings) -> list[dict[str, Any
         {
             "name": "take_action",
             "description": (
-                "Run one or more waypoints in a single call. Each waypoint has `action`, only the "
-                "fields to change in the {part: {field: [numbers]}} format of get_doc's Action "
-                "section (one of a part's control fields, such as joint_state or ee_pose), and "
-                "`steps`, the control steps "
-                "for which they are held while the simulator's controller moves the robot toward "
-                "them. You can leave out any part, and this tool holds it. It keeps its target "
-                "from the previous "
-                "waypoint. In the first waypoint of a call, a gripper or hand keeps the last "
-                "target it was sent in an earlier call, so a closed gripper keeps "
-                "squeezing until you open it, and an arm stays at its current reading. "
-                "An arm left out follows the control field given to the other "
-                "arm; when it has no target in that field, it holds its reading at that moment. "
-                'So {"action": {}, "steps": 1} holds still for one step. One call takes '
+                "Execute one or more waypoints in a single call. Each waypoint takes `action`, "
+                "containing only the fields to change in the {part: {field: [numbers]}} format from "
+                "get_doc's Action section (one of a part's control fields, such as joint_state or "
+                "ee_pose), and `steps`, the number of control steps to reach the waypoint. This tool "
+                "divides each move evenly across `steps` and sends one target per control step, so "
+                "more steps mean slower motion. With ee_pose, position moves in a straight line and "
+                "orientation turns along the shortest arc. With joint_state, each joint moves evenly. "
+                "Grippers open and close evenly over `steps` as well. Each arm move starts from where "
+                "the arm is at that moment; each gripper move starts from the last target it was "
+                "sent. If `steps` is too small for the distance, the arm cannot keep up and falls "
+                "short of the target, which `arrival` in the result shows. You can omit any part, and "
+                "this tool holds it at its target from the previous waypoint. In the first waypoint "
+                "of a call, a gripper or hand keeps the last target sent in an earlier call, so a "
+                "closed gripper keeps squeezing until you open it, and an arm holds its current "
+                "reading. An omitted arm follows the control field given to the other arm; if it has "
+                "no target in that field, it holds its reading at that moment. So "
+                '{"action": {}, "steps": 1} holds the robot still for one step. One call takes '
                 f"at most {settings.max_waypoints} waypoints and {settings.max_steps_per_call} "
                 "steps; every step counts toward the step budget. Returns the steps executed, the "
                 "steps used and remaining, whether the episode is done and the robot state after "
@@ -336,14 +348,22 @@ class RobotTools:
     def _run(self, waypoints: list[tuple[str, dict[str, Any], int]], held: State) -> dict[str, Any]:
         """Run the waypoints in order until the episode ends. ``held`` completes the first one.
 
+        RoboDojo moves to a target at full speed within a step or a few. So each step gets a target
+        of its own, evenly spaced on the way to the waypoint.
+
         Returns the error entry of a waypoint that was cut short, or ``{}``.
         """
         for index, (where, given, steps) in enumerate(waypoints, 1):
-            held = action = self._complete(where, given, held)
+            before, held = held, self._complete(where, given, held)
+            action = held
+            # An arm starts from its reading, because it may not have reached its last target. A
+            # gripper starts from its last target, because its reading may be the object it holds.
+            start = {part: self.env.state[part] if is_arm(part) else before[part] for part in given}
             ran = 0
             while ran < steps and not self.env.done:
-                self.env.step(action)
                 ran += 1
+                moving = {part: _on_the_way(start[part], action[part], ran / steps) for part in given}
+                self.env.step({**action, **moving})
             for part, target in action.items():
                 if not is_arm(part):
                     self._ee_targets[part] = target
@@ -433,6 +453,26 @@ def _pose_error(reading: np.ndarray, target: np.ndarray) -> tuple[float, float]:
     chord = min(np.linalg.norm(first - second), np.linalg.norm(first + second))
     distance = float(np.linalg.norm(reading[:3] - target[:3]))
     return distance * 1000, float(np.degrees(4 * np.arcsin(min(chord / 2, 1.0))))
+
+
+def _on_the_way(
+    start: Mapping[str, np.ndarray], target: Mapping[str, np.ndarray], share: float
+) -> dict[str, np.ndarray]:
+    """The target of one part after ``share`` of the way. A rotation takes the shortest arc."""
+    if share == 1:
+        return dict(target)
+    way = {}
+    for field, end in target.items():
+        way[field] = start[field] + share * (end - start[field])
+        if field == "ee_pose":
+            first, last = start[field][3:] / np.linalg.norm(start[field][3:]), end[3:]
+            if first @ last < 0:  # the same rotation with the other sign
+                last = -last
+            angle = np.arccos(min(first @ last, 1.0))
+            if angle > 1e-6:
+                last = (np.sin((1 - share) * angle) * first + np.sin(share * angle) * last) / np.sin(angle)
+            way[field][3:] = last
+    return way
 
 
 def _only(arguments: Mapping[str, Any], allowed: tuple[str, ...], name: str) -> None:
