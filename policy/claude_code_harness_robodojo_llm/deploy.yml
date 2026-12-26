@@ -42,7 +42,7 @@ claude_bin: claude
 # (`bwrap`) sandbox: they can start the system's programs, but read no other file, write none and
 # reach no network. The evaluation stops if this machine cannot enforce that. It needs Linux with
 # user namespaces and `bwrap`. A result with the shell is not comparable to one without it.
-shell: false
+shell: true
 # The Python of that shell. Its whole installation can then be read in the sandbox, so do not name the
 # environment of the benchmark. The system's Python needs its NumPy, on Ubuntu python3-numpy.
 shell_python: /usr/bin/python3

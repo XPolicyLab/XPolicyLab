@@ -593,6 +593,7 @@ class PolicyTests(unittest.TestCase):
             "api_key_env": "TEST_ANTHROPIC_KEY",
             "api_base": "https://api.example.test",
             "step_limit_scale": 1,
+            "shell": False,
             **values,
         })
         if client is None:

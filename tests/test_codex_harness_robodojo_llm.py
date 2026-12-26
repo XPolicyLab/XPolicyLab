@@ -542,7 +542,7 @@ class PolicyTests(unittest.TestCase):
         self.robot, self.folder = robot or Robot(), None
         self.robot.save_dir = str(self.work / "result")
         values = config(**{"codex_bin": str(self.codex), "auth_file": str(self.login), "step_limit_scale": 1,
-                           **values})
+                           "shell": False, **values})
         if client is None:
             model = Model(values)
             client = SimpleNamespace(call=lambda func_name, obs=None: getattr(model, func_name)())

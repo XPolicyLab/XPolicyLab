@@ -23,7 +23,8 @@ INSTRUCTIONS = (
     "long or delicate moves into intermediate take_action waypoints that keep clear of objects, "
     "and check `arrival` in each result before you assume that a motion landed. Give take_action "
     "only what changes: it holds every part you leave out, and a gripper keeps the last target you "
-    "gave it, also in later calls. Call finish when the task is done or cannot be done."
+    "gave it, also in later calls. Note that your total thinking time for each episode is limited "
+    "to 1800 seconds. Call finish when the task is done or cannot be done."
 )
 
 NARRATE = (
