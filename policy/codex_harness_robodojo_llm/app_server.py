@@ -151,11 +151,15 @@ class AppServer:
             raise RuntimeError("Codex app-server stopped; see codex_stderr.log in the record")
         return message
 
+    def tell(self, method: str, params: dict) -> int:
+        """Send a request whose answer does not matter and return its id."""
+        self._next_id += 1
+        self.send({"id": self._next_id, "method": method, "params": params})
+        return self._next_id
+
     def request(self, method: str, params: dict, deadline: float) -> dict:
         """Send a request and return its result, keeping other messages for ``receive``."""
-        self._next_id += 1
-        request_id = self._next_id
-        self.send({"id": request_id, "method": method, "params": params})
+        request_id = self.tell(method, params)
         while True:
             message = self._next(deadline)
             if message.get("id") == request_id and "method" not in message:
@@ -503,12 +507,21 @@ def run_turn(
             interrupted = False
 
             def interrupt() -> None:
-                """Tell Codex to stop the turn. Its answer is not waited for."""
+                """Tell Codex to stop the turn."""
                 nonlocal interrupted
                 if not interrupted:
                     interrupted = True
-                    params = {"threadId": thread_id, "turnId": turn_id}
-                    server.send({"id": 0, "method": "turn/interrupt", "params": params})
+                    server.tell("turn/interrupt", {"threadId": thread_id, "turnId": turn_id})
+
+            def show_time() -> None:
+                """Tell the model its time. Codex adds the message to the next model request.
+
+                The result of a command comes from Codex itself, so the time cannot be in it. When
+                the turn is over by now, Codex answers with an error, which is no problem.
+                """
+                text = json.dumps({"agent_time_s": settings.agent_time(agent_time())})
+                content = [{"type": "text", "text": text}]
+                server.tell("turn/steer", {"threadId": thread_id, "expectedTurnId": turn_id, "input": content})
 
             # Once the episode is over, Codex is given a short time to report
             # the usage of its last request before the turn is interrupted.
@@ -560,6 +573,8 @@ def run_turn(
                 elif method == "item/started" and params["item"]["type"] == "commandExecution":
                     commands += 1  # here, because a command may still run when the turn ends
                     said("command", params["item"]["command"])
+                elif method == "item/commandExecution/terminalInteraction" and not tools.ended:
+                    show_time()  # the model looked at a command that goes on in the background
                 elif method == "item/completed":
                     item = params["item"]
                     if item["type"] == "agentMessage" and item.get("text"):
@@ -573,6 +588,8 @@ def run_turn(
                     elif item["type"] == "commandExecution":
                         output = (item.get("aggregatedOutput") or "").rstrip()
                         said("output", f"{output}\n[exit code {item.get('exitCode')}]".lstrip())
+                        if not tools.ended:
+                            show_time()
                     elif item["type"] == "contextCompaction":
                         compactions += 1
                         said("compaction", "The conversation up to here was replaced by a summary.")

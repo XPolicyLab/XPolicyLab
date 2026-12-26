@@ -104,6 +104,11 @@ class Settings:
         if not all(0 < getattr(self, name) < math.inf for name in positive):
             raise ValueError(f"{', '.join(positive)} must be finite and positive")
 
+    def agent_time(self, used_s: float) -> dict[str, float]:
+        """What the model is told about its time, of which it has used ``used_s``."""
+        limit = self.time_limit_s
+        return {"used": round(used_s), "limit": limit, "remaining": max(round(limit - used_s), 0)}
+
 
 def _validate_api_base(api_base: str) -> None:
     base = urlsplit(api_base)

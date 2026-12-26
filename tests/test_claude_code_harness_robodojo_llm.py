@@ -377,22 +377,24 @@ class ToolTests(unittest.TestCase):
     def test_view_image_shows_a_picture_of_the_models_folder(self):
         tools = tools_on(Robot(), view_image_pixels=64)
         folder = folder_for(self, tools)
+        time_shown = {"agent_time_s": {"used": 60, "limit": tools.settings.time_limit_s,
+                                       "remaining": tools.settings.time_limit_s - 60}}
         crop = np.zeros((32, 128, 3), dtype=np.uint8)
         crop[..., 0] = 200  # red
         (folder / "crops").mkdir()
         cv2.imwrite(str(folder / "crops/a.png"), crop[..., ::-1])
         for path in ("crops/a.png", "./crops/a.png", "/work/crops/a.png"):
-            data, images = tools.call("view_image", {"path": path})
-            self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5})
+            data, images = tools.call("view_image", {"path": path}, 60.4)
+            self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5, **time_shown})
             shown = decode_image_bit(images["view"])
             self.assertEqual(shown.shape, (16, 64, 3))
             np.testing.assert_allclose(shown[8, 32], (200, 0, 0), atol=6)
         tools.call("get_obs", {})
-        data, _ = tools.call("view_image", {"path": "images/cam_head.jpg"})
-        self.assertEqual(data, {"width": 24, "height": 24, "shown_at_scale": 1.0})
+        data, _ = tools.call("view_image", {"path": "images/cam_head.jpg"}, 60.4)
+        self.assertEqual(data, {"width": 24, "height": 24, "shown_at_scale": 1.0, **time_shown})
         cv2.imwrite(str(folder / "b.jpg"), crop, [cv2.IMWRITE_JPEG_PROGRESSIVE, 1])
-        data, _ = tools.call("view_image", {"path": "b.jpg"})
-        self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5})
+        data, _ = tools.call("view_image", {"path": "b.jpg"}, 60.4)
+        self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5, **time_shown})
 
     def test_view_image_shows_nothing_from_outside_the_folder(self):
         tools = tools_on(Robot())
@@ -1091,7 +1093,8 @@ class PolicyTests(unittest.TestCase):
         class Slow(Robot):
             take_action = passes(10_000, Robot.take_action)
 
-        says = {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "Thinking."}]}}
+        printed = {"exitCode": 0, "stdout": "[]", "stderr": ""}
+        sandbox = SimpleNamespace(exec_argv=lambda *_: printed, run_command=passes(600, lambda *_: printed))
 
         class Overtaken(queue.Queue):
             """Hands out the first tool call before every message of Claude Code."""
@@ -1110,13 +1113,15 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(order=order.__name__):
                 simulated = 0.0
                 self.script({"tool": "take_action", "arguments": {"waypoints": [{"action": {}, "steps": 1}]}},
-                            {"sends": [says]}, {"fail": "429 Too Many Requests"}, {"tool": "get_obs"}, FINISH)
+                            {"tool": "run_shell", "arguments": {"command": "python3 p.py"}},
+                            {"fail": "429 Too Many Requests"}, {"tool": "get_obs"}, FINISH)
                 clock = SimpleNamespace(monotonic=lambda: time.monotonic() + simulated, sleep=passes(5_000))
                 with patch.object(claude_runner, "time", clock), \
                         patch.object(claude_runner, "queue", SimpleNamespace(Queue=order, Empty=queue.Empty)), \
                         patch.object(claude_runner, "_private_env", passes(1_500, claude_runner._private_env)), \
-                        patch.object(record.Transcript, "said", passes(1_000)):
-                    report = self.play(Slow(), time_limit_s=1800)
+                        patch.object(shell.SandboxedShell, "create", return_value=sandbox), \
+                        patch.object(record.Transcript, "said", passes(200)):
+                    report = self.play(Slow(), time_limit_s=1800, shell=True, shell_python=sys.executable)
                 self.assertEqual((report["stop_reason"], report["retries"]), ("episode_ended", 1))
                 self.assertGreaterEqual(report["tool_time_s"], 10_000)
                 self.assertTrue(1_000 <= report["agent_time_s"] < 1_300, report["agent_time_s"])
@@ -1125,6 +1130,8 @@ class PolicyTests(unittest.TestCase):
                 self.assertTrue(0 <= first["used"] < 300 and 1_000 <= then["used"] < 1_300, (first, then))
                 self.assertEqual((then["limit"], then["used"] + then["remaining"]), (1800, 1800))
                 self.assertIn(json.dumps(then), self.log("reply")[-2]["content"][0]["text"])
+                after_command = json.loads(self.log("reply")[-3]["content"][0]["text"])["agent_time_s"]
+                self.assertTrue(1_000 <= after_command["used"] <= then["used"], (after_command, then))
 
     def test_commands_run_on_few_processors(self):
         count = [sys.executable, "-c", "import os; print(len(os.sched_getaffinity(0)))"]

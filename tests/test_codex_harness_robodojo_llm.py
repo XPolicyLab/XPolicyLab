@@ -279,22 +279,24 @@ class ToolTests(unittest.TestCase):
     def test_view_image_shows_a_picture_of_the_models_folder(self):
         tools = tools_on(Robot(), view_image_pixels=64)
         folder = folder_for(self, tools)
+        time_shown = {"agent_time_s": {"used": 60, "limit": tools.settings.time_limit_s,
+                                       "remaining": tools.settings.time_limit_s - 60}}
         crop = np.zeros((32, 128, 3), dtype=np.uint8)
         crop[..., 0] = 200  # red
         (folder / "crops").mkdir()
         cv2.imwrite(str(folder / "crops/a.png"), crop[..., ::-1])
         for path in ("crops/a.png", "./crops/a.png", "FOLDER/crops/a.png"):
-            data, images = tools.call("view_image", {"path": path.replace("FOLDER", str(folder))})
-            self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5})
+            data, images = tools.call("view_image", {"path": path.replace("FOLDER", str(folder))}, 60.4)
+            self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5, **time_shown})
             shown = decode_image_bit(images["view"])
             self.assertEqual(shown.shape, (16, 64, 3))
             np.testing.assert_allclose(shown[8, 32], (200, 0, 0), atol=6)
         tools.call("get_obs", {})
-        data, _ = tools.call("view_image", {"path": "images/cam_head.jpg"})
-        self.assertEqual(data, {"width": 24, "height": 24, "shown_at_scale": 1.0})
+        data, _ = tools.call("view_image", {"path": "images/cam_head.jpg"}, 60.4)
+        self.assertEqual(data, {"width": 24, "height": 24, "shown_at_scale": 1.0, **time_shown})
         cv2.imwrite(str(folder / "b.jpg"), crop, [cv2.IMWRITE_JPEG_PROGRESSIVE, 1])
-        data, _ = tools.call("view_image", {"path": "b.jpg"})
-        self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5})
+        data, _ = tools.call("view_image", {"path": "b.jpg"}, 60.4)
+        self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5, **time_shown})
 
     def test_view_image_shows_nothing_from_outside_the_folder(self):
         tools = tools_on(Robot())
@@ -925,6 +927,19 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(0 <= first["used"] < 300 and 1_000 <= then["used"] < 1_300, (first, then))
         self.assertEqual((then["limit"], then["used"] + then["remaining"]), (1800, 1800))
         self.assertIn(json.dumps(then), self.log("reply")[1]["contentItems"][0]["text"])
+        (after_command,) = self.log("turn/steer")
+        self.assertEqual((after_command["threadId"], after_command["expectedTurnId"]), ("th", "turn-1"))
+        (message,) = after_command["input"]
+        self.assertEqual(json.loads(message["text"]), {"agent_time_s": then})
+
+    def test_the_time_is_told_while_a_command_goes_on_in_the_background(self):
+        looked = {"threadId": "th", "turnId": "turn-1", "itemId": "c", "processId": "1", "stdin": ""}
+        over = {"turn": {"id": "turn-1", "status": "completed"}}
+        self.script({"tool": "get_obs"},
+                    {"sends": [{"method": "item/commandExecution/terminalInteraction", "params": looked},
+                               {"method": "turn/completed", "params": over}]})
+        self.assertEqual(self.play()["stop_reason"], "model_stopped")
+        self.assertIn("agent_time_s", self.log("turn/steer")[0]["input"][0]["text"])
 
     def test_commands_run_on_few_processors(self):
         count = [sys.executable, "-c", "import os; print(len(os.sched_getaffinity(0)))"]
@@ -935,9 +950,12 @@ class PolicyTests(unittest.TestCase):
 
     def test_a_call_after_finish_does_not_reach_the_robot(self):
         opened = {"left_ee": {"joint_state": [0.0]}}
-        self.script(FINISH, {"tool": "take_action", "arguments": {"waypoints": [{"action": opened, "steps": 1}]}})
+        command = {"type": "commandExecution", "command": "ls", "aggregatedOutput": "", "exitCode": 0}
+        self.script(FINISH, {"tool": "take_action", "arguments": {"waypoints": [{"action": opened, "steps": 1}]},
+                             "says": [command]})
         report = self.play()
         self.assertEqual((report["tool_calls"], report["steps"]["used"]), (2, 0))
+        self.assertEqual(self.log("turn/steer"), [])
         self.assertIn("EPISODE_ENDED", self.log("reply")[1]["contentItems"][0]["text"])
         self.assertEqual([action["left_ee_joint_state"] for action in self.robot.actions], 4 * [[1.0]])
 

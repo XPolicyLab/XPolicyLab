@@ -52,7 +52,7 @@ SHELL = (
     "in seconds and the control step of each image, which can be an earlier one. {history} The tool "
     "view_image shows you a picture from your folder, such as an enlarged part of a camera image. A path "
     "that is shown next to an image in a tool result cannot be opened, so use images/ instead. "
-    "The shell has no connection to the robot."
+    "The shell has no connection to the robot. The results of run_shell and view_image show `agent_time_s` too."
 )
 """Added to ``INSTRUCTIONS`` with the setting ``shell``. ``str.format`` fills in the settings
 ``shell_folder_mb`` and ``shell_cpus`` and one of the next two."""
@@ -306,7 +306,13 @@ class RobotTools:
             size = max(round(width * scale), 1), max(round(height * scale), 1)
             image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
         shown = encode_image_bit(np.ascontiguousarray(image[..., ::-1]), self.settings.jpeg_quality)
-        return {"width": width, "height": height, "shown_at_scale": round(scale, 3)}, {"view": shown}
+        data = {
+            "width": width,
+            "height": height,
+            "shown_at_scale": round(scale, 3),
+            "agent_time_s": self.settings.agent_time(self._used_s),
+        }
+        return data, {"view": shown}
 
     def finish_turn(self, arguments: dict) -> tuple[dict[str, Any], dict[str, bytes]]:
         _only(arguments, ("status", "summary"), "finish")
@@ -457,10 +463,9 @@ class RobotTools:
 
     def _status(self) -> dict[str, Any]:
         """The steps, the time and the state, with the instruction once it is no longer the first one."""
-        limit = self.settings.time_limit_s
         status = {
             "steps": self.steps(),
-            "agent_time_s": {"used": round(self._used_s), "limit": limit, "remaining": max(round(limit - self._used_s), 0)},
+            "agent_time_s": self.settings.agent_time(self._used_s),
             "done": self.env.done,
             "state": self._plain(self.env.state),
         }

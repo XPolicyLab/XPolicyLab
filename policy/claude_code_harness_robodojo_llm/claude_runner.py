@@ -462,6 +462,9 @@ def run_turn(
     def deadline() -> float:
         return started + tool_time + waited + settings.time_limit_s
 
+    def show_time() -> dict[str, float]:
+        return settings.agent_time(agent_time())
+
     with tempfile.TemporaryDirectory(prefix="claude-harness-", ignore_cleanup_errors=True) as root_str:
         root = Path(root_str)
         work = root / "work"
@@ -563,7 +566,7 @@ def run_turn(
                             trouble = None
                             if call.name == shell.TOOL_SPEC["name"] and sandbox_shell is not None:
                                 commands += 1
-                                _handle_shell_call(call, sandbox_shell, tools.ended, deadline(), said)
+                                _handle_shell_call(call, sandbox_shell, tools.ended, deadline(), said, show_time)
                                 if tools.ended and wind_down is None:
                                     wind_down = time.monotonic() + settings.end_wait_s
                                 continue
@@ -768,6 +771,7 @@ def _handle_shell_call(
     ended: bool,
     deadline: float,
     said: Callable[[str, str], None],
+    show_time: Callable[[], dict[str, float]],
 ) -> None:
     if ended:
         call.result = format_tool_result(
@@ -802,6 +806,7 @@ def _handle_shell_call(
             "exit_code": result["exitCode"],
             "stdout": result["stdout"],
             "stderr": result["stderr"],
+            "agent_time_s": show_time(),  # with the time of the command
         },
         {},
     )
