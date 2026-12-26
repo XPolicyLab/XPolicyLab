@@ -458,8 +458,16 @@ def _insert_rgb_marker(jpeg_bytes: bytes) -> bytes:
 def _decode_single_image_bit(image_bit):
     """Decode one encoded image buffer into an HWC uint8 RGB array."""
     image_bit = _normalize_image_buffer(image_bit)
+    has_rgb_marker = _has_rgb_marker(image_bit)
 
-    image = cv2.imdecode(np.frombuffer(image_bit, np.uint8), cv2.IMREAD_COLOR)
+    # Recent OpenCV builds can ask the JPEG codec for RGB pixels directly.
+    # This avoids a second full-frame allocation for the standard marked
+    # buffers. Older builds do not expose the flag, so retain the established
+    # BGR decode followed by an explicit conversion as the fallback.
+    rgb_flag = getattr(cv2, "IMREAD_COLOR_RGB", None)
+    decode_flag = rgb_flag if has_rgb_marker and rgb_flag is not None else cv2.IMREAD_COLOR
+
+    image = cv2.imdecode(np.frombuffer(image_bit, np.uint8), decode_flag)
 
     if image is None:
         raise ValueError(
@@ -467,29 +475,44 @@ def _decode_single_image_bit(image_bit):
             f"size={getattr(image_bit, 'size', len(image_bit) if hasattr(image_bit, '__len__') else '?')})."
         )
 
-    # cv2.imdecode returns BGR for a conforming JPEG. A marked buffer is one, so
-    # it needs the swap; a legacy buffer stores reversed channels that imdecode
-    # has already reversed back, so swapping it is what would break the order.
-    # Either way the caller gets RGB, which is why no caller ever swaps.
-    if _has_rgb_marker(image_bit):
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    # A marked buffer is decoded directly as RGB when the OpenCV flag is
+    # available. On older builds the fallback returns BGR and needs the swap;
+    # a legacy buffer is deliberately decoded as BGR because imdecode has
+    # already reversed its stored channels back to RGB. Either way the caller
+    # gets RGB, which is why no caller ever swaps.
+    if has_rgb_marker and decode_flag != rgb_flag:
+        # Keep the fallback compatible with OpenCV versions predating
+        # IMREAD_COLOR_RGB without allocating another full-frame array.
+        cv2.cvtColor(image, cv2.COLOR_BGR2RGB, dst=image)
 
     return image
 
 
 def _decode_image_bit_sequence(image_bits):
-    frames = []
+    frame_count = len(image_bits)
+    if frame_count == 0:
+        return np.zeros((0,), dtype=np.uint8)
+
+    frames = None
+    frame_shape = None
 
     for index, image_bit in enumerate(image_bits):
         try:
-            frames.append(decode_image_bit(image_bit))
+            frame = decode_image_bit(image_bit)
         except ValueError as exc:
             raise ValueError(f"Frame {index}: {exc}") from exc
 
-    if not frames:
-        return np.zeros((0,), dtype=np.uint8)
+        if frames is None:
+            frame_shape = frame.shape
+            frames = np.empty((frame_count,) + frame_shape, dtype=np.uint8)
+        elif frame.shape != frame_shape:
+            # Match np.stack's shape contract without allowing assignment to
+            # broadcast, truncate, or otherwise alter a decoded frame.
+            raise ValueError("all input arrays must have the same shape")
 
-    return np.stack(frames, axis=0)
+        frames[index] = frame
+
+    return frames
 
 
 def decode_image_bit(image_bits):
