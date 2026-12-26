@@ -23,7 +23,7 @@ Codex decides itself when it observes and acts, so `deploy.py` differs from [dem
 | --- | --- |
 | Policy environment | XPolicyLab, which `install.sh` installs. No GPU is used. |
 | Evaluation environment | RoboDojo's own. codex_harness_robodojo_llm adds no Python package to it. |
-| Machine of the evaluation client | The Codex CLI, and a Codex login or an API key. The optional [shell](#a-shell-for-calculations) has needs of its own. |
+| Machine of the evaluation client | The Codex CLI, and a Codex login or an API key. The [shell](#a-shell-for-calculations), on by default, has needs of its own. |
 
 ```bash
 cd XPolicyLab/policy/codex_harness_robodojo_llm
@@ -62,7 +62,7 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/codex_harness_robod
   --ckpt gpt-6.3-astra --policy-env codex_harness --action-type ee --seed 0 --eval-num 1
 ```
 
-- **Time.** `time_limit_s` in `deploy.yml` limits Codex's own time per episode. The simulation does not count.
+- **Time.** `time_limit_s` in `deploy.yml` limits Codex's own time per episode, and the instructions tell the model this limit. The simulation does not count.
 - **Early finish.** When Codex calls `finish`, stops or runs out of time, the robot holds still for the remaining steps and RoboDojo scores the episode as usual. The grippers keep their last targets. The same happens when the conversation outgrows the model's context window, or when the model's API refuses to go on with it. If the API refuses before the robot has made a step, a setting is probably wrong, such as a model that takes no images. The evaluation then stops at once without a score.
 - **Failures.** Codex repeats a failed model request a few times. When it gives up, which at a rate limit it does at once, the policy asks it to go on with the same conversation, `retries` times and `retry_wait_s` seconds apart. After that, or when the time runs out while the model does not answer, the evaluation stops with exit status 1 and the episode is not scored. Run the same command with the same `ROBODOJO_RUN_ID` to continue after the finished episodes. The client prints that ID when it starts. Failures of the simulator are left to RoboDojo.
 - **One environment.** Keep `eval_batch: false`.
@@ -105,13 +105,13 @@ Codex itself speaks only the Responses API. For `chat`, [chat_api.py](chat_api.p
 
 `model` overrides the third argument of `eval.sh`, which is then only a label. It is needed for names with a slash or a colon, because RoboDojo puts the argument into the path of the results. The name is not checked. If the API does not know it, the first request fails and the evaluation stops without a score.
 
-The key is only read from the environment. It is in no command line, file or record, and an `api_base` with a login or a query is refused. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. Settings for the whole machine in `/etc/codex` still do. [codex_config.toml](codex_config.toml) switches off Codex's web search and other tools, the plugins of the login's account and usage reports. Codex's shell is off unless `shell` in `deploy.yml` turns it on.
+The key is only read from the environment. It is in no command line, file or record, and an `api_base` with a login or a query is refused. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. Settings for the whole machine in `/etc/codex` still do. [codex_config.toml](codex_config.toml) switches off Codex's web search and other tools, the plugins of the login's account and usage reports. `shell` in `deploy.yml` alone decides whether the model has Codex's shell.
 
 **What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), the five tools, the task and the tool results. With `shell: true`, a note about it (`SHELL` in the same file) and Codex's descriptions of its two shell tools are added. The task is RoboDojo's `instruction` followed by its `detailed_instruction`. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is its automatic compaction unless you set `auto_compact_tokens`. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
 
 ### A shell for calculations
 
-By default the model has to work out rotations and frame transforms in its head. With `shell: true` in `deploy.yml` it can also run commands, such as a few lines of Python with NumPy, through Codex's own tools `exec_command` and `write_stdin`. A result with the shell is not comparable to one without it, so name the setting next to the result.
+By default, with `shell: true` in `deploy.yml`, the model can run commands, such as a few lines of Python with NumPy, through Codex's own tools `exec_command` and `write_stdin`. With `shell: false` it has to work out rotations and frame transforms in its head. A result with the shell is not comparable to one without it, so name the setting next to the result.
 
 The commands run in Codex's sandbox, which [shell.py](shell.py) sets up for each episode:
 
@@ -121,7 +121,7 @@ The commands run in Codex's sandbox, which [shell.py](shell.py) sets up for each
 | start in a folder that is empty | write a file anywhere |
 | calculate and print | reach the network, this machine's ports included, or see other processes and the API key |
 
-Before the first request to the model, the policy tries out in the sandbox that Python works and that these limits hold. If not, the evaluation stops without a score. It never goes on with a weaker sandbox. The following is needed on the machine of the evaluation client:
+Before the first request to the model, the policy tries out in the sandbox that Python works and that these limits hold. If not, the evaluation stops without a score. It never goes on with a weaker sandbox. The following is needed on the machine of the evaluation client, unless you set `shell: false`:
 
 - **Linux with user namespaces.** `codex sandbox -P :read-only -- true` shows whether Codex can start its sandbox. Containers and Ubuntu 24.04 often forbid it by default.
 - **Python 3 with NumPy.** `shell_python` names it, by default `/usr/bin/python3`, whose NumPy is the package `python3-numpy` on Ubuntu. A conda or virtual environment works as well. All of its files can then be read in the sandbox, so make a separate one and do not name RoboDojo's.

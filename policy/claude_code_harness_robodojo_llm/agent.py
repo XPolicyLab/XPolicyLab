@@ -41,7 +41,8 @@ def play(tools: RobotTools) -> dict[str, Any]:
     print(f"[claude] record in {folder}", flush=True)
     transcript = Transcript(folder, env.task)
     failure: BaseException | None = None
-    instructions = INSTRUCTIONS + (SHELL if settings.shell else "") + (NARRATE if settings.narrate else "")
+    instructions = INSTRUCTIONS.format(time_limit_s=settings.time_limit_s)
+    instructions += (SHELL if settings.shell else "") + (NARRATE if settings.narrate else "")
     try:
         turn = run_turn(
             Recorded(tools, folder, transcript),

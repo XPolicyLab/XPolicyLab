@@ -602,7 +602,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_codex_runs_without_tools_of_its_own(self):
         self.script(FINISH)
-        self.play()
+        self.play(time_limit_s=1234.5)
         (started,) = self.log("started")
         switches = app_server.codex_overrides(POLICY / "codex_config.toml")
         self.assertLessEqual({*switches, "--strict-config"}, set(started["args"]))
@@ -616,7 +616,9 @@ class PolicyTests(unittest.TestCase):
         # So there is no shell even if codex_config.toml switches one on.
         self.assertEqual((entry["shell_type"], self.log("command/exec")), ("disabled", []))
         (thread,) = self.log("thread/start")
-        self.assertEqual((thread["sandbox"], thread["baseInstructions"]), ("read-only", INSTRUCTIONS))
+        self.assertEqual((thread["sandbox"], thread["baseInstructions"]),
+                         ("read-only", INSTRUCTIONS.format(time_limit_s=1234.5)))
+        self.assertIn("limited to 1234.5 seconds", thread["baseInstructions"])
 
     def test_a_shell_comes_with_its_sandbox_and_leaves_a_record(self):
         command = {"type": "commandExecution", "command": "python3 -c 'print(6 * 7)'", "aggregatedOutput": "42\n",
@@ -631,7 +633,7 @@ class PolicyTests(unittest.TestCase):
         (started,), (thread,) = self.log("started"), self.log("thread/start")
         # Codex refuses to run its sandbox from a home in the folder for temporary files.
         self.assertFalse(started["env"]["CODEX_HOME"].startswith(started["env"]["TMPDIR"]))
-        self.assertEqual(thread["baseInstructions"], INSTRUCTIONS + SHELL)
+        self.assertEqual(thread["baseInstructions"], INSTRUCTIONS.format(**report["settings"]) + SHELL)
         self.assertNotIn("sandbox", thread)  # it would replace the permissions below
         switches = {}
         for key, _, value in (item.partition("=") for item in started["args"] if "=" in item):

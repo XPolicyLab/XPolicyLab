@@ -669,14 +669,15 @@ class PolicyTests(unittest.TestCase):
 
     def test_claude_runs_bare_isolated_and_never_leaks_api_key(self):
         self.script(FINISH)
-        self.play()
+        self.play(time_limit_s=1234.5)
         (started,) = self.log("started")
         self.assertIn("--bare", started["args"])
         self.assertNotIn("--safe-mode", started["args"])
         self.assertIn("--strict-mcp-config", started["args"])
         self.assertIn("--disable-slash-commands", started["args"])
         self.assertEqual(started["tools"], "")
-        self.assertEqual(started["system_prompt"], INSTRUCTIONS)
+        self.assertEqual(started["system_prompt"], INSTRUCTIONS.format(time_limit_s=1234.5))
+        self.assertIn("limited to 1234.5 seconds", started["system_prompt"])
         self.assertFalse(started["login_file"])
         self.assertEqual(started["env"]["ANTHROPIC_API_KEY"], "sk-ant-test-secret-value")
         self.assertEqual(started["env"]["ANTHROPIC_BASE_URL"], "https://api.example.test")
@@ -778,7 +779,7 @@ class PolicyTests(unittest.TestCase):
             report = self.play(shell=True, shell_python=sys.executable)
         self.assertEqual((report["commands"], report["tool_calls"], report["settings"]["shell"]), (1, 1, True))
         (started,) = self.log("started")
-        self.assertEqual(started["system_prompt"], INSTRUCTIONS + SHELL)
+        self.assertEqual(started["system_prompt"], INSTRUCTIONS.format(**report["settings"]) + SHELL)
         self.assertIn("run_shell", self.log("mcp_tools")[0])
         self.assertEqual(started["tools"], "")  # built-in Bash stays off
         transcript = (self.folder / "transcript.md").read_text()
