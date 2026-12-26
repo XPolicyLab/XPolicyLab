@@ -7,6 +7,7 @@ model and nothing moves. An error of the simulator is raised.
 
 from __future__ import annotations
 
+import struct
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -44,9 +45,10 @@ SHELL = (
     "Commands start in a folder of your own. What you write there, such as scripts and pictures, stays "
     "until the episode ends, at most {folder_mb:g} MB. Give paths relative to it. Its subfolder images, "
     "which you can only read, holds the last image that you received from each camera, such as "
-    "images/cam_head.jpg, and the last robot state, images/state.json, with its control step and its time "
-    "in seconds. {history} The tool view_image shows you a picture from your folder, such as an enlarged "
-    "part of a camera image. The shell has no connection to the robot."
+    "images/cam_head.jpg, and the last robot state, images/state.json, with its control step, its time "
+    "in seconds and the control step of each image, which can be an earlier one. {history} The tool "
+    "view_image shows you a picture from your folder, such as an enlarged part of a camera image. The shell "
+    "has no connection to the robot."
 )
 """Added to ``INSTRUCTIONS`` with the setting ``shell``. ``str.format`` fills in the setting
 ``shell_folder_mb`` and one of the next two."""
@@ -56,6 +58,9 @@ HISTORY = (
     "images/step0120_cam_head.jpg and images/step0120_state.json."
 )
 LATEST = "A new image replaces the last one of its camera, so copy an image that you want to compare later."
+
+MAX_PIXELS = 50_000_000
+"""Of a picture that ``view_image`` opens. A small file can hold a picture that would fill the memory."""
 
 
 class BadArguments(ValueError):
@@ -213,6 +218,8 @@ class RobotTools:
         self._arm_targets: State = {}
         # The model's own folder, once there is one. See shell.py.
         self.scratch: Path | None = None
+        # The control step of the last image of each camera.
+        self._image_steps: dict[str, int] = {}
 
     @property
     def ended(self) -> bool:
@@ -274,12 +281,17 @@ class RobotTools:
         if not isinstance(path, str) or not path:
             raise BadArguments("path must name a picture file in your folder.")
         try:
-            content = np.frombuffer(read_inside(self.scratch, path), np.uint8)
-            image = cv2.imdecode(content, cv2.IMREAD_COLOR) if content.size else None
-        except (OSError, ValueError, cv2.error) as error:
+            content = read_inside(self.scratch, path)
+        except (OSError, ValueError) as error:
             raise BadArguments(f"Cannot open {path!r} in your folder: {error}") from error
+        width, height = _picture_size(content)
+        if width * height > MAX_PIXELS:
+            raise BadArguments(f"{path!r} has {width} x {height} pixels, and at most {MAX_PIXELS} can be shown.")
+        # decode_image_bit is for the images of XPolicyLab's data. It would swap the colors of a picture that the
+        # model saved, which lacks the marker of encode_image_bit.
+        image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR) if width * height else None
         if image is None:
-            raise BadArguments(f"{path!r} is not a picture that can be shown.")
+            raise BadArguments(f"{path!r} is not a JPEG or PNG picture that can be shown.")
         height, width = image.shape[:2]
         scale = min(1.0, self.settings.view_image_pixels / max(height, width))
         if scale < 1:
@@ -456,7 +468,9 @@ class RobotTools:
         """What this call returns. With the shell it also goes into the model's folder."""
         if self.scratch is not None:
             step, rate = self.env.used, self.env.rate
-            seen = {"step": step, "time_s": round(step / rate, 3) if rate else None, "state": data["state"]}
+            self._image_steps.update(dict.fromkeys(images, step))
+            seen = {"step": step, "time_s": round(step / rate, 3) if rate else None,
+                    "image_steps": self._image_steps, "state": data["state"]}
             keep_observation(self.scratch, images, seen, self.settings.shell_image_history)
         return data, images
 
@@ -486,6 +500,21 @@ def _plain(value: Any, digits: int) -> Any:
     if isinstance(value, (float, np.floating)):
         return round(float(value), digits) + 0.0  # + 0.0 turns -0.0 into 0.0
     return value
+
+
+def _picture_size(content: bytes) -> tuple[int, int]:
+    """Width and height as the header of a PNG or JPEG file gives them, ``(0, 0)`` for anything else."""
+    if content.startswith(b"\x89PNG\r\n\x1a\n") and len(content) >= 24:
+        return struct.unpack(">II", content[16:24])
+    at = 2 if content.startswith(b"\xff\xd8") else len(content)
+    while at + 9 <= len(content) and content[at] == 0xFF:
+        marker = content[at + 1]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):  # a frame header
+            height, width = struct.unpack(">HH", content[at + 5 : at + 9])
+            return width, height
+        # Any number of 0xFF bytes can stand before a marker. After it comes the length of its segment.
+        at += 1 if marker == 0xFF else 2 + int.from_bytes(content[at + 2 : at + 4], "big")
+    return 0, 0
 
 
 def _pose_error(reading: np.ndarray, target: np.ndarray) -> tuple[float, float]:

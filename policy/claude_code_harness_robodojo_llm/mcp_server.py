@@ -22,6 +22,10 @@ from typing import Any
 SERVER_NAME = "robot"
 """The MCP server name in Claude Code; tool names appear as ``mcp__robot__<name>``."""
 
+TOOL_TIMEOUT_MS = 3_600_000
+"""How long Claude Code waits for a tool. By default it gives up after a minute, while a long motion or
+command goes on. What limits the episode is ``time_limit_s`` and the step limit."""
+
 
 @dataclass
 class McpToolCall:
@@ -80,6 +84,7 @@ class LocalMcpServer:
                     "type": "http",
                     "url": self.url,
                     "headers": {"Authorization": f"Bearer {self._token}"},
+                    "timeout": TOOL_TIMEOUT_MS,
                 }
             }
         }

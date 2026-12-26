@@ -12,7 +12,8 @@ eval_one_episode(TASK_ENV, model_client)
   deploy.py          gets the case from the policy server
   agent.py           runs one Claude Code episode ─────────────────────► mcp__robot__get_doc,
   mcp_server.py      bridges local HTTP MCP calls to main thread         get_robot_description,
-  tools.py           runs tool calls on TASK_ENV ◄────────────────────── get_obs, take_action, finish
+  tools.py           runs tool calls on TASK_ENV ◄────────────────────── get_obs, take_action, finish,
+                                                                         run_shell, view_image
   deploy.py          holds still to the last step
 ```
 
@@ -24,7 +25,7 @@ Claude Code decides itself when it observes and acts, so `deploy.py` differs fro
 | --- | --- |
 | Policy environment | XPolicyLab, installed by `install.sh`. No GPU is used. |
 | Evaluation environment | RoboDojo's own. `claude_code_harness_robodojo_llm` uses Python stdlib only on top of XPolicyLab. |
-| Machine of the evaluation client | The Claude Code CLI (`claude`), and either a Claude subscription login (`claude auth login` / `claude setup-token`) or an API key (`ANTHROPIC_API_KEY`). The [shell](#a-shell-for-calculations), on by default, requires Linux `bwrap` (bubblewrap) and the Python that `install.sh` sets up. |
+| Machine of the evaluation client | The Claude Code CLI (`claude`), and either a Claude subscription login (`claude auth login` / `claude setup-token`) or an API key (`ANTHROPIC_API_KEY`). The [shell](#a-shell-for-calculations), on by default, requires Linux with user namespaces, `bwrap` (bubblewrap), `prlimit` (util-linux) and the Python that `install.sh` sets up. |
 
 ```bash
 cd XPolicyLab/policy/claude_code_harness_robodojo_llm
@@ -89,19 +90,19 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/claude_code_harness
 
 ### A shell for calculations
 
-With `shell: true` in `deploy.yml`, the MCP server exposes an additional `run_shell` tool backed by Linux bubblewrap (`bwrap`) via [shell.py](shell.py). Built-in Claude Code tools remain disabled (`--tools ""`). Each command starts in a folder of the model's own, the only place where it can write, with `/usr` and `shell_python` mounted read-only, minimal `/etc` (`alternatives`, `bash.bashrc`, `ld.so.cache`), `--unshare-all` (no network including `127.0.0.1`, isolated PID namespace), and `--clearenv` (no API key or OAuth token). Before Claude Code starts, `shell.check` verifies that Python has the packages below and that none of the sandbox boundaries (including `auth_file`, `api_key_env`, and `CLAUDE_CODE_OAUTH_TOKEN`) can be read; otherwise the run stops without a score. Set `shell: false` to run without the tool. Results are only comparable if `shell`, `shell_image_history` and the packages are the same.
+With `shell: true` in `deploy.yml`, the MCP server exposes an additional `run_shell` tool backed by Linux bubblewrap (`bwrap`) via [shell.py](shell.py). Built-in Claude Code tools remain disabled (`--tools ""`). Each command starts in a folder of the model's own, the only place where it can write, with `/usr` and `shell_python` mounted read-only, minimal `/etc` (`alternatives`, `bash.bashrc`, `ld.so.cache`), `--unshare-all` (no network including `127.0.0.1`, isolated PID namespace), and `--clearenv` (no API key or OAuth token). Before Claude Code starts, `shell.check` verifies that Python has the packages below and that none of the sandbox boundaries (including `auth_file`, `api_key_env`, and `CLAUDE_CODE_OAUTH_TOKEN`) can be read; otherwise the run stops without a score. `bwrap --unshare-all --ro-bind / / true` shows whether the machine allows the sandbox. Containers and Ubuntu 24.04 often forbid it by default. Set `shell: false` to run without the tool. Results are only comparable if `shell`, `shell_image_history` and the packages are the same.
 
-**The model's folder.** Commands start in a folder, `/work` in the sandbox, that is empty at the beginning of the episode, except for `images/`. The model can keep scripts there and use them again, and save pictures such as an enlarged part of a camera image. The tool `view_image` shows it such a picture. The harness reads that file outside the sandbox, so it follows no link and opens nothing outside the folder. The next episode gets a new folder.
+**The model's folder.** Commands start in a folder, `/work` in the sandbox, that is new for each episode. At first it holds `images/` and what the check of the sandbox left, such as Matplotlib's font cache. The model can keep scripts there and use them again, and save pictures such as an enlarged part of a camera image. The tool `view_image` shows it such a picture. The harness reads that file outside the sandbox, so it follows no link and opens nothing outside the folder.
 
 | In `images/` | Content |
 | --- | --- |
 | `cam_head.jpg` | The last image that the model received from this camera, unchanged. |
-| `state.json` | The control step, its time in seconds of the episode, and the robot state of the last `get_obs` or `take_action`. |
+| `state.json` | The control step, its time in seconds of the episode, and the robot state of the last `get_obs` or `take_action`. `image_steps` in it gives the control step of each camera's last image, which can be an earlier one. |
 | `step0120_cam_head.jpg`, `step0120_state.json` | The same as received at control step 120. Only with `shell_image_history: true`, the default. |
 
 The names count control steps, because the simulation stands still while the model thinks. Only what the model asked for is there. A camera has no image for a step at which `get_obs` did not name it.
 
-`shell_folder_mb` limits what the model may keep, the images not counted. Above it, every tool except `finish` answers that files have to be deleted, and nothing moves. No single file can grow beyond the limit. At the end the model's files go into the [record](#records) as `scratch/`.
+`shell_folder_mb` limits what the model may keep, the images not counted. Above it, every tool except `run_shell` and `finish` answers that files have to be deleted, and nothing moves. No single file can grow beyond the limit. The total is only checked when one of these tools is called, so a running command can fill the disk with the machine's temporary files until then. At the end the model's files go into the [record](#records) as `scratch/`, the smallest first and up to the same limit.
 
 The model can import the standard library and nine packages. [shell_requirements.txt](shell_requirements.txt) lists them with the packages they need themselves, each with its version. To change the list, edit this file, run `install.sh` again and adapt `SHELL` in [tools.py](tools.py), which names the packages to the model.
 
@@ -117,10 +118,10 @@ The model can import the standard library and nine packages. [shell_requirements
 | Matplotlib | `matplotlib` | plots, saved as pictures |
 | transforms3d | `transforms3d` | conversions between rotations |
 
-`install.sh` creates that Python from `/usr/bin/python3` in `.venv` of this folder, so run it on the machine of the evaluation client too. `uv` does the same:
+`install.sh` creates that Python from `/usr/bin/python3` in `.venv` of this folder. It takes about 550 MB. Run it on the machine of the evaluation client too, in an environment of the policy and not in RoboDojo's, and not while an evaluation uses the folder. If the system's Python has another version, name one that fits: `SHELL_PYTHON=/path/to/python3 bash install.sh`. The sandbox can then read its whole installation. `uv` works without any environment:
 
 ```bash
-uv venv --python /usr/bin/python3 .venv
+uv venv --clear --python /usr/bin/python3 .venv   # or --python 3.12
 uv pip install --python .venv/bin/python -r shell_requirements.txt
 ```
 
@@ -140,7 +141,7 @@ Exposed via MCP server `robot` (`mcp__robot__<name>`):
 | `take_action(waypoints, get_obs)` | Executes up to `max_waypoints` / `max_steps_per_call` with arrival diagnostics and optional post-action images. |
 | `finish(status, summary)` | Ends the episode with `done` or `give_up`. |
 | `view_image(path)` | Only present when `shell: true`; shows a picture from the [model's folder](#a-shell-for-calculations), scaled down to `view_image_pixels`. Does not advance simulation. |
-| `run_shell(command, timeout_s)` | Only present when `shell: true`; runs calculation commands, also on the images received, in a network-disabled `bwrap` sandbox that can write to the model's folder only. |
+| `run_shell(command, timeout_s)` | Only present when `shell: true`; runs calculation commands, also on the images received, in a network-disabled `bwrap` sandbox that can write to the model's folder only. A command is stopped after `timeout_s`, 30 s by default and 120 s at most, and other tools wait until it ends. Each of its two output streams is cut to 32,000 bytes by leaving out the middle. |
 
 ### Records
 
@@ -153,7 +154,7 @@ Each episode writes a folder under `record_dir` (default `claude/` next to RoboD
 | `calls.jsonl`, `NNN_*.jpg`, `001_get_doc.md` | Every robot tool call with its result and the JPEG images Claude Code received. |
 | `claude_messages.jsonl`, `rollout-*.jsonl` | Every `stream-json` line from Claude Code and Claude Code's session JSONL copy. |
 | `claude_setup.json`, `claude_stderr.log` | Redacted launch setup (auth mode/source, command, allowed tools) and stderr log. |
-| `scratch/` | Only when `shell: true`: the files that the model left in its folder at the end, without links and `images/`. |
+| `scratch/` | Only when `shell: true`: the files that the model left in its folder at the end, without links, unreadable files and `images/`. If they could not be copied, `scratch_error` in the report says why. |
 
 ### Tests
 

@@ -11,7 +11,8 @@ RoboDojo evaluation client                                                   Cod
 eval_one_episode(TASK_ENV, model_client)
   deploy.py       gets the case from the policy server
   agent.py        runs one Codex turn ─────────────────────────────────────► get_doc, get_robot_description,
-  tools.py        runs its tool calls on TASK_ENV ◄──────────────────────── get_obs, take_action, finish
+  tools.py        runs its tool calls on TASK_ENV ◄──────────────────────── get_obs, take_action, finish,
+                                                                             view_image
   deploy.py       holds still to the last step
 ```
 
@@ -122,17 +123,17 @@ The commands run in Codex's sandbox, which [shell.py](shell.py) sets up for each
 | write in the model's own folder | write anywhere else |
 | calculate and print | reach the network, this machine's ports included, or see other processes and the API key |
 
-**The model's folder.** Commands start in a folder that is empty at the beginning of the episode, except for `images/`. The model can keep scripts there and use them again, and save pictures such as an enlarged part of a camera image. The tool `view_image` shows it such a picture. The harness reads that file outside the sandbox, so it follows no link and opens nothing outside the folder. The next episode gets a new folder.
+**The model's folder.** Commands start in a folder that is new for each episode. At first it holds `images/` and what the check of the sandbox left, such as Matplotlib's font cache. The model can keep scripts there and use them again, and save pictures such as an enlarged part of a camera image. The tool `view_image` shows it such a picture. The harness reads that file outside the sandbox, so it follows no link and opens nothing outside the folder.
 
 | In `images/` | Content |
 | --- | --- |
 | `cam_head.jpg` | The last image that the model received from this camera, unchanged. |
-| `state.json` | The control step, its time in seconds of the episode, and the robot state of the last `get_obs` or `take_action`. |
+| `state.json` | The control step, its time in seconds of the episode, and the robot state of the last `get_obs` or `take_action`. `image_steps` in it gives the control step of each camera's last image, which can be an earlier one. |
 | `step0120_cam_head.jpg`, `step0120_state.json` | The same as received at control step 120. Only with `shell_image_history: true`, the default. |
 
 The names count control steps, because the simulation stands still while the model thinks. Only what the model asked for is there. A camera has no image for a step at which `get_obs` did not name it.
 
-`shell_folder_mb` limits what the model may keep, the images not counted. Above it, every tool except `finish` answers that files have to be deleted, and nothing moves. No single file can grow beyond the limit. At the end the model's files go into the [record](#records) as `scratch/`.
+`shell_folder_mb` limits what the model may keep, the images not counted. Above it, every robot tool except `finish` answers that files have to be deleted, and nothing moves. No single file can grow beyond the limit. The total is only checked when one of these tools is called, so a running command can fill the disk with the machine's temporary files until then. At the end the model's files go into the [record](#records) as `scratch/`, the smallest first and up to the same limit.
 
 The model can import the standard library and nine packages. [shell_requirements.txt](shell_requirements.txt) lists them with the packages they need themselves, each with its version. To change the list, edit this file, run `install.sh` again and adapt `SHELL` in [tools.py](tools.py), which names the packages to the model.
 
@@ -150,17 +151,17 @@ The model can import the standard library and nine packages. [shell_requirements
 
 Before the first request to the model, the policy tries out in the sandbox that Python has these packages and that these limits hold. If not, the evaluation stops without a score. It never goes on with a weaker sandbox. The following is needed on the machine of the evaluation client, unless you set `shell: false`:
 
-- **Linux with user namespaces.** `codex sandbox -P :read-only -- true` shows whether Codex can start its sandbox. Containers and Ubuntu 24.04 often forbid it by default.
+- **Linux with user namespaces and `prlimit`**, which is part of util-linux. `codex sandbox -P :read-only -- true` shows whether Codex can start its sandbox. Containers and Ubuntu 24.04 often forbid it by default.
 - **The shell's own Python, 3.10 to 3.12.** `shell_python` names it. All of its files can be read in the sandbox, so do not name RoboDojo's.
 
-`install.sh` creates that Python from `/usr/bin/python3` in `.venv` of this folder, so run it on the machine of the evaluation client too. `uv` does the same:
+`install.sh` creates that Python from `/usr/bin/python3` in `.venv` of this folder. It takes about 550 MB. Run it on the machine of the evaluation client too, in an environment of the policy and not in RoboDojo's, and not while an evaluation uses the folder. If the system's Python has another version, name one that fits: `SHELL_PYTHON=/path/to/python3 bash install.sh`. The sandbox can then read its whole installation. `uv` works without any environment:
 
 ```bash
-uv venv --python /usr/bin/python3 .venv
+uv venv --clear --python /usr/bin/python3 .venv   # or --python 3.12
 uv pip install --python .venv/bin/python -r shell_requirements.txt
 ```
 
-The limits are about what a command can reach and store. It can still use the processor and memory of the machine until the turn ends. The time of the commands counts toward `time_limit_s`.
+The limits are about what a command can reach. It can still use the processor, the memory and the temporary disk space of the machine until the turn ends. The time of the commands counts toward `time_limit_s`.
 
 ## Notes
 
@@ -204,7 +205,7 @@ Each episode gets a folder in `record_dir`, by default `codex/` next to RoboDojo
 | `calls.jsonl`, `NNN_*.jpg`, `001_get_doc.md` | Every tool call up to the end of the episode with its full result, and the images Codex saw. |
 | `codex_messages.jsonl`, `rollout-*.jsonl` | Every message exchanged with Codex, and Codex's own record of the thread. |
 | `codex_setup.json`, `codex_stderr.log` | The command and model entry that Codex ran with, and its log. |
-| `scratch/` | Only with `shell: true`: the files that the model left in its folder, without links and `images/`. |
+| `scratch/` | Only with `shell: true`: the files that the model left in its folder, without links, unreadable files and `images/`. If they could not be copied, `scratch_error` in the report says why. |
 
 The model's thinking is kept as far as its API gives it. Other vendors usually return the whole text, as `reasoning_content` or `reasoning` with `api_format: chat`. OpenAI returns the text only encrypted, which is kept in `rollout-*.jsonl`, and a summary that can be as short as a few headings. `model_reasoning_summary` in [codex_config.toml](codex_config.toml) asks for it. If that is not enough, set `narrate: true` to have the model say what it sees and intends before each tool call.
 

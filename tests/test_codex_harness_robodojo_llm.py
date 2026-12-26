@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,7 +60,7 @@ POLICY = Path(__file__).resolve().parents[1] / "policy/codex_harness_robodojo_ll
 # messages as they are and then waits, and "stall" makes it stop reading after its tool call and
 # ignore a termination. "writes" puts files into its folder first. With no steps left it ends the
 # turn. An interrupt ends it too. It runs no command. Of ``command/exec`` it says that everything is
-# closed, and a commandExecution among what it "says" is also announced as started. A thread that is
+# closed, unless leaks.json next to it names what is not, and a commandExecution among what it "says" is also announced as started. A thread that is
 # not ephemeral gets a rollout file in $CODEX_HOME, like Codex's.
 FAKE_APP_SERVER = textwrap.dedent(
     """
@@ -161,7 +162,9 @@ FAKE_APP_SERVER = textwrap.dedent(
                 send({"id": message["id"], "result": {
                     "thread": {"id": "th", "path": state["rollout"]}, "model": "test-model"}})
             elif method == "command/exec":
-                send({"id": message["id"], "result": {"exitCode": 0, "stdout": "[]", "stderr": ""}})
+                leaks = os.path.join(here, "leaks.json")
+                found = open(leaks).read() if os.path.exists(leaks) else "[]"
+                send({"id": message["id"], "result": {"exitCode": 0, "stdout": found, "stderr": ""}})
             elif method == "initialize":
                 send({"id": message["id"], "result": {"userAgent": "test/0.0.0"}})
             else:
@@ -289,6 +292,9 @@ class ToolTests(unittest.TestCase):
         tools.call("get_obs", {})
         data, _ = tools.call("view_image", {"path": "images/cam_head.jpg"})
         self.assertEqual(data, {"width": 24, "height": 24, "shown_at_scale": 1.0})
+        cv2.imwrite(str(folder / "b.jpg"), crop, [cv2.IMWRITE_JPEG_PROGRESSIVE, 1])
+        data, _ = tools.call("view_image", {"path": "b.jpg"})
+        self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5})
 
     def test_view_image_shows_nothing_from_outside_the_folder(self):
         tools = tools_on(Robot())
@@ -300,11 +306,14 @@ class ToolTests(unittest.TestCase):
         os.mkfifo(folder / "pipe.png")
         (folder / "text.png").write_text("no picture")
         (folder / "empty.png").touch()
+        (folder / "huge.png").write_bytes(bytes.fromhex("89504e470d0a1a0a0000000d49484452") + 2 * b"\0\0\xff\xff")
         for path in ("link.png", "up/secret.png", "../secret.png", "images/../../secret.png", str(secret), "pipe.png",
-                     "text.png", "empty.png", "missing.png", "images", ".", "/", "a\0b", "", None, 5):
+                     "text.png", "empty.png", "huge.png", "missing.png", "images", ".", "/", "a\0b", "", None, 5):
             with self.subTest(path=path):
                 data, images = tools.call("view_image", {"path": path})
                 self.assertEqual((data["error"]["code"], images), ("BAD_ARGUMENTS", {}))
+                if path == "huge.png":  # its header is enough to refuse it
+                    self.assertIn("65535 x 65535 pixels", data["error"]["message"])
 
     def test_a_full_folder_stops_the_other_tools_until_files_are_deleted(self):
         tools = tools_on(robot := Robot(), shell_folder_mb=100)
@@ -344,14 +353,42 @@ class ToolTests(unittest.TestCase):
         (folder / "link").symlink_to("/etc/hostname")
         (folder / "etc").symlink_to("/etc")
         os.mkfifo(folder / "pipe")
-        for name in ("a.bin", "b.bin"):
+        for name, size in (("a.bin", 60_000_000), ("b.bin", 60_000_000), ("closed.bin", 50_000_000)):
             with (folder / name).open("wb") as file:
-                file.truncate(60_000_000)
+                file.truncate(size)
+        (folder / "closed.bin").chmod(0o000)  # does not count towards the limit
         target = folder.parent / "scratch"
         shell.archive(folder, target, tools.settings)
         kept = {str(path.relative_to(target)) for path in target.rglob("*") if path.is_file()}
-        self.assertEqual({name for name in kept if not name.endswith(".bin")}, {"lib/kin.py"})
-        self.assertEqual(len(kept), 2)  # one of the two large files
+        if os.getuid() == 0:  # may read any file
+            kept -= {"closed.bin"}
+        self.assertLessEqual(kept, {"lib/kin.py", "a.bin", "b.bin"})
+        self.assertIn("lib/kin.py", kept)
+        self.assertEqual(len(kept), 1 if os.getuid() == 0 else 2)  # only one of the large files fits
+
+    def test_a_python_behind_a_linked_folder_is_found(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            for folder in ("cpython-3.12.14/bin", "venv/bin", "plain/bin"):
+                (root / folder).mkdir(parents=True)
+            (root / "cpython-3.12.14/bin/python3.12").touch()
+            (root / "cpython-3.12").symlink_to("cpython-3.12.14")
+            (root / "venv/bin/python").symlink_to(root / "cpython-3.12/bin/python3.12")
+            (root / "venv/bin/python3").symlink_to("python")
+            (root / "plain/bin/python").symlink_to(root / "cpython-3.12.14/bin/python3.12")
+            prefix = str(root / "cpython-3.12.14")
+            self.assertEqual(shell._other_names(str(root / "venv/bin/python3"), prefix), [str(root / "cpython-3.12")])
+            self.assertEqual(shell._other_names(str(root / "plain/bin/python"), prefix), [])
+
+    def test_the_model_is_told_the_packages_that_are_checked(self):
+        names = {"NumPy": ("numpy", "numpy"), "SciPy": ("scipy", "scipy"), "OpenCV": ("cv2", "opencv-python-headless"),
+                 "Pillow": ("PIL", "pillow"), "scikit-image": ("skimage", "scikit-image"),
+                 "scikit-learn": ("sklearn", "scikit-learn"), "Shapely": ("shapely", "shapely"),
+                 "Matplotlib": ("matplotlib", "matplotlib"), "transforms3d": ("transforms3d", "transforms3d")}
+        told = re.search(r"the standard library, (.*?)\. Do not count on any other", SHELL).group(1)
+        self.assertEqual(set(re.split(r", | and ", told.replace(" (cv2)", ""))), set(names))
+        self.assertEqual({module.split(".")[0] for module in shell.MODULES}, {name for name, _ in names.values()})
+        self.assertLessEqual({package for _, package in names.values()}, set(shell.packages()))
 
     def test_reading_tools_show_the_environment(self):
         tools = tools_on(Robot(ends_after=3))
@@ -749,6 +786,8 @@ class PolicyTests(unittest.TestCase):
         variables = json.loads(switches["shell_environment_policy.set"].replace('" = "', '": "'))
         self.assertEqual(variables["HOME"], own)
         self.assertFalse({"TEST_API_KEY", "TMPDIR"} & set(variables))
+        self.assertEqual(variables["PATH"].split(":")[0], os.path.dirname(sys.executable))
+        self.assertLessEqual({("MPLBACKEND", "Agg"), ("JOBLIB_MULTIPROCESSING", "0")}, set(variables.items()))
         self.assertEqual(started["file_bytes"], 500_000_000)
         self.assertLessEqual({":minimal", sys.prefix, "/opt/codex/bin/codex"}, set(files))
         self.assertNotIn(started["env"]["CODEX_HOME"], files)
@@ -766,7 +805,8 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(folders[1]["cam_head.jpg"], folders[2]["step0000_cam_head.jpg"])
         seen = json.loads(bytes.fromhex(folders[2]["step0001_state.json"]))
         calls = [json.loads(line) for line in (self.folder / "calls.jsonl").read_text().splitlines()]
-        self.assertEqual(seen, {"step": 1, "time_s": 0.04, "state": calls[2]["result"]["state"]})
+        self.assertEqual(seen, {"step": 1, "time_s": 0.04, "image_steps": {"cam_head": 1, "cam_left_wrist": 0},
+                                "state": calls[2]["result"]["state"]})
         for call, folder in ((2, folders[1]), (3, folders[2])):  # the very image that Codex received
             self.assertEqual(folder["cam_head.jpg"], (self.folder / f"{call:03d}_cam_head.jpg").read_bytes().hex())
         self.assertEqual(folders[1]["cam_left_wrist.jpg"], folders[3]["cam_left_wrist.jpg"])
@@ -784,6 +824,31 @@ class PolicyTests(unittest.TestCase):
                          [("kin.py", "print(1)")])
         self.play()
         self.assertFalse((self.folder / "scratch").exists())
+
+    def test_a_record_without_the_models_files_says_why(self):
+        move = {"tool": "take_action", "arguments": {"waypoints": [{"action": {}, "steps": 1}]}}
+        full = patch.object(shell, "archive", side_effect=OSError("No space left on device"))
+        self.script(move, FINISH)
+        with full:
+            report = self.play(shell=True, shell_python=sys.executable)
+        self.assertEqual((report["stop_reason"], report["scratch_error"]), ("episode_ended", "No space left on device"))
+        self.assertNotIn("error", report)
+        self.script(move)
+        with full, self.assertRaises(SimulatorBroke):  # what went wrong first stays visible
+            self.play(Robot(broken=True), shell=True, shell_python=sys.executable)
+        report = self.report()
+        self.assertEqual((report["stop_reason"], report["scratch_error"]), ("tool_error", "No space left on device"))
+
+    def test_no_model_is_asked_while_the_shell_is_not_closed(self):
+        self.script(FINISH)
+        (self.work / "leaks.json").write_text('["reach the network"]')
+        with self.assertRaisesRegex(ConnectionError, "not closed. A command can reach the network"):
+            self.play(shell=True, shell_python=sys.executable)
+        self.assertEqual((self.log("thread/start"), self.robot.actions), ([], []))
+        here = shutil.which
+        with patch.object(shutil, "which", lambda name: None if name == "prlimit" else here(name)), \
+                self.assertRaisesRegex(ConnectionError, "needs `prlimit`"):
+            self.play(shell=True, shell_python=sys.executable)
 
     def test_a_shell_that_is_not_closed_stops_the_evaluation(self):
         wanted = SimpleNamespace(api_key_env="TEST_API_KEY", time_limit_s=60, shell_folder_mb=500)

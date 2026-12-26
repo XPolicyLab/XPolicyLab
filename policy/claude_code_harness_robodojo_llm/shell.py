@@ -21,9 +21,11 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from .settings import Settings
 
@@ -47,7 +49,9 @@ VARIABLES = {"MPLBACKEND": "Agg", "JOBLIB_MULTIPROCESSING": "0", "PYTHONDONTWRIT
 """Without these Matplotlib looks for a screen, scikit-learn warns that it cannot share memory, and
 Python leaves files of its own next to the model's scripts."""
 
-MAX_OUTPUT_CHARS = 32_000
+MAX_OUTPUT_BYTES = 32_000
+"""Of each of a command's two output streams. The middle of a longer one is left out."""
+
 DEFAULT_TIMEOUT_S = 30.0
 MAX_TIMEOUT_S = 120.0
 
@@ -63,11 +67,16 @@ TOOL_SPEC: dict[str, Any] = {
         "type": "object",
         "properties": {
             "command": {"type": "string", "description": "Shell command to execute with /bin/sh -c."},
-            "timeout_s": {"type": "number", "minimum": 1, "maximum": MAX_TIMEOUT_S},
+            "timeout_s": {
+                "type": "number", "minimum": 1, "maximum": MAX_TIMEOUT_S,
+                "description": f"Seconds after which the command is stopped, {DEFAULT_TIMEOUT_S:g} by default.",
+            },
         },
         "required": ["command"],
         "additionalProperties": False,
     },
+    # Claude Code would put a longer result into a file that the model cannot open.
+    "_meta": {"anthropic/maxResultSizeChars": 200_000},
 }
 
 # Runs in the sandbox and prints what a command can do there but must not.
@@ -88,7 +97,7 @@ def attempt(what, action):
     except OSError:
         pass
 for path in asked["files"]:
-    attempt("read " + path, lambda p=path: open(p, "rb").close())
+    attempt("read " + path, lambda p=path: os.listdir(p) if os.path.isdir(p) else open(p, "rb").close())
 for folder in ("images", "/", "/tmp", "/var/tmp", "/dev/shm"):
     attempt("write to " + folder, lambda d=folder: tempfile.TemporaryFile(dir=d).close())
 if resource.getrlimit(resource.RLIMIT_FSIZE) != (asked["file_bytes"],) * 2:
@@ -108,10 +117,10 @@ print(json.dumps(sorted(set(found))))
 class SandboxedShell:
     """Runs commands inside a network-isolated ``bwrap`` sandbox that can write to one folder only."""
 
-    def __init__(self, bwrap: list[str], prefix_args: list[str], cwd: Path) -> None:
+    def __init__(self, bwrap: list[str], prefix_args: list[str], folder: Path) -> None:
         self._bwrap = bwrap
         self._prefix_args = prefix_args
-        self._cwd = cwd
+        self._folder = folder
 
     @classmethod
     def create(cls, folder: Path, settings: Settings) -> SandboxedShell:
@@ -127,6 +136,10 @@ class SandboxedShell:
             raise RuntimeError(f"The shell has no Python at {python}. install.sh sets one up.")
         where = "import json, sys; print(json.dumps([sys.prefix, sys.base_prefix]))"
         prefixes = json.loads(_output([python, "-I", "-c", where], folder, settings))
+        prefixes += _other_names(python, prefixes[1])
+        if any(_under(path, HOME) for path in (python, *prefixes)):
+            raise RuntimeError(f"The shell's Python must not lie in {HOME}, where the sandbox shows the model's "
+                               "folder. Set shell_python to one elsewhere.")
         path = os.pathsep.join(dict.fromkeys([os.path.dirname(python), "/usr/bin", "/bin"]))
         args: list[str] = [
             "--unshare-all",
@@ -193,31 +206,64 @@ class SandboxedShell:
         cmd = [*self._bwrap, *self._prefix_args, "--", *argv]
         proc = subprocess.Popen(
             cmd,
-            cwd=self._cwd,
+            cwd="/",  # the model can close its own folder
             # Strip host env from bwrap itself too: inside --unshare-all + --proc /proc,
             # bwrap stays PID 1, so inheriting os.environ would expose secrets via /proc/1/environ.
             env={},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
             start_new_session=True,
         )
+        deadline = time.monotonic() + max(timeout_s, 0.1)
+        stdout, stderr = _Output(proc.stdout), _Output(proc.stderr)
+        for output in (stdout, stderr):
+            output.join(max(deadline - time.monotonic(), 0))
         try:
-            stdout, stderr = proc.communicate(timeout=max(timeout_s, 0.1))
+            proc.wait(max(deadline - time.monotonic(), 0.1))
+            finished = not (stdout.is_alive() or stderr.is_alive())
         except subprocess.TimeoutExpired:
-            _kill_group(proc)
-            stdout, stderr = proc.communicate()
-            return {
-                "exitCode": -1,
-                "stdout": _trim(stdout),
-                "stderr": _trim((stderr + f"\nCommand timed out after {timeout_s:.1f} s.").lstrip()),
-            }
-        return {"exitCode": proc.returncode, "stdout": _trim(stdout), "stderr": _trim(stderr)}
+            finished = False
+        if finished:
+            return {"exitCode": proc.returncode, "stdout": stdout.text(), "stderr": stderr.text()}
+        _kill_group(proc)
+        proc.wait()
+        for output in (stdout, stderr):
+            output.join()
+        note = f"Command timed out after {timeout_s:.1f} s."
+        return {"exitCode": -1, "stdout": stdout.text(), "stderr": f"{stderr.text()}\n{note}".lstrip()}
 
     def run_command(self, command: str, timeout_s: float) -> dict[str, Any]:
-        """Execute a ``/bin/sh -c`` command inside the sandbox."""
-        return self.exec_argv(["/bin/sh", "-c", command], timeout_s)
+        """Execute a ``/bin/sh -c`` command inside the sandbox. One that cannot start is the model's mistake."""
+        try:
+            self._folder.chmod(0o700)  # an earlier command can have closed it
+            return self.exec_argv(["/bin/sh", "-c", command], timeout_s)
+        except (OSError, ValueError) as error:  # such as a command that is too long
+            return {"exitCode": -1, "stdout": "", "stderr": f"The command could not be started: {error}"}
+
+
+class _Output(threading.Thread):
+    """Reads ``stream`` to its end and keeps its beginning and end, so that no output fills the memory."""
+
+    def __init__(self, stream: IO[bytes]) -> None:
+        super().__init__(daemon=True)
+        self._stream, self._size, self._first, self._last = stream, 0, b"", b""
+        self.start()
+
+    def run(self) -> None:
+        half = MAX_OUTPUT_BYTES // 2
+        with self._stream:
+            while chunk := self._stream.read1(65536):
+                self._size += len(chunk)
+                room = half - len(self._first)
+                self._first += chunk[:room]
+                self._last = (self._last + chunk[room:])[-half:]
+
+    def text(self) -> str:
+        """What was kept. Bytes that are no text, such as those of a picture, are replaced."""
+        left_out = self._size - len(self._first) - len(self._last)
+        note = f"\n...[{left_out} bytes left out]...\n".encode() if left_out else b""
+        return (self._first + note + self._last).decode("utf-8", errors="replace")
 
 
 def check(run: Callable[[dict[str, Any]], dict[str, Any]], files: list[Path], settings: Settings) -> None:
@@ -238,6 +284,9 @@ def check(run: Callable[[dict[str, Any]], dict[str, Any]], files: list[Path], se
         })
     if result["exitCode"] != 0:
         reason = (result["stderr"] or result["stdout"]).strip()[-1000:]
+        if reason.startswith("bwrap: "):
+            raise RuntimeError("The shell needs user namespaces, which containers and Ubuntu 24.04 often forbid "
+                               f"by default. {reason}")
         raise RuntimeError(f"The shell needs a python3 with the packages of {REQUIREMENTS} that runs in "
                            f"the sandbox. install.sh sets one up. {reason}")
     found = json.loads(result["stdout"])
@@ -249,8 +298,9 @@ def keep_observation(folder: Path, images: dict[str, bytes], seen: dict[str, Any
     """Put what the model received at the control step ``seen["step"]`` into the image folder of ``folder``.
 
     ``cam_head.jpg`` is always the last image of its camera and ``state.json`` the last ``seen``, which holds
-    the step, its time and the robot state. With ``history`` both also stay under their step, such as
-    ``step0120_cam_head.jpg`` and ``step0120_state.json``. The model's commands can read but not change them.
+    the step, its time, the step of each camera's last image and the robot state. With ``history`` both also
+    stay under their step, such as ``step0120_cam_head.jpg`` and ``step0120_state.json``. The model's commands
+    can read but not change them.
     """
     folder.chmod(0o700)  # the model can take this right away
     files = {f"{camera}.jpg": image for camera, image in images.items()}
@@ -310,13 +360,14 @@ def archive(folder: Path, target: Path, settings: Settings) -> None:
     target.mkdir()
     left = _limit_bytes(settings)
     for file, size in sorted(own_files(folder).items(), key=lambda item: item[1]):
+        if not os.access(file, os.R_OK):  # the model can take this right away too
+            continue
         left -= size
         if left < 0:
             break
-        if os.access(file, os.R_OK):  # the model can take this right away too
-            copy = target / file.relative_to(folder)
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(file, copy)
+        copy = target / file.relative_to(folder)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, copy)
 
 
 def packages() -> dict[str, str]:
@@ -327,6 +378,20 @@ def packages() -> dict[str, str]:
 
 def _limit_bytes(settings: Settings) -> int:
     return round(settings.shell_folder_mb * 1e6)
+
+
+def _other_names(python: str, prefix: str) -> list[str]:
+    """Paths of the folder ``prefix`` with a link in them, through which ``python`` leads to its program.
+
+    A Python of uv, for example, is found in ``cpython-3.12``, a link to ``cpython-3.12.14``. It cannot start in
+    the sandbox while the first is missing there.
+    """
+    names, path = [], python
+    while os.path.islink(path):
+        path = os.path.abspath(os.path.join(os.path.dirname(path), os.readlink(path)))
+        names += [str(folder) for folder in Path(path).parents
+                  if str(folder) != prefix and os.path.realpath(folder) == os.path.realpath(prefix)]
+    return names
 
 
 def _output(command: list[str], cwd: Path, settings: Settings) -> str:
@@ -351,12 +416,6 @@ def _under(path: str, parent: str) -> bool:
         return os.path.commonpath([os.path.abspath(path), os.path.abspath(parent)]) == os.path.abspath(parent)
     except ValueError:
         return False
-
-
-def _trim(text: str) -> str:
-    if len(text) <= MAX_OUTPUT_CHARS:
-        return text
-    return text[:MAX_OUTPUT_CHARS] + "\n...[truncated]"
 
 
 def _kill_group(proc: subprocess.Popen) -> None:

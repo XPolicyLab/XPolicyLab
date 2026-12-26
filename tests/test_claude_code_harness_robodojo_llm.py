@@ -389,6 +389,9 @@ class ToolTests(unittest.TestCase):
         tools.call("get_obs", {})
         data, _ = tools.call("view_image", {"path": "images/cam_head.jpg"})
         self.assertEqual(data, {"width": 24, "height": 24, "shown_at_scale": 1.0})
+        cv2.imwrite(str(folder / "b.jpg"), crop, [cv2.IMWRITE_JPEG_PROGRESSIVE, 1])
+        data, _ = tools.call("view_image", {"path": "b.jpg"})
+        self.assertEqual(data, {"width": 128, "height": 32, "shown_at_scale": 0.5})
 
     def test_view_image_shows_nothing_from_outside_the_folder(self):
         tools = tools_on(Robot())
@@ -400,11 +403,14 @@ class ToolTests(unittest.TestCase):
         os.mkfifo(folder / "pipe.png")
         (folder / "text.png").write_text("no picture")
         (folder / "empty.png").touch()
+        (folder / "huge.png").write_bytes(bytes.fromhex("89504e470d0a1a0a0000000d49484452") + 2 * b"\0\0\xff\xff")
         for path in ("link.png", "up/secret.png", "../secret.png", "images/../../secret.png", str(secret), "pipe.png",
-                     "text.png", "empty.png", "missing.png", "images", ".", "/", "a\0b", "", None, 5):
+                     "text.png", "empty.png", "huge.png", "missing.png", "images", ".", "/", "a\0b", "", None, 5):
             with self.subTest(path=path):
                 data, images = tools.call("view_image", {"path": path})
                 self.assertEqual((data["error"]["code"], images), ("BAD_ARGUMENTS", {}))
+                if path == "huge.png":  # its header is enough to refuse it
+                    self.assertIn("65535 x 65535 pixels", data["error"]["message"])
 
     def test_a_full_folder_stops_the_other_tools_until_files_are_deleted(self):
         tools = tools_on(robot := Robot(), shell_folder_mb=100)
@@ -444,14 +450,42 @@ class ToolTests(unittest.TestCase):
         (folder / "link").symlink_to("/etc/hostname")
         (folder / "etc").symlink_to("/etc")
         os.mkfifo(folder / "pipe")
-        for name in ("a.bin", "b.bin"):
+        for name, size in (("a.bin", 60_000_000), ("b.bin", 60_000_000), ("closed.bin", 50_000_000)):
             with (folder / name).open("wb") as file:
-                file.truncate(60_000_000)
+                file.truncate(size)
+        (folder / "closed.bin").chmod(0o000)  # does not count towards the limit
         target = folder.parent / "scratch"
         shell.archive(folder, target, tools.settings)
         kept = {str(path.relative_to(target)) for path in target.rglob("*") if path.is_file()}
-        self.assertEqual({name for name in kept if not name.endswith(".bin")}, {"lib/kin.py"})
-        self.assertEqual(len(kept), 2)  # one of the two large files
+        if os.getuid() == 0:  # may read any file
+            kept -= {"closed.bin"}
+        self.assertLessEqual(kept, {"lib/kin.py", "a.bin", "b.bin"})
+        self.assertIn("lib/kin.py", kept)
+        self.assertEqual(len(kept), 1 if os.getuid() == 0 else 2)  # only one of the large files fits
+
+    def test_a_python_behind_a_linked_folder_is_found(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            for folder in ("cpython-3.12.14/bin", "venv/bin", "plain/bin"):
+                (root / folder).mkdir(parents=True)
+            (root / "cpython-3.12.14/bin/python3.12").touch()
+            (root / "cpython-3.12").symlink_to("cpython-3.12.14")
+            (root / "venv/bin/python").symlink_to(root / "cpython-3.12/bin/python3.12")
+            (root / "venv/bin/python3").symlink_to("python")
+            (root / "plain/bin/python").symlink_to(root / "cpython-3.12.14/bin/python3.12")
+            prefix = str(root / "cpython-3.12.14")
+            self.assertEqual(shell._other_names(str(root / "venv/bin/python3"), prefix), [str(root / "cpython-3.12")])
+            self.assertEqual(shell._other_names(str(root / "plain/bin/python"), prefix), [])
+
+    def test_the_model_is_told_the_packages_that_are_checked(self):
+        names = {"NumPy": ("numpy", "numpy"), "SciPy": ("scipy", "scipy"), "OpenCV": ("cv2", "opencv-python-headless"),
+                 "Pillow": ("PIL", "pillow"), "scikit-image": ("skimage", "scikit-image"),
+                 "scikit-learn": ("sklearn", "scikit-learn"), "Shapely": ("shapely", "shapely"),
+                 "Matplotlib": ("matplotlib", "matplotlib"), "transforms3d": ("transforms3d", "transforms3d")}
+        told = re.search(r"the standard library, (.*?)\. Do not count on any other", SHELL).group(1)
+        self.assertEqual(set(re.split(r", | and ", told.replace(" (cv2)", ""))), set(names))
+        self.assertEqual({module.split(".")[0] for module in shell.MODULES}, {name for name, _ in names.values()})
+        self.assertLessEqual({package for _, package in names.values()}, set(shell.packages()))
 
     def test_reading_tools_show_the_environment(self):
         tools = tools_on(Robot(ends_after=3))
@@ -618,6 +652,8 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual((status, init["result"]["serverInfo"]["name"]), (200, "robot"))
         status, note = rpc({"jsonrpc": "2.0", "method": "notifications/initialized"})
         self.assertEqual((status, note), (202, None))
+        # Claude Code itself must not give up a long motion or command.
+        self.assertGreaterEqual(srv.mcp_config()["mcpServers"]["robot"]["timeout"], 3_600_000)
         status, listed = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertEqual(listed["result"]["tools"], [spec])
 
@@ -905,7 +941,8 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(folder["cam_head.jpg"], folder[f"step{call - 1:04d}_cam_head.jpg"])
         calls = [json.loads(line) for line in (self.folder / "calls.jsonl").read_text().splitlines()]
         self.assertEqual(json.loads(seen[2]["step0001_state.json"]),
-                         {"step": 1, "time_s": 0.04, "state": calls[1]["result"]["state"]})
+                         {"step": 1, "time_s": 0.04, "image_steps": {"cam_head": 1, "cam_left_wrist": 0},
+                          "state": calls[1]["result"]["state"]})
         self.assertEqual([(file.name, file.read_text()) for file in (self.folder / "scratch").iterdir()],
                          [("kin.py", "print(1)")])
 
@@ -914,6 +951,35 @@ class PolicyTests(unittest.TestCase):
             self.play(shell=True, shell_python=sys.executable, shell_image_history=False)
         self.assertEqual(list(seen[3]), last)
         self.assertIn(LATEST, self.log("started")[1]["system_prompt"])
+
+    def test_a_record_without_the_models_files_says_why(self):
+        closed = SimpleNamespace(exec_argv=lambda argv, timeout_s: {"exitCode": 0, "stdout": "[]", "stderr": ""})
+        move = {"tool": "take_action", "arguments": {"waypoints": [{"action": {}, "steps": 1}]}}
+        full = patch.object(shell, "archive", side_effect=OSError("No space left on device"))
+        self.script(move, FINISH)
+        with full, patch.object(shell.SandboxedShell, "create", return_value=closed):
+            report = self.play(shell=True, shell_python=sys.executable)
+        self.assertEqual((report["stop_reason"], report["scratch_error"]), ("episode_ended", "No space left on device"))
+        self.assertNotIn("error", report)
+        self.script(move)
+        with full, patch.object(shell.SandboxedShell, "create", return_value=closed), \
+                self.assertRaises(SimulatorBroke):  # what went wrong first stays visible
+            self.play(Robot(broken=True), shell=True, shell_python=sys.executable)
+        report = self.report()
+        self.assertEqual((report["stop_reason"], report["scratch_error"]), ("tool_error", "No space left on device"))
+
+    def test_no_model_is_asked_while_the_shell_is_not_closed(self):
+        self.script(FINISH)
+        leaking = {"exitCode": 0, "stdout": '["reach the network"]', "stderr": ""}
+        blocked = {"exitCode": 1, "stdout": "", "stderr": "bwrap: No permissions to create new namespace"}
+        for result, message in ((leaking, "not closed. A command can reach the network"),
+                                (blocked, "needs user namespaces.*No permissions")):
+            box = SimpleNamespace(exec_argv=lambda argv, timeout_s, result=result: result)
+            with patch.object(shell.SandboxedShell, "create", return_value=box), \
+                    self.assertRaisesRegex(ConnectionError, message):
+                self.play(shell=True, shell_python=sys.executable)
+            self.assertEqual(self.robot.actions, [])
+        self.assertFalse((self.work / "claude.jsonl").exists())
 
     def test_a_shell_that_is_not_closed_stops_the_evaluation(self):
         wanted = SimpleNamespace(api_key_env="TEST_ANTHROPIC_KEY", time_limit_s=60, shell_folder_mb=500)
@@ -951,29 +1017,55 @@ class PolicyTests(unittest.TestCase):
         pairs = list(zip(box._prefix_args, box._prefix_args[1:]))
         self.assertIn(("--remount-ro", "/"), pairs)
         self.assertIn(("--remount-ro", "/dev"), pairs)
+        self.assertIn(("--chdir", "/work"), pairs)
+        given = zip(box._prefix_args, box._prefix_args[1:], box._prefix_args[2:])
+        variables = {name: value for option, name, value in given if option == "--setenv"}
+        self.assertEqual(variables.pop("PATH").split(":")[0], os.path.dirname(sys.executable))
+        self.assertEqual(variables, {"HOME": "/work", "TMPDIR": "/work", **shell.VARIABLES})
+        self.assertEqual((variables["MPLBACKEND"], variables["JOBLIB_MULTIPROCESSING"]), ("Agg", "0"))
         writable = [index for index, arg in enumerate(box._prefix_args) if arg == "--bind"]
         self.assertEqual([box._prefix_args[index:index + 6] for index in writable],
                          [["--bind", str(self.work), "/work", "--ro-bind", f"{self.work}/images", "/work/images"]])
 
-        captured = {}
+        with patch.object(shell.subprocess, "Popen", side_effect=OSError) as started, self.assertRaises(OSError):
+            box.exec_argv(["python3", "-c", "print('ok')"], 10.0)
+        self.assertEqual(started.call_args.args[0][1:3], ["--fsize=500000000", "/usr/bin/bwrap"])
+        self.assertEqual(started.call_args.kwargs["env"], {})
 
-        class FakeProc:
-            pid = 99999
-            returncode = 0
+        with patch.object(shell.shutil, "which", return_value="/usr/bin/bwrap"), \
+                patch.object(shell, "_output", return_value=json.dumps(["/work/venv", sys.base_prefix])), \
+                self.assertRaisesRegex(RuntimeError, "must not lie in /work.*shell_python"):
+            shell.SandboxedShell.create(self.work, wanted)
 
-            def communicate(self, timeout=None):
-                return ("ok\n", "")
+    def test_no_command_of_the_model_stops_the_evaluation(self):
+        folder = self.work / "folder"
+        folder.mkdir()
+        box = shell.SandboxedShell(["/usr/bin/env"], ["-C", str(folder)], folder)  # in place of bwrap
 
-        def fake_popen(cmd, **kwargs):
-            captured["cmd"] = cmd
-            captured["kwargs"] = kwargs
-            return FakeProc()
+        def run(command, timeout_s=20.0):
+            result = box.run_command(command, timeout_s)
+            return result["exitCode"], result["stdout"], result["stderr"]
 
-        with patch.object(shell.subprocess, "Popen", side_effect=fake_popen):
-            out = box.exec_argv(["python3", "-c", "print('ok')"], 10.0)
-        self.assertEqual(out["exitCode"], 0)
-        self.assertEqual(captured["kwargs"].get("env"), {})
-        self.assertEqual(captured["cmd"][1:3], ["--fsize=500000000", "/usr/bin/bwrap"])
+        self.assertEqual(run("echo here; echo there >&2; exit 3"), (3, "here\n", "there\n"))
+        self.assertEqual(run("printf 'a\\377b'"), (0, "a\ufffdb", ""))  # bytes that are no text
+        self.assertEqual(run("chmod 000 ."), (0, "", ""))
+        self.assertEqual(run("touch kept && ls"), (0, "kept\n", ""))
+        for command in ("x" * 200_000, "echo a\0b"):  # Linux starts neither
+            code, stdout, stderr = run(command)
+            self.assertEqual((code, stdout), (-1, ""))
+            self.assertIn("could not be started", stderr)
+
+        code, stdout, _ = run("echo first; head -c 1000000 /dev/zero | tr '\\0' x; echo last")
+        self.assertEqual((code, stdout[:6], stdout[-5:]), (0, "first\n", "last\n"))
+        self.assertIn(f"[{1_000_011 - shell.MAX_OUTPUT_BYTES} bytes left out]", stdout)
+        self.assertLess(len(stdout), shell.MAX_OUTPUT_BYTES + 100)
+
+        for command in ("echo begun; yes", "echo begun; sleep 60", "echo begun; sleep 60 & exit"):
+            started = time.monotonic()
+            code, stdout, stderr = run(command, timeout_s=0.5)
+            self.assertEqual((code, stdout[:6]), (-1, "begun\n"))
+            self.assertIn("timed out after 0.5 s", stderr)
+            self.assertLess(time.monotonic() - started, 15)
 
     def test_a_conversation_is_summarized_only_when_asked(self):
         self.script({"tool": "get_obs", "compact": True}, FINISH)

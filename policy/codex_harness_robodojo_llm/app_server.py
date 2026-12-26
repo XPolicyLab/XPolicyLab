@@ -432,6 +432,7 @@ def run_turn(
     # meanwhile says nothing about the agent.
     trouble: str | None = "The model has not answered yet"
     tool_failure: Exception | None = None
+    not_kept: str | None = None
 
     def deadline() -> float:
         return started + tool_time + settings.time_limit_s
@@ -602,7 +603,10 @@ def run_turn(
                 server.close(settings.end_wait_s)
             _keep_rollouts(Path(root) / "codex", record)
             if settings.shell:
-                shell.archive(Path(work), record / "scratch", settings)
+                try:
+                    shell.archive(Path(work), record / "scratch", settings)
+                except OSError as problem:  # the episode counts without these files
+                    not_kept = str(problem)
 
     if tool_failure is not None:
         stop_reason, error = "tool_error", f"{type(tool_failure).__name__}: {tool_failure}"
@@ -654,6 +658,9 @@ def run_turn(
     if error is not None:
         # Why Codex or a tool call failed, or the refusal. Missing when nothing failed.
         report["error"] = error
+    if not_kept is not None:
+        # Why the model's files are not all in scratch/. Missing when they are.
+        report["scratch_error"] = not_kept
     if tool_failure is not None:
         raise ToolError(report) from tool_failure
     return report

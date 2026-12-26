@@ -54,6 +54,7 @@ shell_image_history: true
 # only answer that files have to be deleted. No single file can grow beyond it either.
 shell_folder_mb: 500
 # The longest side of a picture that view_image shows, in pixels. A larger picture is scaled down.
+# Claude Code itself scales pictures down to 2000, so a higher value has no effect.
 view_image_pixels: 1280
 
 # The factor on RoboDojo's step limit of each task, which step_limits.yml lists. 2 doubles it. RoboDojo

@@ -84,6 +84,7 @@ def switches(command: list[str], env: dict[str, str], folder: Path, settings: Se
         raise RuntimeError(f"The shell has no Python at {python}. install.sh sets one up.")
     where = "import json, sys; print(json.dumps([sys.prefix, sys.base_prefix]))"
     prefixes = json.loads(_output([python, "-I", "-c", where], env, folder, settings))
+    prefixes += _other_names(python, prefixes[1])
     # Codex starts each command through a link in its home that leads to its own program.
     links = Path(env["CODEX_HOME"]) / "tmp"
     script = f"readlink -f '{links}'/*/*/codex-linux-sandbox"
@@ -114,7 +115,10 @@ def switches(command: list[str], env: dict[str, str], folder: Path, settings: Se
 
 def limited(command: list[str], settings: Settings) -> list[str]:
     """``command`` such that neither it nor what it starts can write a file above the folder's limit."""
-    return ["prlimit", f"--fsize={_limit_bytes(settings)}", *command]
+    prlimit = shutil.which("prlimit")
+    if prlimit is None:
+        raise RuntimeError("The shell needs `prlimit`, a part of util-linux, which was not found.")
+    return [prlimit, f"--fsize={_limit_bytes(settings)}", *command]
 
 
 def check(run: Callable[[dict[str, Any]], dict[str, Any]], files: list[Path], settings: Settings) -> None:
@@ -145,8 +149,9 @@ def keep_observation(folder: Path, images: dict[str, bytes], seen: dict[str, Any
     """Put what the model received at the control step ``seen["step"]`` into the image folder of ``folder``.
 
     ``cam_head.jpg`` is always the last image of its camera and ``state.json`` the last ``seen``, which holds
-    the step, its time and the robot state. With ``history`` both also stay under their step, such as
-    ``step0120_cam_head.jpg`` and ``step0120_state.json``. The model's commands can read but not change them.
+    the step, its time, the step of each camera's last image and the robot state. With ``history`` both also
+    stay under their step, such as ``step0120_cam_head.jpg`` and ``step0120_state.json``. The model's commands
+    can read but not change them.
     """
     folder.chmod(0o700)  # the model can take this right away
     files = {f"{camera}.jpg": image for camera, image in images.items()}
@@ -206,13 +211,14 @@ def archive(folder: Path, target: Path, settings: Settings) -> None:
     target.mkdir()
     left = _limit_bytes(settings)
     for file, size in sorted(own_files(folder).items(), key=lambda item: item[1]):
+        if not os.access(file, os.R_OK):  # the model can take this right away too
+            continue
         left -= size
         if left < 0:
             break
-        if os.access(file, os.R_OK):  # the model can take this right away too
-            copy = target / file.relative_to(folder)
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(file, copy)
+        copy = target / file.relative_to(folder)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, copy)
 
 
 def packages() -> dict[str, str]:
@@ -223,6 +229,20 @@ def packages() -> dict[str, str]:
 
 def _limit_bytes(settings: Settings) -> int:
     return round(settings.shell_folder_mb * 1e6)
+
+
+def _other_names(python: str, prefix: str) -> list[str]:
+    """Paths of the folder ``prefix`` with a link in them, through which ``python`` leads to its program.
+
+    A Python of uv, for example, is found in ``cpython-3.12``, a link to ``cpython-3.12.14``. It cannot start in
+    the sandbox while the first is missing there.
+    """
+    names, path = [], python
+    while os.path.islink(path):
+        path = os.path.abspath(os.path.join(os.path.dirname(path), os.readlink(path)))
+        names += [str(folder) for folder in Path(path).parents
+                  if str(folder) != prefix and os.path.realpath(folder) == os.path.realpath(prefix)]
+    return names
 
 
 def _output(command: list[str], env: dict[str, str], cwd: Path, settings: Settings) -> str:
