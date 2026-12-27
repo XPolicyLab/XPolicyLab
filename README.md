@@ -23,7 +23,7 @@ Building Scalable Infrastructure for Robot Learning Workshop, awarded to all XPo
 
 </div>
 
-XPolicyLab is the shared layer between policy code and evaluation environments. Keep each model's dependencies, checkpoints, and training recipes under `policy/<POLICY>/`; XPolicyLab handles the parts that are boring but easy to get wrong — serving, observation/action contracts, and eval wiring. As of November 2026, the ecosystem integrates **79 robot policies** spanning VLA, world-action, imitation-learning, and memory-augmented families, and the same adapters serve RoboTwin, RoboDojo simulation, and standardized real-robot evaluation.
+XPolicyLab is the shared layer between policy code and evaluation environments. Keep each model's dependencies, checkpoints, and training recipes under `policy/<POLICY>/`; XPolicyLab handles the parts that are boring but easy to get wrong — serving, observation/action contracts, and eval wiring. As of November 2026, the ecosystem integrates **80 robot policies** spanning VLA, world-action, imitation-learning, and memory-augmented families, and the same adapters serve RoboTwin, RoboDojo simulation, and standardized real-robot evaluation.
 
 Start here for repo-level concepts and integration steps. For install commands, checkpoint layout, and training details, jump to that policy's README — it is the source of truth for its model.
 
@@ -81,7 +81,7 @@ XPolicyLab is benchmark-agnostic: any benchmark, simulator, or real-robot setup 
 
 ## 🧭 Integrated Policies
 
-79 policies are currently integrated, spanning VLA, world-action, imitation-learning, and memory-augmented families, plus [demo_policy](policy/demo_policy/README.md) as the minimal reference adapter. Top-level adapters live in `policy/`; each policy README documents that model's paper/repo link, environment, data format, training entrypoint, and checkpoint layout.
+80 policies are currently integrated, spanning VLA, world-action, imitation-learning, and memory-augmented families, plus [demo_policy](policy/demo_policy/README.md) as the minimal reference adapter. Top-level adapters live in `policy/`; each policy README documents that model's paper/repo link, environment, data format, training entrypoint, and checkpoint layout.
 
 
 | Policy                                   | Policy                                               | Policy                                      | Policy                                                     | Policy                                                         | Policy                                            |
@@ -99,7 +99,7 @@ XPolicyLab is benchmark-agnostic: any benchmark, simulator, or real-robot setup 
 | [MM-ABC](policy/MM_ABC/README.md) | [HWM-CogWAM](policy/HWM_CogWAM/README.md) | [ME-Brain-1.0](policy/ME_Brain_1/README.md) | [MachEmbodied-U0](policy/MachEmbodied-U0/README.md) | [ME-Dex-1.0](policy/ME_Dex_1_0/README.md) | [Rex_M1_preview](policy/Rex_M1_preview/README.md) |
 | [Spark_0](policy/Spark_0/README.md) | [ViGAR](policy/ViGAR/README.md) | [CloudRobo-WM](policy/CloudRobo_WM/README.md) | [Wall-X](policy/WallX/README.md) | [EWAM](policy/EWAM/README.md) | [GO-3 Nano Preview](policy/GO_3_Nano_preview/README.md) |
 | [MWA-Phoenix](policy/MWA_Phoenix/README.md) | [PICA-WAM](policy/PICA_WAM/README.md) | [PrismWAM](policy/PrismWAM/README.md) | [Q0-Preview](policy/Q0_Preview/README.md) | [WorldLA](policy/WorldLA/README.md) | [JoyAI-VL](policy/JoyAI_VL/README.md) |
-| [ResWAM](policy/ResWAM/README.md) | [LongMech](policy/LongMech/README.md) | | | | |
+| [ResWAM](policy/ResWAM/README.md) | [codex_harness_robodojo_llm](policy/codex_harness_robodojo_llm/README.md) | [LongMech](policy/LongMech/README.md) | | | |
 | [demo_policy](policy/demo_policy/README.md) | | | | | |
 
 Adding a policy of your own, or entering a leaderboard, both go through a PR — see [Add Your Own Policy](#-add-your-own-policy).
@@ -172,6 +172,7 @@ The default policy-server protocol is websocket (`protocol: ws` in `deploy.yml`)
 - **Retries**: the client resends the original request after reconnecting, and the server reuses its cached response when available. A `timeout` is fatal for that trial because the call may still be running.
 - **Server restarts abort the run**: if a reconnect lands on a different server process, the client raises `ServerRestartedError`, because the fresh server lost the model state.
 - **Cold start**: the server loads the model before opening its port, so an early client just retries (default budget 15 min). `eval.sh` also gates the client behind `wait_for_policy_server.sh`.
+- **Parallel evaluations** on one machine each get a port of their own from `get_free_port.sh`. If another process still takes the port, `wait_for_policy_server.sh` stops the evaluation before the simulator starts, instead of connecting it to the wrong server.
 - **Errors**: the client only sees `str(exc)`; the full traceback of a model failure is logged on the *policy server* side, so look there first.
 - **Serialization** is msgpack with numpy support (`torch.Tensor` auto-converts). Three quirks: `tuple` arrives as `list`, decoded numpy arrays are read-only views (copy before in-place edits), and int dict keys arrive as strings.
 

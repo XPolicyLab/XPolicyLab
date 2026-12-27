@@ -10,10 +10,6 @@
   <a href="https://huggingface.co/OpenWAM"><img src="https://img.shields.io/badge/HuggingFace-Model%20%26%20Data-orange?style=flat&amp;logo=huggingface" alt="Model &amp; Data on Hugging Face"></a>
 </p>
 
-<p align="center">
-  <img src="assets/repo_images/teaser.jpg" alt="OpenWAM teaser">
-</p>
-
 ## What is OpenWAM
 
 OpenWAM is an open research stack for systematically developing **World-Action Models (WAMs)**. It turns tightly coupled design choices into modular components and controlled experiments. It consists of:
@@ -21,10 +17,6 @@ OpenWAM is an open research stack for systematically developing **World-Action M
 - **OpenWAM-Infra:** A modular infrastructure for composing and comparing model, representation, training, inference, deployment, and evaluation choices.
 - **OpenWAM-Study:** Controlled studies that derive practical principles for inheriting world knowledge, coupling world and action learning, and scaling across domains.
 - **OpenWAM-α:** An open pretrained WAM that applies these principles at scale, trained on 518.5M frames (about 6,400 hours) of egocentric human and robot data.
-
-<p align="center">
-  <img src="assets/repo_images/infra.jpg" alt="OpenWAM infrastructure overview">
-</p>
 
 <!--
 ## Repository Layout
