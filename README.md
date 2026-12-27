@@ -172,6 +172,7 @@ The default policy-server protocol is websocket (`protocol: ws` in `deploy.yml`)
 - **Retries**: the client resends the original request after reconnecting, and the server reuses its cached response when available. A `timeout` is fatal for that trial because the call may still be running.
 - **Server restarts abort the run**: if a reconnect lands on a different server process, the client raises `ServerRestartedError`, because the fresh server lost the model state.
 - **Cold start**: the server loads the model before opening its port, so an early client just retries (default budget 15 min). `eval.sh` also gates the client behind `wait_for_policy_server.sh`.
+- **Parallel evaluations** on one machine each get a port of their own from `get_free_port.sh`. If another process still takes the port, `wait_for_policy_server.sh` stops the evaluation before the simulator starts, instead of connecting it to the wrong server.
 - **Errors**: the client only sees `str(exc)`; the full traceback of a model failure is logged on the *policy server* side, so look there first.
 - **Serialization** is msgpack with numpy support (`torch.Tensor` auto-converts). Three quirks: `tuple` arrives as `list`, decoded numpy arrays are read-only views (copy before in-place edits), and int dict keys arrive as strings.
 
