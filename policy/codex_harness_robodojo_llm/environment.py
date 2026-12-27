@@ -146,10 +146,15 @@ class Environment:
                    for part, fields in self.state.items() for field in fields]
         return {"name": self._case.get("env_cfg_type"), **facts, "control_mapping": mapping}
 
+    @property
+    def rate(self) -> float | None:
+        """Control steps per second, if the environment says so."""
+        return (self._observation.get("additional_info") or {}).get("frequency")
+
     def document(self) -> str:
         """The task, the timing, every field and the robot, in Markdown."""
         robot = self.describe_robot()
-        rate = (self._observation.get("additional_info") or {}).get("frequency")
+        rate = self.rate
         timing = [f"{rate:g} Hz control"] if rate else []
         rows = {row["path"]: row for row in robot["control_mapping"]}
         columns = ("shape", "unit", "frame", "names")
