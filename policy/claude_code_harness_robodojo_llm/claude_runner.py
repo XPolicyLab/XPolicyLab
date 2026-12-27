@@ -22,16 +22,18 @@ sandbox probe. Standard library only.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
 import queue
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +44,30 @@ from .mcp_server import LocalMcpServer, McpToolCall, SERVER_NAME, format_tool_re
 from .settings import Settings, _validate_api_base
 
 OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+_PR_SET_PDEATHSIG = 1
+_LIBC_PRCTL: Any = None
+if sys.platform.startswith("linux"):
+    with contextlib.suppress(OSError, AttributeError):
+        _libc = ctypes.CDLL(None, use_errno=False)
+        _prctl_fn = _libc.prctl
+        _prctl_fn.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+        _prctl_fn.restype = ctypes.c_int
+        _LIBC_PRCTL = _prctl_fn
+
+
+def _pdeathsig_preexec(parent_pid: int) -> Callable[[], None] | None:
+    """Ask the Linux kernel to kill the child if the spawning parent dies abruptly (e.g. SIGKILL/OOM)."""
+    if _LIBC_PRCTL is None:
+        return None
+
+    def _preexec() -> None:
+        _LIBC_PRCTL(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+        # Close the fork-to-prctl race when the parent already exited.
+        if os.getppid() != parent_pid:
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    return _preexec
 
 
 @dataclass(frozen=True)
@@ -113,6 +139,7 @@ class _ClaudeProcess:
                 stderr=self._stderr,
                 text=True,
                 start_new_session=True,
+                preexec_fn=_pdeathsig_preexec(os.getpid()),
             )
         except BaseException:
             self._transcript.close()
@@ -158,18 +185,34 @@ class _ClaudeProcess:
             self._interrupted = True
             _signal_group(self._process, signal.SIGINT)
 
-    def close(self, wait_s: float) -> int | None:
-        """Wait for Claude Code to exit, then SIGTERM and SIGKILL its process group."""
-        try:
-            self._process.wait(timeout=wait_s)
-        except subprocess.TimeoutExpired:
+    def terminate_now(self) -> None:
+        """Immediately signal Claude Code's process group to terminate."""
+        if self._process.poll() is None:
             _signal_group(self._process, signal.SIGTERM)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self._process.wait(timeout=wait_s)
+
+    def close(self, wait_s: float, *, terminate: bool = False) -> int | None:
+        """Wait for Claude Code to exit, then SIGTERM and SIGKILL its process group.
+
+        When ``terminate`` is True (timeout, fatal retry, signal, or tool failure), signal the
+        process group immediately instead of waiting ``wait_s`` while Claude keeps sending requests.
+        """
+        grace = min(wait_s, 5.0)
+        if self._process.poll() is None:
+            if terminate:
+                _signal_group(self._process, signal.SIGTERM)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self._process.wait(timeout=grace)
+            else:
+                try:
+                    self._process.wait(timeout=wait_s)
+                except subprocess.TimeoutExpired:
+                    _signal_group(self._process, signal.SIGTERM)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        self._process.wait(timeout=grace)
             if self._process.poll() is None:
                 _signal_group(self._process, signal.SIGKILL)
                 self._process.wait()
-        self._reader.join(timeout=wait_s)
+        self._reader.join(timeout=grace)
         with self._lock:
             self._transcript.close()
         self._stderr.close()
@@ -178,8 +221,15 @@ class _ClaudeProcess:
 
 def _signal_group(process: subprocess.Popen, number: int) -> None:
     """Send a signal to ``process``, which leads a group of its own, and to its children."""
-    with contextlib.suppress(ProcessLookupError):
+    try:
         os.killpg(process.pid, number)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # On BSD/macOS, killpg() on an unreaped zombie returns EPERM instead of ESRCH.
+        if process.poll() is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(process.pid, number)
 
 
 def default_auth_file() -> Path:
@@ -328,14 +378,97 @@ def _build_command(
     return command
 
 
-def _keep_rollouts(claude_dir: Path, record: Path) -> None:
-    """Copy Claude Code's own session JSONL files into ``record``."""
+def _keep_rollouts(claude_dir: Path, record: Path) -> list[Path]:
+    """Copy Claude Code's own session JSONL files into ``record`` and return their paths."""
     projects = claude_dir / "projects"
     if not projects.is_dir():
-        return
+        return []
+    kept: list[Path] = []
     for path in sorted(projects.rglob("*.jsonl")):
         target = record / f"rollout-{path.name}"
         shutil.copyfile(path, target)
+        kept.append(target)
+    return kept
+
+
+def _read_rollout_usage(rollouts: Sequence[Path]) -> tuple[dict[str, int], int, float]:
+    """Sum per-message token usage and cost from Claude Code's session rollout JSONL files.
+
+    ``stream-json`` stdout ``assistant`` events carry initial ``message_start`` placeholder counts
+    (often 0 on third-party relays, or ``output_tokens=1`` on Anthropic) and omit the final
+    ``result`` summary when stopped at ``time_limit_s``. The session JSONL persists each completed
+    assistant message's merged final usage; deduplicating by ``message.id`` avoids double-counting
+    multi-block messages and resumed sessions.
+    """
+    by_id: dict[str, dict[str, Any]] = {}
+    cost_by_session: dict[str, float] = {}
+    for path in rollouts:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for raw in lines:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            entry_type = entry.get("type")
+            if entry_type == "assistant":
+                body = entry.get("message")
+                if not isinstance(body, dict) or body.get("model") == "<synthetic>":
+                    continue
+                usage = body.get("usage")
+                if not isinstance(usage, dict):
+                    continue
+                msg_id = str(body.get("id") or entry.get("uuid") or "")
+                if msg_id:
+                    by_id[msg_id] = usage
+            elif entry_type == "cost-state":
+                cost = entry.get("totalCostUSD")
+                if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                    sid = str(entry.get("sessionId") or path.name)
+                    cost_by_session[sid] = float(cost)
+    return _sum_usage_maps(by_id), len(by_id), sum(cost_by_session.values())
+
+
+def _format_api_retry(msg: Mapping[str, Any], auth_mode: str) -> tuple[str, bool]:
+    """Return ``(description, is_fatal)`` for a Claude Code ``system/api_retry`` event."""
+    status = msg.get("error_status")
+    status_code = status if isinstance(status, int) and not isinstance(status, bool) else None
+    raw_err = msg.get("error") or msg.get("message") or "API retry in progress"
+    err_text = json.dumps(raw_err, ensure_ascii=False) if isinstance(raw_err, (dict, list)) else str(raw_err)
+    description = f"HTTP {status_code}: {err_text}" if status_code is not None else err_text
+
+    attempt = msg.get("attempt")
+    attempt_num = attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else 1
+    lower = description.lower()
+
+    is_auth = status_code == 401 or any(
+        marker in lower
+        for marker in (
+            "authentication_failed",
+            "authentication_error",
+            "failed to authenticate",
+            "invalid x-api-key",
+            "invalid api key",
+            "invalid_api_key",
+            "unauthorized",
+            "not logged in",
+            "please run /login",
+        )
+    )
+    if is_auth:
+        # Static API keys never recover on retry. In subscription mode allow one retry so an
+        # expired OAuth access token can refresh, then fail fast if attempt >= 2 still fails.
+        return description, (auth_mode == "api_key" or attempt_num >= 2 or "please run /login" in lower)
+    if status_code == 403 or _classify_error(description) == "fatal":
+        return description, True
+    return description, False
 
 
 def _classify_error(text: str) -> str:
@@ -357,15 +490,20 @@ def _classify_error(text: str) -> str:
         "model not found",
         "model_not_found",
         "does not exist",
+        "authentication_failed",
         "authentication_error",
         "failed to authenticate",
         "not logged in",
         "please run /login",
         "invalid x-api-key",
         "invalid api key",
+        "invalid_api_key",
         "permission_error",
         "unauthorized",
+        "http 401",
         "http 403",
+        "api error: 401",
+        "api error: 403",
         "unsupported region",
         "isn't allowed",
         "mcp server",
@@ -475,6 +613,27 @@ def run_turn(
         sandbox_shell: shell.SandboxedShell | None = None
         mcp_server: LocalMcpServer | None = None
         process: _ClaudeProcess | None = None
+        rollouts: list[Path] = []
+        prev_sigterm: Any = None
+        installed_sigterm = False
+        if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+            prev_sigterm = signal.getsignal(signal.SIGTERM)
+            terminating = False
+
+            def _on_sigterm(signum: int, frame: Any) -> None:
+                nonlocal terminating
+                if process is not None:
+                    process.terminate_now()
+                if callable(prev_sigterm):
+                    prev_sigterm(signum, frame)
+                    return
+                if prev_sigterm is signal.SIG_IGN or terminating:
+                    return
+                terminating = True
+                raise SystemExit(128 + signum)
+
+            signal.signal(signal.SIGTERM, _on_sigterm)
+            installed_sigterm = True
 
         try:
             if settings.shell:
@@ -534,6 +693,7 @@ def run_turn(
                 returncode: int | None = None
                 wind_down: float | None = None
                 interrupted = False
+                fatal_retry: str | None = None
 
                 process = _ClaudeProcess(command, env, str(work), record, events)
                 try:
@@ -621,7 +781,10 @@ def run_turn(
                                 compactions += 1
                                 said("compaction", "The conversation up to here was replaced by a summary.")
                             elif msg_type == "system" and subtype == "api_retry":
-                                trouble = str(msg.get("error") or msg.get("message") or "API retry in progress")
+                                trouble, fatal = _format_api_retry(msg, auth.mode)
+                                if fatal:
+                                    fatal_retry = trouble
+                                    break
                             elif msg_type == "assistant":
                                 trouble = None
                                 body = msg.get("message") or {}
@@ -665,7 +828,7 @@ def run_turn(
                             break
                 finally:
                     left = time.monotonic()
-                    exit_code = process.close(settings.end_wait_s)
+                    exit_code = process.close(settings.end_wait_s, terminate=(returncode is None))
                     waited += time.monotonic() - left  # the time it takes to exit does not count
                     if returncode is None:
                         returncode = exit_code
@@ -676,6 +839,10 @@ def run_turn(
                     _add_usage(final_tokens, _sum_usage_maps(attempt_usage_by_msg))
 
                 if tool_failure is not None or tools.ended:
+                    break
+
+                if fatal_retry is not None:
+                    stop_reason, error = "claude_error", fatal_retry
                     break
 
                 is_error = bool(result_message and result_message.get("is_error"))
@@ -724,12 +891,22 @@ def run_turn(
                 if attempt_usage_by_msg:
                     _add_usage(final_tokens, _sum_usage_maps(attempt_usage_by_msg))
         finally:
+            if installed_sigterm:
+                signal.signal(signal.SIGTERM, prev_sigterm)
             agent_time_s = agent_time() if playing else 0.0
             if mcp_server is not None:
                 mcp_server.close()
             if process is not None:
-                process.close(settings.end_wait_s)
-            _keep_rollouts(root / "claude", record)
+                process.close(settings.end_wait_s, terminate=True)
+            rollouts = _keep_rollouts(root / "claude", record)
+            rollout_tokens, rollout_updates, rollout_cost = _read_rollout_usage(rollouts)
+            if rollout_tokens and (
+                rollout_tokens.get("total_tokens", 0) > 0 or final_tokens.get("total_tokens", 0) == 0
+            ):
+                final_tokens = rollout_tokens
+                usage_updates = max(usage_updates, rollout_updates)
+            if total_cost_usd == 0.0 and rollout_cost > 0.0:
+                total_cost_usd = rollout_cost
             if shell_work.is_dir():
                 try:
                     shell.archive(shell_work, record / "scratch", settings)
