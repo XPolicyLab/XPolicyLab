@@ -490,6 +490,8 @@ def _classify_error(text: str) -> str:
         "model not found",
         "model_not_found",
         "does not exist",
+        "may not exist",
+        "issue with the selected model",
         "authentication_failed",
         "authentication_error",
         "failed to authenticate",
@@ -512,6 +514,7 @@ def _classify_error(text: str) -> str:
         return "fatal"
     refusal_markers = (
         "invalid_request_error",
+        "api error: 400",
         "badrequest",
         "bad request",
         "too many images",

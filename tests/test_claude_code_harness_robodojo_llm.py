@@ -1078,6 +1078,34 @@ class PolicyTests(unittest.TestCase):
             self.assertIn("timed out after 0.5 s", stderr)
             self.assertLess(time.monotonic() - started, 15)
 
+        # Interrupting exec_argv (e.g. parent SIGTERM -> SystemExit) kills its child process group immediately.
+        pid_file = folder / "child.pid"
+        orig_join = shell._Output.join
+        raised = False
+
+        def abort_once(self_out, timeout=None):
+            nonlocal raised
+            if raised:
+                return orig_join(self_out, timeout=timeout)
+            raised = True
+            deadline = time.monotonic() + 5
+            while not pid_file.is_file() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            raise SystemExit(143)
+
+        with patch.object(shell._Output, "join", abort_once), self.assertRaises(SystemExit):
+            box.run_command(f"echo $$ > {shlex.quote(str(pid_file))}; exec sleep 60", timeout_s=30.0)
+        child_pid = int(pid_file.read_text().strip())
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.02)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid, 0)
+
     def test_a_conversation_is_summarized_only_when_asked(self):
         self.script({"tool": "get_obs", "compact": True}, FINISH)
         report = self.play(auto_compact_tokens=150_000)
@@ -1239,13 +1267,22 @@ class PolicyTests(unittest.TestCase):
             self.play(retries=2, retry_wait_s=0)
         self.assertEqual((self.report()["stop_reason"], self.report()["retries"]), ("refused", 0))
 
-        # Model not found and auth failures do not retry.
-        for fatal in ("not_found_error: model not found", "Not logged in · Please run /login"):
+        # Model not found and auth failures do not retry (including Claude Code's rewritten 404/400 messages).
+        for fatal in (
+            "not_found_error: model not found",
+            "There's an issue with the selected model (bad-model). It may not exist or you may not have access to it.",
+            "Not logged in · Please run /login",
+        ):
             with self.subTest(fatal=fatal):
                 self.script({"fail": fatal}, FINISH)
                 with self.assertRaisesRegex(ClaudeFailed, re.escape(fatal.split(":")[0])):
                     self.play(retries=2, retry_wait_s=0)
                 self.assertEqual(self.report()["retries"], 0)
+
+        self.script({"fail": "API Error: 400 bad parameter"}, FINISH)
+        with self.assertRaisesRegex(ClaudeFailed, "API Error: 400"):
+            self.play(retries=2, retry_wait_s=0)
+        self.assertEqual((self.report()["stop_reason"], self.report()["retries"]), ("refused", 0))
 
     def test_time_limit_during_retry_vs_during_answer(self):
         self.script({"sends": [RETRYING], "stall": True})
