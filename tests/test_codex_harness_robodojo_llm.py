@@ -6,6 +6,7 @@ Codex login or network is needed.
 
 import atexit
 from contextlib import redirect_stdout
+from dataclasses import fields
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import io
@@ -70,7 +71,7 @@ FAKE_APP_SERVER = textwrap.dedent(
     if args[-2:] == ["debug", "models"]:
         print(json.dumps({"models": [{"slug": "test-model", "tool_mode": "code_mode_only",
                                       "multi_agent_version": "v2", "apply_patch_tool_type": "freeform",
-                                      "supported_reasoning_levels": [{"effort": "medium"}],
+                                      "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "max"}],
                                       "context_window": 272000}]}))
         sys.exit(0)
     if "sandbox" in args:
@@ -785,7 +786,7 @@ class PolicyTests(unittest.TestCase):
             self.assertIn(switch, switches)
         entry = json.loads((self.folder / "codex_setup.json").read_text())["catalog_entry"]
         for key in ("tool_mode", "multi_agent_version", "apply_patch_tool_type", "context_window",
-                    "max_context_window", "auto_compact_token_limit"):
+                    "max_context_window"):
             self.assertIsNone(entry[key], key)
         # So there is no shell even if codex_config.toml switches one on.
         self.assertEqual((entry["shell_type"], self.log("command/exec")), ("disabled", []))
@@ -912,7 +913,7 @@ class PolicyTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "shell_requirements.txt.*install.sh.*not {'numpy': '0.1'}"):
             shell.check(unprotected, [secret], wanted)
 
-    def test_a_conversation_is_summarized_only_when_asked(self):
+    def test_a_conversation_is_summarized_unless_switched_off(self):
         self.script({"tool": "get_obs", "says": [{"type": "contextCompaction", "id": "c"}]}, FINISH)
         report = self.play(auto_compact_tokens=100_000)
         self.assertEqual(report["compactions"], 1)
@@ -921,6 +922,10 @@ class PolicyTests(unittest.TestCase):
         # A window would make Codex compact at a limit of its own.
         self.assertEqual((entry["auto_compact_token_limit"], entry["context_window"], entry["max_context_window"]),
                          (100_000, None, None))
+        self.script(FINISH)
+        self.play(auto_compact_tokens=None)
+        entry = json.loads((self.folder / "codex_setup.json").read_text())["catalog_entry"]
+        self.assertIsNone(entry["auto_compact_token_limit"])
 
     def test_deploy_yml_scales_the_step_limit(self):
         self.script(FINISH)
@@ -1207,7 +1212,7 @@ class PolicyTests(unittest.TestCase):
     def test_an_effort_that_the_model_does_not_have_stops_the_evaluation(self):
         self.script(FINISH)
         self.play(effort=None)
-        with self.assertRaisesRegex(CodexFailed, "test-model has no effort 'hihg': medium"):
+        with self.assertRaisesRegex(CodexFailed, "test-model has no effort 'hihg': medium, max"):
             self.play(effort="hihg")
         self.assertEqual(self.robot.actions, [])
 
@@ -1218,6 +1223,11 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(chosen.codex_config.is_file())
         with self.assertRaisesRegex(ValueError, "deploy.yml has no effort"):
             Settings.from_deployment({key: value for key, value in config().items() if key != "effort"})
+
+    def test_the_configuration_guide_lists_every_setting_with_its_default(self):
+        rows = re.findall(r"^\| `(\w+)` \| `([^`]*)` \|", (POLICY / "CONFIGURATION.md").read_text(), re.M)
+        listed = {name: yaml.safe_load(default) for name, default in rows}
+        self.assertEqual(listed, {item.name: config()[item.name] for item in fields(Settings)})
 
 
 class ChatApiTests(unittest.TestCase):

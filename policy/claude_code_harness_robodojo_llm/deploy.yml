@@ -12,13 +12,15 @@ action_type: null
 gpu_id: null
 eval_batch: false
 
-# The settings of the policy. This file is the only place that sets their values.
+# The settings of the policy. This file is the only place that sets their values. CONFIGURATION.md
+# explains what they do to a result and when to change them.
 
 # The model's name as Claude Code / the Anthropic API knows it. Null uses ckpt_name. RoboDojo puts
 # ckpt_name into the path of the results, so a name with a slash or a colon has to be given here.
 model: null
-# The reasoning effort: low, medium, high, xhigh or max. Null omits --effort.
-effort: medium
+# The reasoning effort: low, medium, high, xhigh or max. For a Claude model without the level, Claude
+# Code takes the next lower one. Null omits --effort.
+effort: max
 
 # How Claude Code reaches the model:
 #   subscription  with a Claude subscription login: `auth_file` (symlinked into the episode's private
@@ -68,9 +70,12 @@ step_limit_scale: 2
 time_limit_s: 5400
 # Seconds that Claude Code gets after the episode to finish reporting usage and exit.
 end_wait_s: 30
-# Auto-compact token window size (`--autocompact <tokens>`, at least 100000). Null sets
-# DISABLE_AUTO_COMPACT=1 so earlier images and documents are never summarized automatically.
-auto_compact_tokens: null
+# Auto-compact token window size (`--autocompact <tokens>`, at least 100000). Shortly before the
+# conversation reaches this limit, the model summarizes it and continues with only the summary. Earlier
+# images, documents, and tool results are dropped from the conversation. Claude Code assumes a large
+# context window for unknown models, so do not set this above the model's actual window. Null sets
+# DISABLE_AUTO_COMPACT=1, and a conversation that outgrows the window ends the turn.
+auto_compact_tokens: 200000
 # When a model request fails with a transient error (e.g. rate limit or network error), how often
 # Claude Code is resumed on the same session, and the seconds before each try. The wait does not count
 # toward time_limit_s.

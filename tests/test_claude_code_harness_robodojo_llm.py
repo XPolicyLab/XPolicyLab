@@ -7,6 +7,7 @@ Code binary, or network is needed.
 
 import atexit
 from contextlib import redirect_stdout
+from dataclasses import fields
 import importlib.util
 import io
 import json
@@ -821,7 +822,6 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(started["env"]["ANTHROPIC_API_KEY"], "sk-ant-test-secret-value")
         self.assertEqual(started["env"]["ANTHROPIC_BASE_URL"], "https://api.example.test")
         self.assertIsNone(started["env"]["CLAUDE_CODE_OAUTH_TOKEN"])
-        self.assertEqual(started["env"]["DISABLE_AUTO_COMPACT"], "1")
         self.assertIn("127.0.0.1", started["env"]["NO_PROXY"])
         self.assertIn("localhost", started["env"]["NO_PROXY"])
         self.assertNotIn(os.environ["HOME"], (started["env"]["HOME"], started["env"]["CLAUDE_CONFIG_DIR"]))
@@ -1106,7 +1106,7 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(child_pid, 0)
 
-    def test_a_conversation_is_summarized_only_when_asked(self):
+    def test_a_conversation_is_summarized_unless_switched_off(self):
         self.script({"tool": "get_obs", "compact": True}, FINISH)
         report = self.play(auto_compact_tokens=150_000)
         self.assertEqual(report["compactions"], 1)
@@ -1114,6 +1114,10 @@ class PolicyTests(unittest.TestCase):
         (started,) = self.log("started")
         self.assertEqual(started["autocompact"], "150000")
         self.assertIsNone(started["env"]["DISABLE_AUTO_COMPACT"])
+        self.script(FINISH)
+        self.play(auto_compact_tokens=None)
+        started = self.log("started")[-1]
+        self.assertEqual((started["autocompact"], started["env"]["DISABLE_AUTO_COMPACT"]), (None, "1"))
 
     def test_only_the_models_own_time_counts(self):
         simulated = 0.0
@@ -1483,6 +1487,11 @@ class PolicyTests(unittest.TestCase):
             time.sleep(0.05)
         with self.assertRaises(ProcessLookupError):
             os.kill(claude_pid, 0)
+
+    def test_the_configuration_guide_lists_every_setting_with_its_default(self):
+        rows = re.findall(r"^\| `(\w+)` \| `([^`]*)` \|", (POLICY / "CONFIGURATION.md").read_text(), re.M)
+        listed = {name: yaml.safe_load(default) for name, default in rows}
+        self.assertEqual(listed, {item.name: config()[item.name] for item in fields(Settings)})
 
     def test_settings_validation(self):
         cases = [
