@@ -65,7 +65,7 @@ view_image_pixels: 1280
 step_limit_scale: 2
 # The model's own time per episode in seconds, from the moment Codex gets the task: its thinking, the
 # API's delays and the shell's commands. The other tools, and so the simulation, do not count.
-time_limit_s: 1800
+time_limit_s: 5400
 # Seconds that one answer of a chat API may take. It comes in one piece, so a longer wait is taken
 # for a lost connection, and the request is sent again.
 chat_timeout_s: 600

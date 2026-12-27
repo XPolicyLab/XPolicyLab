@@ -65,7 +65,7 @@ view_image_pixels: 1280
 step_limit_scale: 2
 # The model's own time per episode in seconds, from the moment Claude Code gets the task: its thinking, the
 # API's delays and the shell's commands. The other tools, and so the simulation, do not count.
-time_limit_s: 1800
+time_limit_s: 5400
 # Seconds that Claude Code gets after the episode to finish reporting usage and exit.
 end_wait_s: 30
 # Auto-compact token window size (`--autocompact <tokens>`, at least 100000). Null sets
