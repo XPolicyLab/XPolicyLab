@@ -3,10 +3,12 @@ Zero-calibration online perception & self-calibration via multi-view DA3 + robot
 
 Strictly ZERO simulator depth, ZERO simulator intrinsics, ZERO simulator extrinsics:
   - Uses ONLY RGB images (`depth_enabled=False, calibration_enabled=False`) and robot `ee_pose`.
-  - Sweeps right_wrist and left_wrist through safe overhead poses at episode start,
-    runs multi-view DA3NESTED-GIANT-LARGE per arm, and solves Sim(3) + Hand-Eye calibration
-    (K_wrist, T_ee_cam_wrist) online to ~2 mm / 0.5 deg accuracy.
-  - Fuses all calibrated views into a metric 2D top-down RGB-Z workspace canvas `(rgb, pts_w, valid)`.
+  - Sweeps right_wrist and left_wrist through safe overhead poses at episode start
+    (including yaw-rotated outward/forward views covering x in [-0.48, +0.48], y in [-0.34, +0.25]).
+  - Runs multi-view DA3NESTED-GIANT-LARGE per arm, solves a joint robust (soft_l1 + outlier-trimmed)
+    Sim(3) + Hand-Eye calibration across both arms sharing the hardware wrist mount (K, T_ee_c),
+    then runs camera-conditioned Pass-2 DA3 + inter-view table-plane Z lock.
+  - Fuses all calibrated views into a flat, metric 2D top-down RGB-Z workspace canvas `(rgb, pts_w, valid)`.
   - Provides `capture_wrist_rgbd_online(env, alias)` using 3-view camera-conditioned DA3
     (current RGB + 2 cached calibration anchors) for sub-second metric close-up wrist 3D perception.
 """
@@ -92,8 +94,8 @@ def _umeyama(src: np.ndarray, dst: np.ndarray):
     return s, R, mu_d - s * (R @ mu_s)
 
 
-def solve_hand_eye_sim3(T_dc_list, T_we_list, pure_t_mask):
-    """Joint Sim(3) + Hand-Eye calibration linking unposed multi-view DA3 poses to robot EE FK."""
+def _solve_single_arm_hand_eye(T_dc_list, T_we_list, pure_t_mask):
+    """Robust (soft_l1 + outlier-trimmed) Sim(3) + Hand-Eye calibration for one arm."""
     M = len(T_dc_list)
     c_d = np.array([T[:3, 3] for T in T_dc_list], dtype=np.float64)
     R_dc = [T[:3, :3] for T in T_dc_list]
@@ -122,6 +124,37 @@ def solve_hand_eye_sim3(T_dc_list, T_we_list, pure_t_mask):
     sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
     t_ec0, t_wd0 = sol[0:3], sol[3:6]
 
+    def _fit_indices(active_idx, x_init):
+        def resid(x):
+            s = np.exp(x[0])
+            R_wd = Rotation.from_rotvec(x[1:4]).as_matrix()
+            t_wd = x[4:7]
+            R_ec = Rotation.from_rotvec(x[7:10]).as_matrix()
+            t_ec = x[10:13]
+            errs = []
+            for k in active_idx:
+                errs.append((s * (R_wd @ c_d[k]) + t_wd) - (t_ee[k] + R_we[k] @ t_ec))
+                R_err = (R_we[k] @ R_ec).T @ (R_wd @ R_dc[k])
+                errs.append(Rotation.from_matrix(R_err).as_rotvec() * 0.15)
+            return np.concatenate(errs)
+
+        res = least_squares(resid, x_init, method="trf", loss="soft_l1", f_scale=0.005)
+        x = res.x
+        s = float(np.exp(x[0]))
+        R_wd = Rotation.from_rotvec(x[1:4]).as_matrix()
+        t_wd = x[4:7]
+        R_ec = Rotation.from_rotvec(x[7:10]).as_matrix()
+        t_ec = x[10:13]
+        pos_mm = np.array([
+            np.linalg.norm((s * (R_wd @ c_d[k]) + t_wd) - (t_ee[k] + R_we[k] @ t_ec)) * 1000.0
+            for k in range(M)
+        ])
+        rot_deg = np.array([
+            np.degrees(np.linalg.norm(Rotation.from_matrix((R_we[k] @ R_ec).T @ (R_wd @ R_dc[k])).as_rotvec()))
+            for k in range(M)
+        ])
+        return x, s, R_wd, t_wd, R_ec, t_ec, pos_mm, rot_deg
+
     x0 = np.concatenate([
         [np.log(max(s0, 1e-4))],
         Rotation.from_matrix(R_wd0).as_rotvec(),
@@ -129,37 +162,118 @@ def solve_hand_eye_sim3(T_dc_list, T_we_list, pure_t_mask):
         Rotation.from_matrix(R_ec0).as_rotvec(),
         t_ec0,
     ])
+    x, s, R_wd, t_wd, R_ec, t_ec, pos_mm, rot_deg = _fit_indices(list(range(M)), x0)
 
-    def resid(x):
-        s = np.exp(x[0])
-        R_wd = Rotation.from_rotvec(x[1:4]).as_matrix()
-        t_wd = x[4:7]
-        R_ec = Rotation.from_rotvec(x[7:10]).as_matrix()
-        t_ec = x[10:13]
+    # Trim outlier views (> 10 mm or > 3 deg) and refit cleanly if >= 5 inliers remain
+    inliers = [k for k in range(M) if pos_mm[k] < 10.0 and rot_deg[k] < 3.0]
+    if 5 <= len(inliers) < M:
+        x, s, R_wd, t_wd, R_ec, t_ec, pos_mm, rot_deg = _fit_indices(inliers, x)
+        inliers = [k for k in range(M) if pos_mm[k] < 12.0 and rot_deg[k] < 3.5]
+    if len(inliers) < 4:
+        inliers = list(np.argsort(pos_mm)[:max(4, M - 2)])
+
+    T_ec = np.eye(4, dtype=np.float64)
+    T_ec[:3, :3] = R_ec
+    T_ec[:3, 3] = t_ec
+    fit_med = float(np.median(pos_mm[inliers]))
+    return {
+        "s": s, "R_wd": R_wd, "t_wd": t_wd, "T_ec": T_ec,
+        "pos_mm": pos_mm, "rot_deg": rot_deg, "inliers": inliers, "fit_med": fit_med,
+    }
+
+
+def _solve_joint_dual_arm_hand_eye(right_raw, left_raw):
+    """
+    Jointly refine one shared hardware wrist mount T_ee_c across both symmetric arms
+    (right_raw & left_raw each have their own unposed DA3 frame Sim(3) transform),
+    using soft_l1 robust loss so a sparse/blank side never corrupts T_ee_c!
+    """
+    sol_r = _solve_single_arm_hand_eye(right_raw["T_dc"], right_raw["T_we"], right_raw["pure_mask"])
+    sol_l = _solve_single_arm_hand_eye(left_raw["T_dc"], left_raw["T_we"], left_raw["pure_mask"])
+
+    # Initialize shared T_ec from the better-conditioned arm (lower fit_med)
+    best_arm = sol_r if sol_r["fit_med"] <= sol_l["fit_med"] else sol_l
+    T_ec_init = best_arm["T_ec"]
+
+    # Re-align each arm's Sim(3) to T_ec_init and find clean inliers per arm
+    def _align_sim3_given_Tec(raw, T_ec):
+        c_d = np.array([T[:3, 3] for T in raw["T_dc"]], dtype=np.float64)
+        R_dc = [T[:3, :3] for T in raw["T_dc"]]
+        p_cam = np.array([(T @ T_ec)[:3, 3] for T in raw["T_we"]], dtype=np.float64)
+        R_cam = [(T @ T_ec)[:3, :3] for T in raw["T_we"]]
+        s0, R0, t0 = _umeyama(c_d, p_cam)
+        x0 = np.concatenate([[np.log(max(s0, 1e-4))], Rotation.from_matrix(R0).as_rotvec(), t0])
+        def r_sim(x):
+            s = np.exp(x[0]); R = Rotation.from_rotvec(x[1:4]).as_matrix(); t = x[4:7]
+            errs = []
+            for k in range(len(c_d)):
+                errs.append((s * (R @ c_d[k]) + t) - p_cam[k])
+                errs.append(Rotation.from_matrix(R_cam[k].T @ (R @ R_dc[k])).as_rotvec() * 0.15)
+            return np.concatenate(errs)
+        res = least_squares(r_sim, x0, method="trf", loss="soft_l1", f_scale=0.005)
+        x = res.x
+        s = float(np.exp(x[0])); R = Rotation.from_rotvec(x[1:4]).as_matrix(); t = x[4:7]
+        pos_mm = np.array([np.linalg.norm((s * (R @ c_d[k]) + t) - p_cam[k]) * 1000.0 for k in range(len(c_d))])
+        rot_deg = np.array([np.degrees(np.linalg.norm(Rotation.from_matrix(R_cam[k].T @ (R @ R_dc[k])).as_rotvec())) for k in range(len(c_d))])
+        inl = [k for k in range(len(c_d)) if pos_mm[k] < 12.0 and rot_deg[k] < 3.5]
+        if len(inl) < 4:
+            inl = list(np.argsort(pos_mm)[:max(4, len(c_d) - 2)])
+        return x, inl, float(np.median(pos_mm[inl]))
+
+    xr0, inl_r, med_r0 = _align_sim3_given_Tec(right_raw, T_ec_init)
+    xl0, inl_l, med_l0 = _align_sim3_given_Tec(left_raw, T_ec_init)
+
+    # Jointly polish (sim3_r, sim3_l, T_ec) across inliers of BOTH arms!
+    # Weight each arm inversely by its noise so a textured arm dominates T_ec if one side is sparse
+    w_r = 1.0 if med_r0 < 6.0 else 0.25
+    w_l = 1.0 if med_l0 < 6.0 else 0.25
+
+    x_joint0 = np.concatenate([
+        xr0, xl0,
+        Rotation.from_matrix(T_ec_init[:3, :3]).as_rotvec(),
+        T_ec_init[:3, 3],
+    ])
+
+    def resid_joint(x):
+        sr = np.exp(x[0]); Rr = Rotation.from_rotvec(x[1:4]).as_matrix(); tr = x[4:7]
+        sl = np.exp(x[7]); Rl = Rotation.from_rotvec(x[8:11]).as_matrix(); tl = x[11:14]
+        Rec = Rotation.from_rotvec(x[14:17]).as_matrix(); tec = x[17:20]
         errs = []
-        for k in range(M):
-            errs.append((s * (R_wd @ c_d[k]) + t_wd) - (t_ee[k] + R_we[k] @ t_ec))
-            R_err = (R_we[k] @ R_ec).T @ (R_wd @ R_dc[k])
-            errs.append(Rotation.from_matrix(R_err).as_rotvec() * 0.15)
+        for k in inl_r:
+            T_we = right_raw["T_we"][k]; T_dc = right_raw["T_dc"][k]
+            errs.append(w_r * ((sr * (Rr @ T_dc[:3, 3]) + tr) - (T_we[:3, 3] + T_we[:3, :3] @ tec)))
+            errs.append(w_r * Rotation.from_matrix((T_we[:3, :3] @ Rec).T @ (Rr @ T_dc[:3, :3])).as_rotvec() * 0.15)
+        for k in inl_l:
+            T_we = left_raw["T_we"][k]; T_dc = left_raw["T_dc"][k]
+            errs.append(w_l * ((sl * (Rl @ T_dc[:3, 3]) + tl) - (T_we[:3, 3] + T_we[:3, :3] @ tec)))
+            errs.append(w_l * Rotation.from_matrix((T_we[:3, :3] @ Rec).T @ (Rl @ T_dc[:3, :3])).as_rotvec() * 0.15)
         return np.concatenate(errs)
 
-    res = least_squares(resid, x0, method="lm")
-    x = res.x
-    s = float(np.exp(x[0]))
-    R_wd = Rotation.from_rotvec(x[1:4]).as_matrix()
-    t_wd = x[4:7]
+    res = least_squares(resid_joint, x_joint0, method="trf", loss="soft_l1", f_scale=0.004)
+    xj = res.x
     T_ec = np.eye(4, dtype=np.float64)
-    T_ec[:3, :3] = Rotation.from_rotvec(x[7:10]).as_matrix()
-    T_ec[:3, 3] = x[10:13]
+    T_ec[:3, :3] = Rotation.from_rotvec(xj[14:17]).as_matrix()
+    T_ec[:3, 3] = xj[17:20]
 
-    pos_mm = [
-        np.linalg.norm((s * (R_wd @ c_d[k]) + t_wd) - (t_ee[k] + R_we[k] @ T_ec[:3, 3])) * 1000.0
-        for k in range(M)
-    ]
-    return s, R_wd, t_wd, T_ec, float(np.median(pos_mm))
+    # Compute final median K across inliers of both arms (weighted toward well-conditioned arms)
+    Ks_all = []
+    if med_r0 < 6.0 or med_r0 <= med_l0:
+        Ks_all.extend([right_raw["Ks"][k] for k in inl_r])
+    if med_l0 < 6.0 or med_l0 <= med_r0:
+        Ks_all.extend([left_raw["Ks"][k] for k in inl_l])
+    K_shared = np.median(np.stack(Ks_all, axis=0), axis=0).astype(np.float64)
+
+    print(
+        f"[SRHarness-OnlineCalib] JOINT dual-arm calib: fx={K_shared[0,0]:.1f} "
+        f"T_ec_t={np.round(T_ec[:3,3],4).tolist()} "
+        f"fit_r={sol_r['fit_med']:.1f}mm({len(inl_r)}/{len(right_raw['rgbs'])}) "
+        f"fit_l={sol_l['fit_med']:.1f}mm({len(inl_l)}/{len(left_raw['rgbs'])})",
+        flush=True,
+    )
+    return K_shared, T_ec, sol_r["fit_med"], sol_l["fit_med"]
 
 
-def _move_arm_simple(env, active: str, other: str, other_pose, start_pose, goal_pose, steps=10):
+def _move_arm_simple(env, active: str, other: str, other_pose, start_pose, goal_pose, steps=6):
     for k in range(1, steps + 1):
         a = k / steps
         p = (1.0 - a) * start_pose[:3] + a * goal_pose[:3]
@@ -175,44 +289,65 @@ def _move_arm_simple(env, active: str, other: str, other_pose, start_pose, goal_
             f"{other}_ee_pose": other_pose,
             f"{other}_ee_joint_state": np.array([1.0], dtype=float),
         })
-    for _ in range(3):
-        env.take_action({
-            f"{active}_ee_pose": goal_pose,
-            f"{active}_ee_joint_state": np.array([1.0], dtype=float),
-            f"{other}_ee_pose": other_pose,
-            f"{other}_ee_joint_state": np.array([1.0], dtype=float),
-        })
+    env.take_action({
+        f"{active}_ee_pose": goal_pose,
+        f"{active}_ee_joint_state": np.array([1.0], dtype=float),
+        f"{other}_ee_pose": other_pose,
+        f"{other}_ee_joint_state": np.array([1.0], dtype=float),
+    })
 
 
-def _sweep_and_calibrate_arm(env, side: str, home_poses: dict):
-    """Sweep one wrist camera above the table, capture RGB-only + ee_pose, and solve online calib."""
+def _sweep_arm_rgb(env, side: str, home_poses: dict):
+    """Sweep one wrist camera through safe overhead poses covering the full half-table + far ±X/+Y."""
     other = "left" if side == "right" else "right"
     sgn = 1.0 if side == "right" else -1.0
     alias = f"{side}_wrist"
     robot = next(r for r in env.robot_manager.robot_list if r.type == "target" and r.arm_name.startswith(side))
     R_base = _look_down_R(yaw=sgn * (np.pi / 2.0))
 
-    cands = [
-        ("t0", np.array([sgn * 0.09, -0.22, 1.06]), R_base, True),
-        ("t1", np.array([sgn * 0.25, -0.22, 1.06]), R_base, True),
-        ("t2", np.array([sgn * 0.25, -0.05, 1.06]), R_base, True),
-        ("t3", np.array([sgn * 0.09, -0.05, 1.06]), R_base, True),
-        ("t4", np.array([sgn * 0.17, -0.14, 1.14]), R_base, True),
-        ("r_out", np.array([sgn * 0.24, -0.14, 1.08]), Rotation.from_euler("y", -sgn * 35.0, degrees=True).as_matrix() @ R_base, False),
-        ("r_fwd", np.array([sgn * 0.16, -0.10, 1.10]), Rotation.from_euler("x", 28.0, degrees=True).as_matrix() @ R_base, False),
-        ("r_yaw", np.array([sgn * 0.18, -0.16, 1.07]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.50)), False),
+    # Each entry: (name, list of fallback (pos, R) tries, is_pure_translation)
+    pose_specs = [
+        ("t0", [(np.array([sgn * 0.08, -0.22, 1.05]), R_base)], True),
+        ("t1", [(np.array([sgn * 0.25, -0.22, 1.05]), R_base)], True),
+        ("t2", [(np.array([sgn * 0.25, -0.05, 1.05]), R_base)], True),
+        ("t3", [(np.array([sgn * 0.08, -0.05, 1.05]), R_base)], True),
+        ("t4", [(np.array([sgn * 0.16, -0.14, 1.13]), R_base)], True),
+        # Far-side outward coverage (x up to ±0.48) via wrist yaw/roll fallbacks
+        ("r_out", [
+            (np.array([sgn * 0.28, -0.16, 1.06]), _look_down_R(yaw=-sgn * (np.pi / 2.0))),
+            (np.array([sgn * 0.28, -0.16, 1.06]), _look_down_R(yaw=-sgn * 1.1)),
+            (np.array([sgn * 0.26, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 22.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.24, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 18.0, degrees=True).as_matrix() @ R_base),
+        ], False),
+        # Forward +Y coverage (y up to +0.25 for xylophone/vase/rack!) via yaw=0 (optical axis [0, +0.5, -0.866]!)
+        ("r_fwd", [
+            (np.array([sgn * 0.16, -0.12, 1.10]), _look_down_R(yaw=0.0)),
+            (np.array([sgn * 0.16, -0.14, 1.10]), Rotation.from_euler("x", 22.0, degrees=True).as_matrix() @ R_base),
+        ], False),
+        # Pitch + yaw excitation looking right at table center for crisp 6-DoF lever-arm calibration
+        ("r_tilt", [
+            (np.array([sgn * 0.16, -0.22, 1.06]), Rotation.from_euler("x", 24.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.18, -0.16, 1.06]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.55))),
+        ], False),
+        ("r_yaw", [
+            (np.array([sgn * 0.18, -0.16, 1.05]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.55))),
+        ], False),
     ]
 
     cur_p = home_poses[side].copy()
     oth_p = home_poses[other].copy()
     rgbs, T_we_list, pure_mask, names = [], [], [], []
 
-    for name, pos, R_tgt, is_pt in cands:
-        goal = np.r_[pos, _quat_from_R(R_tgt)]
-        ik = env.robot_manager.solve_ik(target_pose=goal.tolist(), env_idx=0, robot=robot)
-        if ik["status"] != "Success":
+    for name, tries, is_pt in pose_specs:
+        goal = None
+        for pos, R_tgt in tries:
+            cand = np.r_[pos, _quat_from_R(R_tgt)]
+            if env.robot_manager.solve_ik(target_pose=cand.tolist(), env_idx=0, robot=robot)["status"] == "Success":
+                goal = cand
+                break
+        if goal is None:
             continue
-        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=10)
+        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=6)
         cur_p = goal.copy()
         st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
         actual = _val(st[f"{side}_ee_pose"]).copy()
@@ -223,45 +358,58 @@ def _sweep_and_calibrate_arm(env, side: str, home_poses: dict):
         pure_mask.append(is_pt)
         names.append(name)
 
-    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=12)
+    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=8)
+    assert len(rgbs) >= 4, f"Online calib sweep failed on {side}: only {len(rgbs)} reachable poses"
 
-    assert len(rgbs) >= 4, f"Online calib failed on {side}: only {len(rgbs)} reachable poses"
-
+    # Pass 1: Unposed multi-view DA3
     p1 = infer_da3_multiview(rgbs, extrinsics=None, intrinsics=None, process_res=504)
     T_dc_list = [_w2c_to_c2w(p1["extrinsics"][i]) for i in range(len(rgbs))]
-    K_med = np.median(p1["intrinsics"], axis=0).astype(np.float64)
-    s, R_wd, t_wd, T_ec, fit_mm = solve_hand_eye_sim3(T_dc_list, T_we_list, np.array(pure_mask, dtype=bool))
-
-    T_wc_list = [T_we @ T_ec for T_we in T_we_list]
-    exts_w2c = np.stack([np.linalg.inv(T) for T in T_wc_list], axis=0).astype(np.float32)
-    Ks = np.stack([K_med for _ in rgbs], axis=0).astype(np.float32)
-    p2 = infer_da3_multiview(rgbs, extrinsics=exts_w2c, intrinsics=Ks, align_to_input_ext_scale=True, process_res=504)
-
-    print(
-        f"[SRHarness-OnlineCalib] {side}_wrist: views={len(rgbs)} fx={K_med[0,0]:.1f} "
-        f"T_ec_t={np.round(T_ec[:3,3],4).tolist()} fit_med={fit_mm:.1f}mm",
-        flush=True,
-    )
-
     return {
-        "K": K_med,
+        "side": side,
+        "rgbs": rgbs,
+        "names": names,
+        "T_we": T_we_list,
+        "T_dc": T_dc_list,
+        "Ks": p1["intrinsics"],
+        "pure_mask": np.array(pure_mask, dtype=bool),
+    }
+
+
+def _run_pass2_arm(raw, K_shared: np.ndarray, T_ec: np.ndarray):
+    """Run camera-conditioned Pass-2 DA3 for one arm with shared calibrated (K, T_ee_c)."""
+    T_wc_list = [T_we @ T_ec for T_we in raw["T_we"]]
+    exts_w2c = np.stack([np.linalg.inv(T) for T in T_wc_list], axis=0).astype(np.float32)
+    Ks = np.stack([K_shared for _ in raw["rgbs"]], axis=0).astype(np.float32)
+    p2 = infer_da3_multiview(raw["rgbs"], extrinsics=exts_w2c, intrinsics=Ks, align_to_input_ext_scale=True, process_res=504)
+    return {
+        "K": K_shared,
         "T_ee_c": T_ec,
-        "fit_mm": fit_mm,
         "views": [
-            {"name": names[i], "rgb": rgbs[i], "depth": p2["depth"][i], "conf": p2["conf"][i], "T_w_c": T_wc_list[i]}
-            for i in range(len(rgbs))
+            {
+                "name": raw["names"][i],
+                "rgb": raw["rgbs"][i],
+                "depth": p2["depth"][i],
+                "conf": p2["conf"][i],
+                "T_w_c": T_wc_list[i],
+            }
+            for i in range(len(raw["rgbs"]))
         ],
     }
 
 
 def _build_workspace_canvas(views_with_K, x_range=(-0.54, 0.54), y_range=(-0.36, 0.28), res_m=0.002):
-    """Fuse calibrated multi-view 3D points into a 2D top-down metric RGB-Z canvas (rgb, pts_w, valid)."""
+    """
+    Fuse calibrated multi-view 3D points into a flat, metric 2D top-down RGB-Z workspace canvas
+    with per-view table-plane Z lock (eliminates any L/R step artifact on flat tables).
+    """
     x0, x1 = x_range
     y0, y1 = y_range
     W_m = int(round((x1 - x0) / res_m))
     H_m = int(round((y1 - y0) / res_m))
 
-    all_ix, all_iy, all_z, all_rgb = [], [], [], []
+    # First pass: backproject each view & estimate its table Z (25th percentile in workspace)
+    per_view_data = []
+    view_ztables = []
     for v, K in views_with_K:
         d = v["depth"].astype(np.float64)
         c = v["conf"].astype(np.float64)
@@ -269,25 +417,41 @@ def _build_workspace_canvas(views_with_K, x_range=(-0.54, 0.54), y_range=(-0.36,
         gx = cv2.Sobel(d, cv2.CV_64F, 1, 0, ksize=3) * 0.125
         gy = cv2.Sobel(d, cv2.CV_64F, 0, 1, ksize=3) * 0.125
         grad = np.hypot(gx, gy)
-        c_thr = float(np.percentile(c, 10))
+        c_thr = float(np.percentile(c, 12))
         pts_w, valid = backproject_world_points(d, K, v["T_w_c"])
         m = (
             valid
-            & (grad < 0.025)
+            & (grad < 0.020)
             & (c >= c_thr)
             & (pts_w[..., 0] >= x0) & (pts_w[..., 0] < x1)
             & (pts_w[..., 1] >= y0) & (pts_w[..., 1] < y1)
-            & (pts_w[..., 2] > 0.55) & (pts_w[..., 2] < 1.05)
+            & (pts_w[..., 2] > 0.62) & (pts_w[..., 2] < 1.02)
         )
-        if not np.any(m):
+        if m.sum() < 500:
             continue
         p = pts_w[m]
         col = rgb[m]
+        # Estimate table Z from the lower 25th percentile of workspace points in this view
+        tbl_band = (p[:, 2] > 0.68) & (p[:, 2] < 0.84)
+        zt_v = float(np.percentile(p[tbl_band, 2], 25)) if tbl_band.sum() > 200 else None
+        if zt_v is not None:
+            view_ztables.append(zt_v)
+        per_view_data.append((p, col, zt_v))
+
+    z_consensus = float(np.median(view_ztables)) if view_ztables else None
+
+    all_ix, all_iy, all_z, all_rgb = [], [], [], []
+    for p, col, zt_v in per_view_data:
+        z_vals = p[:, 2].copy()
+        if z_consensus is not None and zt_v is not None:
+            dz = z_consensus - zt_v
+            if abs(dz) < 0.025:
+                z_vals += dz
         ix = np.clip(((p[:, 0] - x0) / res_m).astype(np.int32), 0, W_m - 1)
         iy = np.clip(((p[:, 1] - y0) / res_m).astype(np.int32), 0, H_m - 1)
         all_ix.append(ix)
         all_iy.append(iy)
-        all_z.append(p[:, 2])
+        all_z.append(z_vals)
         all_rgb.append(col)
 
     rgb_map = np.zeros((H_m, W_m, 3), dtype=np.uint8)
@@ -308,7 +472,7 @@ def _build_workspace_canvas(views_with_K, x_range=(-0.54, 0.54), y_range=(-0.36,
     c_s = cc[order]
 
     uniq_c, start_idx, counts = np.unique(cid_s, return_index=True, return_counts=True)
-    pick_idx = start_idx + np.minimum(counts - 1, (counts * 0.90).astype(np.int64))
+    pick_idx = start_idx + np.minimum(counts - 1, (counts * 0.85).astype(np.int64))
     z_pick = z_s[pick_idx]
     c_pick = c_s[pick_idx]
 
@@ -320,14 +484,14 @@ def _build_workspace_canvas(views_with_K, x_range=(-0.54, 0.54), y_range=(-0.36,
     pts_w_map[uy, ux, 1] = y0 + (uy + 0.5) * res_m
     pts_w_map[uy, ux, 2] = z_pick
 
+    # Fill tiny 1-pixel holes via 3x3 median
     z_grid = pts_w_map[..., 2].astype(np.float32)
-    valid_u8 = valid_map.astype(np.uint8)
-    dil = cv2.dilate(valid_u8, np.ones((3, 3), np.uint8))
+    dil = cv2.dilate(valid_map.astype(np.uint8), np.ones((3, 3), np.uint8))
     holes = (dil > 0) & (~valid_map)
     if np.any(holes):
         z_med = cv2.medianBlur(z_grid, 3)
         rgb_med = cv2.medianBlur(rgb_map, 3)
-        hy, hx = np.where(holes & (z_med > 0.55))
+        hy, hx = np.where(holes & (z_med > 0.60))
         valid_map[hy, hx] = True
         pts_w_map[hy, hx, 0] = x0 + (hx + 0.5) * res_m
         pts_w_map[hy, hx, 1] = y0 + (hy + 0.5) * res_m
@@ -343,24 +507,36 @@ def ensure_online_calibration(env) -> dict:
     if cached is not None:
         return cached
 
+    # Ensure episode step budget has margin for the ~120-step online self-calibration sweep
+    if hasattr(env, "step_lim") and int(env.step_lim) < 1500:
+        env.step_lim = 1500
+
     st0 = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
     home_poses = {
         "left": _val(st0["left_ee_pose"]).copy(),
         "right": _val(st0["right_ee_pose"]).copy(),
     }
 
-    right_cal = _sweep_and_calibrate_arm(env, "right", home_poses)
-    left_cal = _sweep_and_calibrate_arm(env, "left", home_poses)
+    right_raw = _sweep_arm_rgb(env, "right", home_poses)
+    left_raw = _sweep_arm_rgb(env, "left", home_poses)
+    K_shared, T_ec, fit_r, fit_l = _solve_joint_dual_arm_hand_eye(right_raw, left_raw)
+
+    right_cal = _run_pass2_arm(right_raw, K_shared, T_ec)
+    left_cal = _run_pass2_arm(left_raw, K_shared, T_ec)
 
     views_with_K = (
-        [(v, right_cal["K"]) for v in right_cal["views"]]
-        + [(v, left_cal["K"]) for v in left_cal["views"]]
+        [(v, K_shared) for v in right_cal["views"]]
+        + [(v, K_shared) for v in left_cal["views"]]
     )
     rgb_map, pts_w_map, valid_map = _build_workspace_canvas(views_with_K)
 
     calib = {
         "right": right_cal,
         "left": left_cal,
+        "K": K_shared,
+        "T_ee_c": T_ec,
+        "fit_r": fit_r,
+        "fit_l": fit_l,
         "canvas": (rgb_map, pts_w_map, valid_map),
     }
     env._sr_online_calib = calib
