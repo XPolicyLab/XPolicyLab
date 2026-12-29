@@ -222,7 +222,7 @@ def _plan_horiz_roll_pour(env, side, cup_xy, cup_bottom_z, cup_height, vase, z_t
                 lift_pos = np.array([grasp_pos[0], grasp_pos[1], z_transit], dtype=float)
 
                 # Place-down pose on the table (upright!)
-                place_pt = np.array([place_xy[0], place_xy[1], z_table + 0.028], dtype=float)
+                place_pt = np.array([place_xy[0], place_xy[1], z_table + 0.025], dtype=float)
                 place_ee = place_pt - 0.128 * x_ee
                 place_ab = np.array([place_ee[0], place_ee[1], z_transit], dtype=float)
                 place_ret = place_ee - 0.08 * x_ee + np.array([0.0, 0.0, 0.02])

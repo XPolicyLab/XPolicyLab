@@ -204,7 +204,7 @@ def perceive_xylophone_scene(env):
         for d in sam.get(pname, []):
             m0 = d["mask"] & (~xyl_mask_excl)
             m0[:70, :] = False
-            m0[380:, :] = False
+            m0[425:, :] = False
             m_cc, cnt = _largest_cc_mask(m0)
             if m_cc is None or cnt < 90:
                 continue
@@ -214,7 +214,7 @@ def perceive_xylophone_scene(env):
             cx, cy, w_mm, h_mm, ang = _fit_rect(pts[:, :2])
             if not (-0.52 < cx < 0.40 and -0.34 < cy < 0.14):
                 continue
-            if 130.0 <= w_mm <= 265.0 and h_mm <= 75.0:
+            if 95.0 <= w_mm <= 275.0 and h_mm <= 85.0:
                 mal_cands.append((float(d["score"]), len(pts), pts, pname))
 
     if not mal_cands:

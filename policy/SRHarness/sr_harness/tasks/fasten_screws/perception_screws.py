@@ -6,7 +6,7 @@ import sys as _sys, os as _os
 _sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."))
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
-from sr_harness.online_calib import perceive_workspace_canvas, capture_wrist_rgbd_online
+from sr_harness.online_calib import perceive_workspace_canvas, ensure_online_calibration, pose7_to_mat
 from sr_harness.sam3_seg import segment_sam3
 
 from scipy.optimize import linear_sum_assignment
@@ -53,8 +53,8 @@ def perceive_screws_scene(env, preview_dir=None):
     extract median CIE-Lab color for each, and match 3 (nut, bolt) pairs by color."""
     rgb, pts_w, valid = perceive_workspace_canvas(env)
 
-    ws = valid & (pts_w[..., 0] > -0.48) & (pts_w[..., 0] < 0.48) & (pts_w[..., 1] > -0.30) & (pts_w[..., 1] < 0.05) & (pts_w[..., 2] > 0.65) & (pts_w[..., 2] < 0.85)
-    z_table = float(np.median(pts_w[ws, 2]))
+    calib = ensure_online_calibration(env)
+    z_table = float(calib["z_table"])
 
     # SAM3 union mask rescues dark-colored nuts/bolts and sharpens foreground segmentation
     sam_union = np.zeros(rgb.shape[:2], dtype=bool)
@@ -178,39 +178,94 @@ def _fit_hex_angle(pts_xy: np.ndarray) -> float:
     return float(np.arctan2(sin6, cos6) / 6.0)
 
 
-def inspect_hex_nut_wrist(env, nut_xy: np.ndarray, z_table: float, alias: str):
-    """Top-down wrist RGB-D + SAM3 inspection of a hexagonal nut: returns refined (xy, hex_yaw_rad)."""
-    try:
-        rgb, _, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
 
-        dist = np.hypot(pts_w[..., 0] - nut_xy[0], pts_w[..., 1] - nut_xy[1])
-        m_base = valid & (dist < 0.032) & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.025)
-        m = m_base
-        src = "depth"
+def _wrist_rgb_rays(env, alias: str):
+    """Capture 1 pure-RGB wrist frame (ZERO depth/calib) and compute world rays from online calibration."""
+    side = "left" if alias.startswith("left") else "right"
+    calib = ensure_online_calibration(env)
+    K_w = calib[side]["K"]
+    T_ee_c = calib[side]["T_ee_c"]
+    st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+    ee_raw = st[f"{side}_ee_pose"]
+    if hasattr(ee_raw, "detach"):
+        ee_raw = ee_raw.detach().cpu()
+    ee_pose = np.asarray(ee_raw, dtype=np.float64).reshape(-1)
+    T_w_c = pose7_to_mat(ee_pose) @ T_ee_c
+    f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=False)[alias]
+    _resume_all_cameras(env)
+    rgb = np.asarray(f["rgb"])[..., :3].astype(np.uint8)
+    H, W = rgb.shape[:2]
+    u, v = np.meshgrid(np.arange(W, dtype=np.float64), np.arange(H, dtype=np.float64))
+    rays_c = np.stack([(u - K_w[0, 2]) / K_w[0, 0], (v - K_w[1, 2]) / K_w[1, 1], np.ones_like(u)], axis=-1)
+    rays_w = np.einsum("ij,hwj->hwi", T_w_c[:3, :3], rays_c)
+    return rgb, rays_w, T_w_c[:3, 3]
+
+
+def _ray_plane_xy(rays_w: np.ndarray, cam_pos: np.ndarray, z_plane: float):
+    rz = np.where(np.abs(rays_w[..., 2]) > 1e-4, rays_w[..., 2], -1.0)
+    d = (z_plane - cam_pos[2]) / rz
+    ok = (d > 0.06) & (d < 0.70)
+    px = cam_pos[0] + rays_w[..., 0] * d
+    py = cam_pos[1] + rays_w[..., 1] * d
+    return px, py, ok
+
+
+def inspect_hex_nut_wrist(env, nut_xy: np.ndarray, z_table: float, alias: str):
+    """ZERO-DEPTH Pure-RGB top-down wrist pixel inspection of a hexagonal nut -> (xy, hex_yaw_rad)."""
+    try:
+        rgb, rays_w, cam_pos = _wrist_rgb_rays(env, alias)
+        z_nut_top = float(z_table) + 0.019
+        px, py, ok = _ray_plane_xy(rays_w, cam_pos, z_nut_top)
+        dist = np.hypot(px - float(nut_xy[0]), py - float(nut_xy[1]))
+
+        r_c = rgb[..., 0].astype(np.int16)
+        b_c = rgb[..., 2].astype(np.int16)
+        not_blk = rgb.max(axis=-1) > 45
+        wood = (r_c > 65) & ((r_c - b_c) > 25) & (b_c < 120)
+        roi = ok & not_blk & (dist < 0.042)
+
+        m = None
+        src = "rgb_fg"
         try:
-            sam = segment_sam3(rgb, ["nut"], score_thresh=0.20)
-            best_m, best_n = None, 0
-            for d in sam.get("nut", []):
-                md = cv2.dilate(d["mask"].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-                mi = md & m_base
-                n = int(mi.sum())
-                if n >= 80 and n > best_n:
-                    best_n = n
-                    best_m = mi
-                    src = f"SAM3({d['score']:.2f})"
+            sam = segment_sam3(rgb, ["nut", "hex nut"], score_thresh=0.15)
+            best_m, best_sc = None, -1.0
+            for pname in ("nut", "hex nut"):
+                for d in sam.get(pname, []):
+                    mi = d["mask"] & roi
+                    if int(mi.sum()) >= 200:
+                        # Prefer closest mask to nut_xy with high score
+                        pts_i = np.column_stack([px[mi], py[mi]])
+                        cd = float(np.linalg.norm(np.median(pts_i, axis=0) - np.asarray(nut_xy[:2])))
+                        if cd < 0.035 and float(d["score"]) > best_sc:
+                            best_sc = float(d["score"])
+                            best_m = mi
+                            src = f"RGB_SAM3({pname}:{best_sc:.2f})"
             if best_m is not None:
                 m = best_m
         except Exception:
             pass
 
-        pts = pts_w[m]
-        if len(pts) < 40:
-            print(f"WRIST_NUT_INSPECT skip: too few pts ({len(pts)})", flush=True)
+        if m is None:
+            m_fg = ok & not_blk & (~wood) & (dist < 0.035)
+            u8 = cv2.morphologyEx((m_fg.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            n_cc, labs = cv2.connectedComponents(u8)
+            best_cc, best_n = None, 0
+            for cid in range(1, n_cc):
+                cm = labs == cid
+                cnt = int(cm.sum())
+                if cnt > best_n:
+                    best_n = cnt
+                    best_cc = cm
+            m = best_cc if (best_cc is not None and best_n >= 150) else m_fg
+
+        pts_xy = np.column_stack([px[m], py[m]])
+        if len(pts_xy) < 120:
+            print(f"WRIST_NUT_INSPECT skip: too few pts ({len(pts_xy)})", flush=True)
             return nut_xy.copy(), 0.0
-        cx = float(0.5 * (np.percentile(pts[:, 0], 3) + np.percentile(pts[:, 0], 97)))
-        cy = float(0.5 * (np.percentile(pts[:, 1], 3) + np.percentile(pts[:, 1], 97)))
-        hex_yaw = _fit_hex_angle(pts[:, :2])
-        print(f"WRIST_NUT_INSPECT ({alias}) src={src} n={len(pts)} xy={[round(cx,4), round(cy,4)]} hex_yaw_deg={round(np.rad2deg(hex_yaw),1)}", flush=True)
+        cx = float(0.5 * (np.percentile(pts_xy[:, 0], 2) + np.percentile(pts_xy[:, 0], 98)))
+        cy = float(0.5 * (np.percentile(pts_xy[:, 1], 2) + np.percentile(pts_xy[:, 1], 98)))
+        hex_yaw = _fit_hex_angle(pts_xy)
+        print(f"WRIST_NUT_INSPECT ({alias}) src={src} n={len(pts_xy)} xy={[round(cx,4), round(cy,4)]} hex_yaw_deg={round(np.rad2deg(hex_yaw),1)}", flush=True)
         return np.array([cx, cy], dtype=float), hex_yaw
     except Exception as e:
         print(f"WRIST_NUT_INSPECT err: {e}", flush=True)
@@ -218,42 +273,62 @@ def inspect_hex_nut_wrist(env, nut_xy: np.ndarray, z_table: float, alias: str):
 
 
 def inspect_bolt_wrist(env, bolt_xy: np.ndarray, z_table: float, alias: str):
-    """Top-down wrist RGB-D + SAM3 inspection of a vertical bolt: returns refined (xy, z_top, bolt_yaw_rad)."""
+    """ZERO-DEPTH Pure-RGB top-down wrist pixel inspection of a vertical bolt -> (xy, z_top, bolt_yaw_rad)."""
     try:
-        rgb, _, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
+        rgb, rays_w, cam_pos = _wrist_rgb_rays(env, alias)
+        z_bolt_mid = float(z_table) + 0.036
+        z_bolt_top = float(z_table) + 0.0525
+        px, py, ok = _ray_plane_xy(rays_w, cam_pos, z_bolt_mid)
+        dist = np.hypot(px - float(bolt_xy[0]), py - float(bolt_xy[1]))
 
-        dist = np.hypot(pts_w[..., 0] - bolt_xy[0], pts_w[..., 1] - bolt_xy[1])
-        m_base = valid & (dist < 0.028) & (pts_w[..., 2] > z_table + 0.035) & (pts_w[..., 2] < z_table + 0.065)
-        m = m_base
-        src = "depth"
+        r_c = rgb[..., 0].astype(np.int16)
+        b_c = rgb[..., 2].astype(np.int16)
+        not_blk = rgb.max(axis=-1) > 45
+        wood = (r_c > 65) & ((r_c - b_c) > 25) & (b_c < 120)
+        roi = ok & not_blk & (dist < 0.042)
+
+        m = None
+        src = "rgb_fg"
         try:
-            sam = segment_sam3(rgb, ["bolt", "screw"], score_thresh=0.25)
-            best_m, best_n = None, 0
+            sam = segment_sam3(rgb, ["bolt", "screw"], score_thresh=0.15)
+            best_m, best_sc = None, -1.0
             for pname in ("bolt", "screw"):
                 for d in sam.get(pname, []):
-                    md = cv2.dilate(d["mask"].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-                    mi = md & m_base
-                    n = int(mi.sum())
-                    if n >= 1500 and n > best_n:
-                        best_n = n
-                        best_m = mi
-                        src = f"SAM3({pname}:{d['score']:.2f})"
+                    mi = d["mask"] & roi
+                    if int(mi.sum()) >= 250:
+                        pts_i = np.column_stack([px[mi], py[mi]])
+                        cd = float(np.linalg.norm(np.median(pts_i, axis=0) - np.asarray(bolt_xy[:2])))
+                        if cd < 0.035 and float(d["score"]) > best_sc:
+                            best_sc = float(d["score"])
+                            best_m = mi
+                            src = f"RGB_SAM3({pname}:{best_sc:.2f})"
             if best_m is not None:
                 m = best_m
         except Exception:
             pass
 
-        pts = pts_w[m]
-        if len(pts) < 30:
-            print(f"WRIST_BOLT_INSPECT skip: too few pts ({len(pts)})", flush=True)
-            return bolt_xy.copy(), z_table + 0.0525, 0.0
-        cx = float(0.5 * (np.percentile(pts[:, 0], 3) + np.percentile(pts[:, 0], 97)))
-        cy = float(0.5 * (np.percentile(pts[:, 1], 3) + np.percentile(pts[:, 1], 97)))
-        z_top = float(np.clip(np.percentile(pts[:, 2], 97), z_table + 0.051, z_table + 0.056))
-        m_base_hex = valid & (dist < 0.032) & (pts_w[..., 2] > z_table + 0.008) & (pts_w[..., 2] < z_table + 0.022)
-        bolt_yaw = _fit_hex_angle(pts_w[m_base_hex, :2]) if np.sum(m_base_hex) >= 30 else 0.0
-        print(f"WRIST_BOLT_INSPECT ({alias}) src={src} n={len(pts)} xy={[round(cx,4), round(cy,4)]} z_top={round(z_top,4)} bolt_yaw_deg={round(np.rad2deg(bolt_yaw),1)}", flush=True)
-        return np.array([cx, cy], dtype=float), z_top, bolt_yaw
+        if m is None:
+            m_fg = ok & not_blk & (~wood) & (dist < 0.035)
+            u8 = cv2.morphologyEx((m_fg.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            n_cc, labs = cv2.connectedComponents(u8)
+            best_cc, best_n = None, 0
+            for cid in range(1, n_cc):
+                cm = labs == cid
+                cnt = int(cm.sum())
+                if cnt > best_n:
+                    best_n = cnt
+                    best_cc = cm
+            m = best_cc if (best_cc is not None and best_n >= 150) else m_fg
+
+        pts_xy = np.column_stack([px[m], py[m]])
+        if len(pts_xy) < 120:
+            print(f"WRIST_BOLT_INSPECT skip: too few pts ({len(pts_xy)})", flush=True)
+            return bolt_xy.copy(), z_bolt_top, 0.0
+        cx = float(0.5 * (np.percentile(pts_xy[:, 0], 2) + np.percentile(pts_xy[:, 0], 98)))
+        cy = float(0.5 * (np.percentile(pts_xy[:, 1], 2) + np.percentile(pts_xy[:, 1], 98)))
+        bolt_yaw = _fit_hex_angle(pts_xy)
+        print(f"WRIST_BOLT_INSPECT ({alias}) src={src} n={len(pts_xy)} xy={[round(cx,4), round(cy,4)]} z_top={round(z_bolt_top,4)} bolt_yaw_deg={round(np.rad2deg(bolt_yaw),1)}", flush=True)
+        return np.array([cx, cy], dtype=float), z_bolt_top, bolt_yaw
     except Exception as e:
         print(f"WRIST_BOLT_INSPECT err: {e}", flush=True)
-        return bolt_xy.copy(), z_table + 0.0525, 0.0
+        return bolt_xy.copy(), float(z_table) + 0.0525, 0.0
