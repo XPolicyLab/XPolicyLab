@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+export BETAHARNESS_PUBLIC_POLL=1
 
 bench_name=${1}
 task_name=${2}
@@ -23,7 +24,7 @@ yaml_file="${XPL_ROOT}/policy/${policy_name}/deploy.yml"
 
 echo "[CLIENT] policy=${policy_name}, task=${task_name}, server=${policy_server_ip}:${policy_server_port}"
 
-bash "${UTILS_DIR}/setup_env_client.sh" \
+exec bash "${UTILS_DIR}/setup_env_client.sh" \
     "${UTILS_DIR}" \
     "${yaml_file}" \
     "${eval_env_conda_env}" \

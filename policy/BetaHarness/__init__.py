@@ -1,8 +1,11 @@
-try:
-    from .deploy import *  # noqa: F401,F403 - what RoboDojo's client imports
-except ImportError:
-    pass
-try:
-    from .model import *  # noqa: F401,F403 - what XPolicyLab's policy server imports
-except ImportError:
-    pass
+"""The client imports deploy without needing a policy installation."""
+from .deploy import eval_one_episode, eval_one_episode_batch
+
+__all__ = ["Model", "eval_one_episode", "eval_one_episode_batch"]
+
+
+def __getattr__(name):
+    if name == "Model":
+        from .model import Model
+        return Model
+    raise AttributeError(name)

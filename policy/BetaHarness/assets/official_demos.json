@@ -1,0 +1,516 @@
+{
+  "repo": "datasets/RoboDojo-Benchmark/RoboDojo",
+  "revision": "7289160159f99f9a65d3dc56921b053e14676326",
+  "files": [
+    {
+      "path": "data/RoboDojo/arrange_largest_number/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1143961,
+      "sha256": "db8a30e4fe5d2ba43524d924918215fb4a6cd11acb7a71c4e01c4cadadf2f512"
+    },
+    {
+      "path": "data/RoboDojo/arrange_largest_number/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1936123,
+      "sha256": "2ad80ed61b951f891676d97157a8bf1c3259dc1b312460d544081dafb07dbda8"
+    },
+    {
+      "path": "data/RoboDojo/arrange_largest_number/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1938000,
+      "sha256": "45a9755414d311f18903aeae9eb0e8bcb562c1d426be3960271614799e534189"
+    },
+    {
+      "path": "data/RoboDojo/build_tower/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1426093,
+      "sha256": "c9b4bf14e55e9fe4c9c3c65fb0e642313f6c5107a8fc66d191dcb0295f947f00"
+    },
+    {
+      "path": "data/RoboDojo/build_tower/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 2645248,
+      "sha256": "d63cb7a6a2f0d8f170467a1b7ab3f70d2c5c0ac9f156e0b02e714803f2e0004b"
+    },
+    {
+      "path": "data/RoboDojo/build_tower/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 2598601,
+      "sha256": "07d33e7b0919d4618e703e360c77f1ee95f416d2bbbc4968a207eac0c7563857"
+    },
+    {
+      "path": "data/RoboDojo/classify_objects/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1435060,
+      "sha256": "c5bad890876d060febf9b6f154bdac3735fbb8f47432f65f43469fecb91bca8a"
+    },
+    {
+      "path": "data/RoboDojo/classify_objects/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 2376288,
+      "sha256": "f4662a3be84722f89effacd676ecd548994776e564b17b1d3fb0b065d1b25af7"
+    },
+    {
+      "path": "data/RoboDojo/classify_objects/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1911577,
+      "sha256": "c5e13c84d608a404f8c7cea517d70d5e5e22b66946a61bd23be287f3051cd143"
+    },
+    {
+      "path": "data/RoboDojo/cover_blocks/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1079553,
+      "sha256": "67580dbf46b98777d8407d8f14ff24e6efe0eebd5f8e6aa8122062f847a8b0f2"
+    },
+    {
+      "path": "data/RoboDojo/cover_blocks/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1367548,
+      "sha256": "399a08ae237d46785fa89f5ef8122a3155231f8763fc98bdc8a366e244d8ef9a"
+    },
+    {
+      "path": "data/RoboDojo/cover_blocks/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1497971,
+      "sha256": "9984f51791477a946bae2763d4ebd2c59a2cef65160eb2245583ac76e3211442"
+    },
+    {
+      "path": "data/RoboDojo/deposit_coin/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 325559,
+      "sha256": "8d86d3f5ac7247f99d3bfcc9d5342b3c62cfe723c37aba76aa6952f0da94541e"
+    },
+    {
+      "path": "data/RoboDojo/deposit_coin/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 542244,
+      "sha256": "4f9aff89731b99b0d9cc7744de9c76a028be774161c31fc4301279934d498de8"
+    },
+    {
+      "path": "data/RoboDojo/deposit_coin/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 697793,
+      "sha256": "5cdfa52c8f4a9f899cad1b351220ec0c093f132464baa0e951469dff1f6ab7cd"
+    },
+    {
+      "path": "data/RoboDojo/fasten_screws/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 2100141,
+      "sha256": "939eaeea3bc33761c48d2299f0883325386f4acc97e1661e5ce00f337e7d32c2"
+    },
+    {
+      "path": "data/RoboDojo/fasten_screws/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 3676788,
+      "sha256": "3a5fb33794efcfbf8b0b3b304ea569920e4bd8ec5da413c49331596f677e9f35"
+    },
+    {
+      "path": "data/RoboDojo/fasten_screws/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 5075284,
+      "sha256": "b346fbf754afe8e2a4c93b1a422eff6eae5bfbacbcb7bce5a0b4823abd704891"
+    },
+    {
+      "path": "data/RoboDojo/fill_egg_holder/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 845814,
+      "sha256": "b9350fab5ddc32de3e70898d3a1f7476ffe82470806604f9cf5d44213af8ca90"
+    },
+    {
+      "path": "data/RoboDojo/fill_egg_holder/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 233563,
+      "sha256": "6ed89f0f63aa0fbc2bb6cd16ac1453388448ed79f8d52d4370026779697d5333"
+    },
+    {
+      "path": "data/RoboDojo/fill_egg_holder/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 3829746,
+      "sha256": "8812b1acb8e07a452941125307118f5e4cd7651809f28241d480a08e78378987"
+    },
+    {
+      "path": "data/RoboDojo/fill_pen_holder/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1870474,
+      "sha256": "447ccec38cfcc56a3584a52c44a804dfc4c0bb266a0d1378256ff8f52eab474c"
+    },
+    {
+      "path": "data/RoboDojo/fill_pen_holder/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 2118195,
+      "sha256": "452f23b68465dcc1c4f6401c2796ab2c507744384268ca1410d91f0e1758076e"
+    },
+    {
+      "path": "data/RoboDojo/fill_pen_holder/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 3806382,
+      "sha256": "74874813287210fea21e8d63876464463a2cba19dbd1a7f27dac3cd4c76e5239"
+    },
+    {
+      "path": "data/RoboDojo/fold_clothes/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 773282,
+      "sha256": "ac00b730ef8411d759305e29fc385e482a560d5721064372c53eeb86ee539c20"
+    },
+    {
+      "path": "data/RoboDojo/fold_clothes/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 3745478,
+      "sha256": "dff016d02ebb58f5cccb7dec3f4aa50a2596ed1aadc7ecea40f57fd0ecfc1649"
+    },
+    {
+      "path": "data/RoboDojo/fold_clothes/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 3467110,
+      "sha256": "581976e32d86d9e03dd31c52ccfd6263b1ecacba5a65be536b97a270cdf0fe20"
+    },
+    {
+      "path": "data/RoboDojo/hang_mugs/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 821217,
+      "sha256": "a99de56234b9a5654c3c78cc3d22f1d269660fe460b0b1c40a36f78fc86d8e5e"
+    },
+    {
+      "path": "data/RoboDojo/hang_mugs/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1027207,
+      "sha256": "c3d8f76748abbd465b6df9ca2059b505ba8eca252c79948de2b9416128742330"
+    },
+    {
+      "path": "data/RoboDojo/hang_mugs/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1697257,
+      "sha256": "3a65bb2fb1f34cb081ece6b4fb104e7602e1585113a993db8c01eb7e27bd4309"
+    },
+    {
+      "path": "data/RoboDojo/imitate_sorting_sequence/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1985045,
+      "sha256": "338629876b5007d15b249298668195fce60a1dad4d904cc946ff997c70b5de2d"
+    },
+    {
+      "path": "data/RoboDojo/imitate_sorting_sequence/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 3244656,
+      "sha256": "3ad4a1a319f3087f620ef0d895de589769a3e52aee409d56dd0a39f5e0072609"
+    },
+    {
+      "path": "data/RoboDojo/imitate_sorting_sequence/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 2733875,
+      "sha256": "5442d2ab8ba91ae6f2b347a48883687f6549542a579f9e56e1577c233de3833a"
+    },
+    {
+      "path": "data/RoboDojo/insert_key/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 328654,
+      "sha256": "c9d854523db29a20c8a93d7d2b4c77605357cf28d2584be0063fb1a55c541511"
+    },
+    {
+      "path": "data/RoboDojo/insert_key/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 566769,
+      "sha256": "d825fb1df3221390802531468200de3a28d46d66e50628f75c1e493f2ed909e1"
+    },
+    {
+      "path": "data/RoboDojo/insert_key/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 626575,
+      "sha256": "18dac2e96f2758953e371836171bbc3daf04c09f3b15f39a0f550307c9715677"
+    },
+    {
+      "path": "data/RoboDojo/insert_tubes/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 614350,
+      "sha256": "47384d33de316fca8b268d75c4bd0165252013b5a60f51d5ce7ee53af7d94c3f"
+    },
+    {
+      "path": "data/RoboDojo/insert_tubes/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1272272,
+      "sha256": "5afaece95c351696914042c35fec369da48804aa9049166b719887226f3ac34b"
+    },
+    {
+      "path": "data/RoboDojo/insert_tubes/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 791525,
+      "sha256": "9001f20750b6539ef9e62355cd9d3d14e0c95481da75a3ca5163b9ece05c9851"
+    },
+    {
+      "path": "data/RoboDojo/make_kong/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 690031,
+      "sha256": "68f0a9ab65b821273ac3dc3a2a10b716506e4aed0dcd2f252d6c83e77a8883e8"
+    },
+    {
+      "path": "data/RoboDojo/make_kong/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1375007,
+      "sha256": "436e2d2431587cde5a92e88f77fbf010b47c75f2797ab00fac1106acc34dda7b"
+    },
+    {
+      "path": "data/RoboDojo/make_kong/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1141824,
+      "sha256": "ad1c404ed0f269fdb87b4302cf4ba095627dbcf01634482a0f5c0bb3c54ea06b"
+    },
+    {
+      "path": "data/RoboDojo/make_toast/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1309578,
+      "sha256": "61f0c7de50a7a7e818977ca9e4dbdd7c1d75b35f27c6958b1f41d0614c41b298"
+    },
+    {
+      "path": "data/RoboDojo/make_toast/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 2405337,
+      "sha256": "4aa3a403f4079f448e7c4bb5463544184b10a2b7c1b521b01333e37c1b420e40"
+    },
+    {
+      "path": "data/RoboDojo/make_toast/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 2031952,
+      "sha256": "c24e4fc9b2e9813e45690d2e7961c06b09b44594c099e8bd4056dd1c8d8bf1a7"
+    },
+    {
+      "path": "data/RoboDojo/match_and_pick_from_conveyor/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 376027,
+      "sha256": "79799445e8c9c9950040926685fd3d9a921a2de9b20dd3573cf69424b782702d"
+    },
+    {
+      "path": "data/RoboDojo/match_and_pick_from_conveyor/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 474771,
+      "sha256": "1d837b6961a5f275f2b34bdbfd158faea21440a325e089df11dedf4aec464b68"
+    },
+    {
+      "path": "data/RoboDojo/match_and_pick_from_conveyor/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 593061,
+      "sha256": "7a6fb84492c0e5298cdac1096ddb1c7f1c021c5c7edad360b96edd7f6756fa91"
+    },
+    {
+      "path": "data/RoboDojo/organize_table/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1304981,
+      "sha256": "3759aaf532e5c865c3b506de6c89780638189bdc49a4ffc6c47efb1a7174ff82"
+    },
+    {
+      "path": "data/RoboDojo/organize_table/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 2675424,
+      "sha256": "7a4cd846bc729edd3b2e4de87cb25c89d67f498e21d06a29f75d2f104330f75a"
+    },
+    {
+      "path": "data/RoboDojo/organize_table/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1783039,
+      "sha256": "d10d71c8b494c4d91746f5b8b13149de3dee5b36ecfbc6ffe7a317cc00c4cc94"
+    },
+    {
+      "path": "data/RoboDojo/pack_objects_into_box/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 2067114,
+      "sha256": "0d103e92ca277ac133144f34d5ae3f18f3cc8b280dfd2de20f91cc49a9e55988"
+    },
+    {
+      "path": "data/RoboDojo/pack_objects_into_box/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 2686402,
+      "sha256": "d3f14e71d187c3ad3f9f40e65fd6fe60864220b6e61327e5235f633597e7e1cd"
+    },
+    {
+      "path": "data/RoboDojo/pack_objects_into_box/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 3097138,
+      "sha256": "3b16076f81d346a7e63593f683c0a6099350b6ecd27bce1fa650f58885605a17"
+    },
+    {
+      "path": "data/RoboDojo/play_Xylophone/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 670933,
+      "sha256": "fabaa899e19fcbd46435b0e6746b35ff5d3e8e4bf4e84a255ea6175154248c0d"
+    },
+    {
+      "path": "data/RoboDojo/play_Xylophone/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1435965,
+      "sha256": "2b5a0ad9fc3c7dc48d83ecf4c3bfb6fbc832b1a5ce99890ee871c9ad73647156"
+    },
+    {
+      "path": "data/RoboDojo/play_Xylophone/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 963376,
+      "sha256": "bd2dc7ff7d64a8c2f84246752e75776de2cad1ef396147370db1cc663aa0ebfa"
+    },
+    {
+      "path": "data/RoboDojo/play_stacking_toy/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1510013,
+      "sha256": "901dc097288c20cde115ae7b6e6f85cb63b3345171ec0352c4c98319d790867b"
+    },
+    {
+      "path": "data/RoboDojo/play_stacking_toy/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 2144337,
+      "sha256": "f8247027f2667b02785001ac511aa069b7e0e0759ae9d80b16a8ac9eedb86331"
+    },
+    {
+      "path": "data/RoboDojo/play_stacking_toy/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 3070148,
+      "sha256": "6b6b0bda75ea3322d5d4da0fc83fa0ad232829f07f0fbdcaf6f5f818e0147032"
+    },
+    {
+      "path": "data/RoboDojo/play_tic_tac_toe/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1339436,
+      "sha256": "df213a7412a9e0b81455d730b7042a4c0df064fedffdcf8bba489a606d99e027"
+    },
+    {
+      "path": "data/RoboDojo/play_tic_tac_toe/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 2113490,
+      "sha256": "908231609aa5de084e2206e343d74c5d7cdd8c610f8dbbb9c1ff021df36d97f4"
+    },
+    {
+      "path": "data/RoboDojo/play_tic_tac_toe/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1703214,
+      "sha256": "a93e1b13a8acf424bc6073a35205484ec9f889184244fd3d56936c658777a283"
+    },
+    {
+      "path": "data/RoboDojo/plug_in_charger/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 356877,
+      "sha256": "3ba07be5a755e3ddb4d6b79bba38b001896f405d54ec79b72d966504645022e5"
+    },
+    {
+      "path": "data/RoboDojo/plug_in_charger/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 562781,
+      "sha256": "37d81d9faffd8fb146e0264c57f497748214e2f696a55b9a3f3b53e36a54d230"
+    },
+    {
+      "path": "data/RoboDojo/plug_in_charger/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 607045,
+      "sha256": "0505d7cfe5cecde2985bc831891858b1e75a40c81655214e0ddb434f0109d2e8"
+    },
+    {
+      "path": "data/RoboDojo/pour_balls_into_vase/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 701591,
+      "sha256": "2068c00d4be751575fb51535772590c85a5f43d00e45012cfb3665e8415f5835"
+    },
+    {
+      "path": "data/RoboDojo/pour_balls_into_vase/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1050518,
+      "sha256": "913d574d6d48a4b646e67a3fd9beaea670cc0ae60c7bdd08b8251c1c12d64640"
+    },
+    {
+      "path": "data/RoboDojo/pour_balls_into_vase/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 788197,
+      "sha256": "db3e44aea35b224ff4749373a447cd1bdf91545a02d0461145768a573193e7a6"
+    },
+    {
+      "path": "data/RoboDojo/pour_liquid_into_cup/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 281001,
+      "sha256": "b845b718b24af00232a0a1a591e0364f3260c9861c713a13d1ec9a3f288c2695"
+    },
+    {
+      "path": "data/RoboDojo/pour_liquid_into_cup/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 432017,
+      "sha256": "f877bb9242645d4746f6a7f4e76d22f129f87b13045b46f67c8b7edcd212bfb4"
+    },
+    {
+      "path": "data/RoboDojo/pour_liquid_into_cup/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 101126,
+      "sha256": "2d1f1c4f23a217ac3d1ecdd5e5ac8b432107f6e7ac73135c110fe4fd0ea80eed"
+    },
+    {
+      "path": "data/RoboDojo/press_by_number/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 674589,
+      "sha256": "5236180502175fea80e57ca8053ec22e4ac0b36da1e6d2756df023754f111f87"
+    },
+    {
+      "path": "data/RoboDojo/press_by_number/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1343891,
+      "sha256": "52295eb798dfe6a711c345c98497e9847cf41257e290ccf7c758c6a38e2f9d7f"
+    },
+    {
+      "path": "data/RoboDojo/press_by_number/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 871388,
+      "sha256": "79478dc46915a2f8b19fff070b502eb0ebaa75fb4c1d371566631893f87a2ea2"
+    },
+    {
+      "path": "data/RoboDojo/push_T/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 389803,
+      "sha256": "495693c91b46ad20f3e099b43d788fb20c038235216085e4e1be59f3ea8e9ae0"
+    },
+    {
+      "path": "data/RoboDojo/push_T/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 217177,
+      "sha256": "d1e9304602cae0e98f02419424e48a30b117ffb90cff8829291d5e6361c4a2f5"
+    },
+    {
+      "path": "data/RoboDojo/push_T/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1497239,
+      "sha256": "375b240278e8c888083a1f9c69f5e06dbe6ea8fe65753707fb14d1727f28ef21"
+    },
+    {
+      "path": "data/RoboDojo/put_bottles_into_dustbin/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 626987,
+      "sha256": "a7eb2b921c0ab73dfcf3d0d9a4b85c503bbd44aa4e7f8b4261a92e8432e50168"
+    },
+    {
+      "path": "data/RoboDojo/put_bottles_into_dustbin/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1568235,
+      "sha256": "314ca98059813802c0f9e66d3adecb2a2c98baf744318dbe235d1cd2cf47c407"
+    },
+    {
+      "path": "data/RoboDojo/put_bottles_into_dustbin/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 218918,
+      "sha256": "0ebdc30a56e4a87c90006f14a72ebc35531fbe771409d8a6510d581df5c5d26b"
+    },
+    {
+      "path": "data/RoboDojo/sort_nesting_dolls_by_size/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1479198,
+      "sha256": "47cb04e92db2911628bcf090095b1fc440b9d31314027675c046b1941dcf741a"
+    },
+    {
+      "path": "data/RoboDojo/sort_nesting_dolls_by_size/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 2041848,
+      "sha256": "f87d1c47f74dc3e807ebc728727251055ef70e353a2103ab8a7ddbbec8d37f48"
+    },
+    {
+      "path": "data/RoboDojo/sort_nesting_dolls_by_size/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 3121682,
+      "sha256": "76febc14bac97547789ea9f4526c08c39801ef313151de271a2e4105d44d1177"
+    },
+    {
+      "path": "data/RoboDojo/stack_blocks/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 523995,
+      "sha256": "2684fe09458ea41f31fd238547b619e1dba70485c7656f3d2033651a2a6345e2"
+    },
+    {
+      "path": "data/RoboDojo/stack_blocks/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 902622,
+      "sha256": "77d0eee9219f652747983485795ceab16c45046b46d6c23d7e39c4e81e044d4a"
+    },
+    {
+      "path": "data/RoboDojo/stack_blocks/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 587391,
+      "sha256": "6fcd455e80e19eb9008ebc07ca3b9cfbb0a1697a08478c10b855c20da83d28ce"
+    },
+    {
+      "path": "data/RoboDojo/stack_bowls/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 433850,
+      "sha256": "9b50169ac9c52e997ea06854c029e3c624e48a77963afb3d9fc18153f4e9aead"
+    },
+    {
+      "path": "data/RoboDojo/stack_bowls/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 563545,
+      "sha256": "54792772c438f729c12a3d1a0def97b2bda67d76bdac43773213b21dd54b1f59"
+    },
+    {
+      "path": "data/RoboDojo/stack_bowls/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 674614,
+      "sha256": "83079e8f54bc91578d6f9e99dbc5560014ca0333553ed811802267e30f750651"
+    },
+    {
+      "path": "data/RoboDojo/store_laptop_and_headphones/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1071478,
+      "sha256": "512c491203917abb967a9a4ebbbe5def8b3c6a163bf880dd57772acb48b9deed"
+    },
+    {
+      "path": "data/RoboDojo/store_laptop_and_headphones/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1898792,
+      "sha256": "87dc936f312a4d75491a7451bc43eceb2b135b83cf5aba381468d0dd68a502d4"
+    },
+    {
+      "path": "data/RoboDojo/store_laptop_and_headphones/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1644009,
+      "sha256": "2cad3dd4753ba53894003e7fba9bbb4b2a74092820b9df71db564a4fdfe3cf51"
+    },
+    {
+      "path": "data/RoboDojo/swap_T/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 599739,
+      "sha256": "80c65e1b188d5385bb0892799ff97776acf2f13948d138d5ac6eaa387fd773b3"
+    },
+    {
+      "path": "data/RoboDojo/swap_T/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 832308,
+      "sha256": "8f4647883be3c7c5ef4bb5bcf5e78a4c72c52fa0948e75495691c9ff8ab0009d"
+    },
+    {
+      "path": "data/RoboDojo/swap_T/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 823077,
+      "sha256": "663a2ea827a1257436d9c0318824781839bba56d219f5e3f004c0b7814323b0f"
+    },
+    {
+      "path": "data/RoboDojo/swap_blocks/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 758726,
+      "sha256": "45a68e2efc9ff153e5ab849c155561c6ae81186dd81da17295092a4227bfdfbb"
+    },
+    {
+      "path": "data/RoboDojo/swap_blocks/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1006556,
+      "sha256": "65e479daa1b949a3d12f1c70376e80a09cb7c068ad7cce6d0974da3a6def5d40"
+    },
+    {
+      "path": "data/RoboDojo/swap_blocks/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1541686,
+      "sha256": "86b0fdae2c04cb12ef1a7cb9673df28ee9d1fba3e43c4fc53f65003e753ab409"
+    },
+    {
+      "path": "data/RoboDojo/sweep_blocks/arx_x5/preview_video/episode_0000000_cam_head.mp4",
+      "bytes": 1156003,
+      "sha256": "233a6c1143f494f706a95baed13f7ba52d2239eb80efe55cd67e1d9ac7ae6fb8"
+    },
+    {
+      "path": "data/RoboDojo/sweep_blocks/arx_x5/preview_video/episode_0000000_cam_left_wrist.mp4",
+      "bytes": 1965125,
+      "sha256": "3bb370c91e33448e8cdfb5a7da25c21ec8ea3a2d4292078696c980b203150a3e"
+    },
+    {
+      "path": "data/RoboDojo/sweep_blocks/arx_x5/preview_video/episode_0000000_cam_right_wrist.mp4",
+      "bytes": 1741489,
+      "sha256": "28b03000b042abe60b277720308bdff6f12aa26bcef889eef7b107db1e1350fc"
+    }
+  ]
+}

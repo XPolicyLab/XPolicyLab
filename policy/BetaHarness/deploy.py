@@ -1,176 +1,134 @@
-"""RoboDojo client for the bound staged profile and native episode termination."""
+"""Non-batched standard callback. Local counts describe synchronous returns only."""
 from __future__ import annotations
 
-import math
+from functools import lru_cache
+from types import MappingProxyType
+import json
 import os
-from numbers import Integral
-from typing import Any
+import time
+import numpy as np
 
 
-class UnscoredBatchStop(SystemExit):
-    """Nonzero CLI exit; RoboDojo main catches ordinary Exceptions and advances the seed."""
+SIDES = ("left", "right")
+CAMERAS = ("cam_head", "cam_left_wrist", "cam_right_wrist")
 
 
-def _staged_picture_lag():
-    """Recognize the two RoboDojo capture implementations; other clients supply no evidence."""
-    from importlib import import_module
+@lru_cache(maxsize=1)
+def joint_widths():
+    """Read the public embodiment schema in each environment on first use."""
+    from XPolicyLab.utils.process_data import get_robot_action_dim_info, get_robot_state_schema
+    return MappingProxyType(get_robot_state_schema("joint", get_robot_action_dim_info("arx_x5")))
+
+
+def _array(vector, width):
+    a = np.asarray(vector)
+    if a.shape != (width,) or a.dtype.kind not in "iuf" or not np.isfinite(a).all():
+        raise ValueError("invalid public joint vector")
+    return a.copy()
+
+
+def _camera_matrices(source):
+    """Keep only matching public matrices. Image shape is known after framework decoding."""
     try:
-        import_module("env.camera_manager")
-    except Exception:  # An unavailable client cannot identify its capture contract.
-        return None
+        supplied = [k for k in ("extrinsic_matrix", "extrinsics_matrix") if k in source]
+        if "intrinsic_matrix" not in source or not supplied:
+            return {}
+        data = {}
+        for key in ("intrinsic_matrix", *supplied):
+            matrix = np.asarray(source[key])
+            width = 3 if key == "intrinsic_matrix" else 4
+            if (matrix.shape != (width, width) or matrix.dtype.kind not in "fiu"
+                    or not np.isfinite(matrix).all()):
+                return {}
+            data[key] = matrix.copy()
+        if len(supplied) == 2 and not np.array_equal(data[supplied[0]], data[supplied[1]]):
+            return {}
+        return data
+    except (ValueError, TypeError, OverflowError):
+        return {}
+
+
+def public_frame(raw):
+    """Filter before RPC, and repeat on the model side for standard external clients."""
+    extra = raw.get("extra_info") or {}
+    # Official Debug supplies only a synthetic language placeholder. During
+    # evaluation, require the Detail Description and never combine prompt sources.
+    description = extra.get("detailed_instruction")
+    if "detailed_instruction" not in extra and os.getenv("EVAL_ENV_TYPE") == "debug":
+        description = raw.get("instruction")
+    if not isinstance(description, str) or not description.strip():
+        raise ValueError("a non-empty public instruction is required")
+    src = raw["state"]
+    state = {name: _array(src[name], width) for name, width in joint_widths().items()}
+    for side in SIDES:
+        key = side + "_ee_pose"
+        if src.get(key) is not None:
+            state[key] = _array(src[key], 7)
+    vision = {}
+    for name in CAMERAS:
+        camera = raw["vision"].get(name)
+        if camera is None:
+            continue
+        rgb = camera["color"]
+        if isinstance(rgb, (bytes, bytearray)):
+            # Only the official server decodes an encoded RGB image.
+            image = bytes(rgb)
+        else:
+            image = np.asarray(rgb)
+            if image.dtype != np.uint8 or not (image.ndim == 1 or
+                                                (image.ndim == 3 and image.shape[-1] == 3)):
+                raise ValueError("invalid public image")
+            image = image.copy()
+        vision[name] = {"color": image, **_camera_matrices(camera)}
+    return {"extra_info": {"detailed_instruction": description}, "state": state, "vision": vision}
+
+
+def checked(action):
+    if not isinstance(action, dict) or action.keys() != joint_widths().keys():
+        raise ValueError("one complete joint action required")
+    out = {name: _array(action[name], width) for name, width in joint_widths().items()}
+    if any(not 0 <= out[a + "_ee_joint_state"][0] <= 1 for a in SIDES):
+        raise ValueError("invalid normalized opening")
+    return out
+
+
+def _build_hold_action(obs, last):
+    return checked({name: (last[name] if last is not None and "_ee_joint_" in name
+                            else obs["state"][name]) for name in joint_widths()})
+
+
+def eval_one_episode(TASK_ENV, model_client):
+    """The framework starts the episode. Retire its worker on every exit."""
+    from XPolicyLab.utils.action_chunks import validate_action_chunk
+    sent = pending = 0
+    model_client.call(func_name="reset")
     try:
-        import_module("env.camera_manager.capture.render_sync")
-    except ModuleNotFoundError as exc:
-        if exc.name in {"env.camera_manager.capture", "env.camera_manager.capture.render_sync"}:
-            return 1
-        return None
-    except Exception:  # Broken optional dependencies do not establish a frame age.
-        return None
-    return 0
-
-
-def _native_count(task_env, env_idx=0):
-    taken = getattr(task_env, "take_action_cnt", None)
-    try:
-        count = taken[env_idx]
-    except (TypeError, IndexError, KeyError):
-        count = getattr(task_env, "episode_step", None)
-    if isinstance(count, Integral) and not isinstance(count, bool) and count >= 0:
-        return int(count)
-    return None
-
-
-def _waiting(actions: Any) -> bool:
-    return (
-        isinstance(actions, (list, tuple))
-        and len(actions) == 1
-        and isinstance(actions[0], dict)
-        and actions[0].get("betaharness") == "wait"
-    )
-
-
-def _build_hold_action(obs, last_action):
-    """Hold measured arm joints and preserve the last commanded gripper openings."""
-    import numpy as np
-
-    def vector(source, key, size):
-        values = np.asarray(source[key])
-        if values.shape != (size,) or values.dtype.kind not in "iuf":
-            raise ValueError(f"Expected {size} numeric joint values in {key}")
-        result = [float(value) for value in values]
-        if not all(math.isfinite(value) for value in result):
-            raise ValueError(f"Non-finite joint value in {key}")
-        return result
-
-    state = obs["state"]
-    hold = {}
-    for side in ("left", "right"):
-        arm = f"{side}_arm_joint_state"
-        gripper = f"{side}_ee_joint_state"
-        hold[arm] = vector(state, arm, 6)
-        measured_grip = vector(state, gripper, 1)
-        hold[gripper] = measured_grip if last_action is None else vector(last_action, gripper, 1)
-    return hold
-
-
-def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
-    if os.environ.get("BETAHARNESS_ALLOCATOR_TOKEN"):
-        from .episode_client import run_pair
-        return run_pair(TASK_ENV, model_client, _run_episode)
-    return _run_episode(TASK_ENV, model_client, os.environ.get("BETAHARNESS_EPISODE_BINDING"))
-
-
-def _run_episode(TASK_ENV: Any, model_client: Any, binding: str | None, *, picture_lag=None) -> None:
-    if not binding:
-        raise UnscoredBatchStop("Unscored batch: dedicated episode binding required")
-    packet = {"binding": binding}
-
-    def watchdog_retired(error):
-        call_failed = type(error) is RuntimeError or getattr(error, "code", None) == "call_failed"
-        if not call_failed or str(error) != "episode binding has retired":
-            return False
-        receipt = model_client.call(func_name="staged_retirement", obs=packet)
-        if not isinstance(receipt, dict) or receipt.get("closed") is not True:
-            return False
-        if receipt.get("reason") == "worker_failed":
-            raise UnscoredBatchStop("Unscored batch: episode worker failed and retired") from error
-        return receipt.get("reason") == "timeout"
-
-    native_terminal = False
-    timeout_verified = False
-    request_finish = False
-    finish_retired = False
-    last_obs = None
-    last_action = None
-    try:
-        model_client.call(func_name="staged_begin", obs=dict(packet, step=_native_count(TASK_ENV)))
-        try:
-            if picture_lag is None:
-                picture_lag = _staged_picture_lag()
+        while not TASK_ENV.is_episode_end():
+            frame = public_frame(TASK_ENV.get_obs())
+            model_client.call(func_name="update_obs", obs=frame)
+            started = time.monotonic()
             while True:
-                native_terminal = bool(TASK_ENV.is_episode_end())
-                if native_terminal:
+                requested = time.monotonic()
+                batch = model_client.call(func_name="get_action")
+                if not (isinstance(batch, list) and not batch and os.getenv("BETAHARNESS_PUBLIC_POLL", "1") == "1"):
                     break
-                last_obs = dict(TASK_ENV.get_obs(), binding=binding)
-                last_obs["additional_info"] = {
-                    "betaharness": {"step": _native_count(TASK_ENV), "pictures_behind": picture_lag}
-                }
-                try:
-                    model_client.call(func_name="update_obs", obs=last_obs)
-                    actions = model_client.call(func_name="staged_poll", obs=packet)
-                    while _waiting(actions):
-                        actions = model_client.call(func_name="staged_poll", obs=packet)
-                except Exception as exc:
-                    if not watchdog_retired(exc):
-                        raise
-                    timeout_verified = True
-                    actions = []
-                if not actions:
-                    native_terminal = bool(TASK_ENV.is_episode_end())
-                    request_finish = not native_terminal and not timeout_verified
-                    break
-                for action in actions:
-                    TASK_ENV.take_action(action)
-                    last_action = action
-                    native_terminal = bool(TASK_ENV.is_episode_end())
-                    if native_terminal:
-                        break
-                if native_terminal:
-                    break
-        finally:
-            if not timeout_verified:
-                try:
-                    ack = model_client.call(func_name="staged_end", obs=dict(
-                        packet, step=_native_count(TASK_ENV), native_terminal=native_terminal,
-                        accept_policy_finish=request_finish))
-                    finish_retired = (request_finish and ack == {"closed": True, "reason": "policy_finished"}
-                                      and ack["closed"] is True)
-                    if ack is not True and not finish_retired:
-                        raise RuntimeError("episode retirement unconfirmed")
-                except Exception as exc:
-                    if not watchdog_retired(exc):
-                        raise
-                    timeout_verified = True
-        if finish_retired:
-            native_terminal = bool(TASK_ENV.is_episode_end())
-            if not native_terminal:
-                hold_action = _build_hold_action(last_obs, last_action)
-                while not native_terminal:
-                    TASK_ENV.take_action(hold_action)
-                    native_terminal = bool(TASK_ENV.is_episode_end())
-    except Exception as exc:
-        raise UnscoredBatchStop("Unscored batch: bound client, retirement or native actuation failed") from exc
-    if timeout_verified:
-        raise UnscoredBatchStop("Unscored batch: watchdog timed out and retired")
-    if not native_terminal:
-        raise UnscoredBatchStop("Unscored batch: policy stopped without a confirmed native terminal")
+                if time.monotonic() - requested < 45 or time.monotonic() - started >= 3000:
+                    raise RuntimeError("invalid pending response")
+                print("[BetaHarness] waiting for the current action", flush=True)
+            if not isinstance(batch, list) or len(batch) != 1:
+                raise RuntimeError("expected one atomic action")
+            validate_action_chunk(batch, TASK_ENV)
+            action = checked(batch[0])
+            pending = 1
+            ack = TASK_ENV.take_action(action)
+            if isinstance(ack, (bool, np.bool_)) and not ack:
+                raise RuntimeError("action rejected")
+            sent += 1
+            pending = 0
+    finally:
+        print("[BetaHarness] " + json.dumps({"returned": sent, "unconfirmed": pending}), flush=True)
+        model_client.call(func_name="reset")
 
 
-def eval_one_episode_batch(TASK_ENV: Any, model_client: Any) -> None:
-    num_envs = int(getattr(TASK_ENV, "num_envs", 1) or 1)
-    if num_envs > 1:
-        raise UnscoredBatchStop(
-            f"RoboDojo started {num_envs} environments; BetaHarness drives one conversation per "
-            "environment.  Keep eval_batch: false in deploy.yml."
-        )
-    eval_one_episode(TASK_ENV, model_client)
+def eval_one_episode_batch(TASK_ENV, model_client):
+    raise NotImplementedError("single environment only")

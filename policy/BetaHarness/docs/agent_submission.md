@@ -1,89 +1,43 @@
-# BetaHarness: Notes for the RoboDojo Agent Track Review
+# BetaHarness · Agent Track Disclosure
 
-This document summarizes the architectural, operational, and disclosure items requested by **Section 7 of the RoboDojo Agent Track Rules** (and the Evaluation Protocol): the fixed harness, tool and memory boundaries, task-conditioned text sources, general-purpose capability inventory, external foundation model configuration, and development-history disclosure.
+**Release candidate:** Clean-Verify (`RoboDojo / arx_x5 / joint`), evaluation-only single-environment XPolicyLab adapter. No official leaderboard score is claimed for local studies; see the [development and evaluation log](development_log.md) for version history and local evaluation records.
 
-Release `0.2.1rc7` · executable source `0c3d8d5d6fd3719f876ea0d961953f4582d840da` · wheel SHA-256 `3247fcd02f056c7be305c3b0d52f3fbae25ca2cf31f2ed01d38903d40f8b71f8`. The final packaging commit is recorded below in the submission ZIP.
+## Observation and execution boundaries
 
----
+1. **Public XPolicyLab entry:** XPolicyLab launches BetaHarness for `RoboDojo / arx_x5 / joint` and supplies robot action dimensions through `XPolicyLab.utils.process_data`. The public task name is used solely to locate that task's official published preview videos. No seed, task name, layout identifier, score, or prior-episode log enters any model prompt.
+2. **Permitted runtime inputs:** The client sends the official `detailed_instruction`, three public RGB camera streams, dual 6-joint arm states, two normalized gripper openings, and optional public end-effector poses/calibration. The actor receives the official detail text; the independent finish reviewer strips any `## Scoring` section. XPolicyLab decodes encoded observations on the policy server. Only synthetic `EVAL_ENV_TYPE=debug` falls back to its placeholder `instruction` when `detailed_instruction` is absent.
+3. **Per-episode isolation:** Each episode runs in a fresh Linux worker process with a temporary workspace, a restricted Python cell namespace scoped strictly to that episode, a local action channel, a private evidence link, and per-episode CLI state. The actor receives one fixed general field guide (`fieldguide/x5.md`), the API specification, the current episode instruction, initial views, and current-episode receipts/observations. The initial views stay fixed, and each tool receipt retains its own public state snapshot. The actor replaces the oldest intermediate images in batches as needed to fit the request budget. Its cache key expires on reset. Web search, arbitrary client RPC, dynamic external tools, and cross-episode memory imports are outside the policy interface.
+4. **Action contract:** The actor exposes only `python` and `finish`. Every proposed joint command is one complete four-vector target validated against the environment schema and checked for exact dimensions, finite real values, and `[0, 1]` gripper bounds before `TASK_ENV.take_action(action)`. Pending wait responses never call `take_action`. Neither a worker finish nor a review verdict invokes any evaluator or scoring API.
+5. **Termination and reset:** After an accepted explicit finish, the worker retires and the adapter emits stationary joint holds (measured arm joints plus last gripper targets) until native host termination. Native stops during motion never trigger a retrospective review. `reset()` retires the worker, clears per-episode memory and temporary histories, and keeps diagnostic logs outside model context. Public environment calls are strictly limited to `get_obs`, `take_action`, and `is_episode_end`.
 
-## 1. System Overview in One Page
+## General capability inventory
 
-BetaHarness is a single, fixed, task-agnostic Python-executing robot agent for RoboDojo (`arx_x5`, `joint` actions, RGB-only observations). One dedicated policy server process and one isolated episode worker serve exactly one evaluation episode, starting from fresh Python and model memory.
+| Capability | Inputs and behavior | Scope limits |
+|---|---|---|
+| Observation & episode memory | Public RGB, joint/FK estimates, episode-local observation archive, numerical/image helpers in a restricted Python cell | No external perception service, VLA, training, persistent task notebook, or task-routed prompts. |
+| `BaseCtrlExec` | Dual ARX X5 FK/IK, joint/Cartesian interpolation, normalized gripper commands, bounded endpoint settling, explicit hold, and interpolated home | Commands specify intended targets; gripper command echo does not certify object grasp. |
+| `3D Preview v2` | Static robot CAD overlay and nominal swept clearance against user-specified boxes and the opposite arm (optional attached load). `preview_trajectory` creates an episode-local handle; `execute_preview` executes that plan. | Kinematic preview only (no physics rollout); unknown obstacles, depth, contact, object motion, and self-arm collisions are not certified. |
+| Official reference (`inspect_demo`) | Goal comparison and phase strip constructed after episode start from the task's three official preview MP4s. | Different layout from the test episode; coordinates, actions, and trajectories are never copied. Absent or invalid media falls back to current-episode views. |
+| Finish verification (`Verify v2.2`) | Independent zero-history visual review of `finish(status="success")` using public RGB, release history, optional bounded `view_history` lookups, and official demo panels. | No actuator access, no access to actor scratch notes or evaluator state. Any rework requires a new actor decision. |
 
-```text
-RoboDojo EvalEnv (single env, eval_batch=false)
-   │  get_obs() [RGB + joint state + detailed_instruction]
-   │  take_action(joint_target) / is_episode_end()
-   ▼
-policy/BetaHarness/deploy.py                (evaluator-side client loop; zero reward/success access)
-   │  WebSocket (per-episode authenticated binding via episode_launcher.py)
-   ▼
-policy/BetaHarness/model.py                 (StagedAdapter + observation projection)
-   │  filters depth; enforces public RGB + joint schema; no simulator GT
-   ▼
-episode_worker                              (isolated subprocess per episode)
-   ├─ staged_runtime.py                     (GPT-6.2 Astra via Codex CLI or OpenAI-compatible API)
-   ├─ staged_context.py / staged_history.py (episode-local plan, phase, notes, image freshness)
-   ├─ staged_cells.py / tool_protocol.py    (persistent episode-local Python session + finish tool)
-   ├─ fieldguide/x5.md                      (single resident task-agnostic operating guide)
-   ├─ x5_adapter.py + robodojo_kinematics.py(ARX X5 FK/IK, Cartesian line/auto planner, gripper)
-   └─ trajectory_preview.py                 (read-only yellow-outline preview with agent-supplied 3D boxes)
-```
+All capabilities are task-general and fixed at package build time. No external perception services, VLA checkpoints, per-task solvers, or cross-episode adaptation modules are included in this release. See [sources.md](sources.md) for bundled wheel paths.
 
-### Episode Execution Flow
-1. **Observation projection (`staged_adapter.py::project`):** Extracts only `obs["extra_info"]["detailed_instruction"]`, 3 public RGB camera views (`cam_head`, `cam_left_wrist`, `cam_right_wrist`), and proprioceptive joint states (`left/right_arm_joint_state`, `left/right_ee_joint_state`). Simulator depth and any privileged fields are excluded.
-2. **Staged planning and execution:** On each turn, the model runs numerical Python code in an episode-local persistent session (`python` tool) to inspect images, update its episode-local plan/phase/notes, optionally preview a planned trajectory against its own visually estimated 3D obstacle boxes, and execute robot primitives that emit standard `arx_x5` joint targets.
-3. **Episode termination (Section 6 compliant):**
-   - If RoboDojo naturally terminates (`TASK_ENV.is_episode_end() == True`), the worker retires cleanly and the episode ends immediately.
-   - If the runtime accepts `finish(status, summary)` before native termination, the model worker retires immediately (zero further LLM calls) and `deploy.py` sends stationary hold actions (current measured arm joints + last commanded gripper values) via `TASK_ENV.take_action()` until `TASK_ENV.is_episode_end()` becomes `True`. `deploy.py` never accesses `reward_manager`, `env.success`, `env.end_flag`, or `final_check`.
+## Official demonstration media and episode timeline
 
----
+- Official preview videos are pinned by path, byte length, and SHA-256 in [assets/official_demos.json](../assets/official_demos.json) (dataset revision `7289160159f99f9a65d3dc56921b053e14676326`).
+- At service start, `example_folder` strips any published `_random` suffix and resolves `<entry>/arx_x5/preview_video/episode_0000000_cam_{head,left_wrist,right_wrist}.mp4` from the configured read-only official media directory. Only regular non-symlink MP4 files matching the expected names and ISO-BMFF container checks are read; `.parquet`/`.hdf5` trajectory data are never read, and no task-specific policy is selected.
+- An episode-local ring buffer of release and withdrawal frames supplies up to six recent public views. During finish verification, the reviewer sees the public event timeline and panels and may request earlier original RGB captures from the current episode via `view_history`. Each review starts with an empty context.
 
-## 2. Task-Conditioned Input and General-Purpose Boundary
+## Finish review safeguards
 
-| Boundary | Implementation in BetaHarness |
-| --- | --- |
-| **Only task-conditioned text** | `obs["extra_info"]["detailed_instruction"]` supplied by the official evaluator for the current episode. |
-| **System / operating prompt** | Single fixed resident guide `src/betaharness/fieldguide/x5.md` (SHA-256 `a4d8c04cd9fe994a444abd70dec877f7d34d5e7231a296b4e934acb161a8f29e`), loaded identically for all tasks. |
-| **Task-name routing** | **None.** No module in `src/betaharness/` branches on `task_name`, selects per-task prompts/tools/controllers, or loads task-specific notes/recipes. |
-| **Checker / scoring details** | **None.** No hidden tolerances, return-to-origin thresholds, gripper-opening cutoffs, or reward formulas are included in `x5.md` or prompts. |
-| **Cross-episode memory** | **None.** Every episode spawns a fresh server, fresh worker process, fresh Python namespace, and fresh model context. No episode writes to any shared knowledge store. |
-| **Privileged assets / GT** | **None.** No `.usdz`/CAD task object assets, simulator depth, or oracle object poses are read at runtime. |
+- Only `finish(status="success", ...)` triggers review; failed or stuck exits are released immediately.
+- Review is capped at **2 requests per episode**, with a **120-second** outer deadline per request (~2 s reserved for relay completion) and a **90-second** remaining-episode guard. A third success claim is released directly (`hard_release`). Service errors, malformed outputs, or insufficient budget fail open and are logged without blocking native termination.
+- The reviewer may request at most 2 `view_history` calls and 4 images total; the wheel verifies returned PNG SHA-256 digests and validates frame citations against delivered frames. No provider-native tools, shell, or actuator controls are exposed to the reviewer.
+- When an official demo is available, the structured verdict includes explicit signed-landmark alignment. Rejection requires a linked instruction clause, a concrete supported defect, persistence evidence, a feasible repair, a recheck target, and confidence `>= 0.70`. Temporal or occluded clauses may remain unresolved; summary counts are documented in [development_log.md](development_log.md).
 
----
+## Models, dependencies, runtime budget, and credentials
 
-## 3. General-Purpose Tool and Skill Inventory
-
-All tasks share the exact same 2 MCP tools and `robo` API surface:
-
-1. **`python` tool (`staged_cells.py`, `tool_protocol.py`):** Persistent episode-local numerical Python session (`robo`, `np`, `math`, `time`) with episode-local plan/phase/note tracking (`staged_context.py`).
-2. **`finish` tool (`tool_protocol.py`):** Explicit model stop signal (`status` in `{"success", "failure", "stuck"}`, `summary`). A success claim can receive a fixed verification reminder. An accepted finish retires the worker and starts stationary hold-to-native-end in `deploy.py`.
-3. **General-purpose `robo` primitives (`x5_adapter.py`, `hosts/robodojo_kinematics.py`, `trajectory_preview.py`):**
-   - Observation & kinematics: `robo.task`, `robo.state()`, `robo.tcp_pose(arm)`, `robo.image(camera)`, `robo.back_project(...)`, optional `robo.locate(...)` (when external SAM3 service is enabled; disabled in base config).
-   - Motion & gripping: `robo.move_to(xyz, arm, gripper, pitch, yaw, roll, path)`, `robo.set_gripper(arm, direction, opening)`, `robo.home(arm)`, `robo.joints(...)`.
-   - Read-only trajectory preview: `robo.preview_trajectory(...)` (renders yellow arm outlines against agent-estimated 3D obstacle boxes and payload extent) and `robo.execute_preview(plan_id)` (executes the exact previewed waypoint sequence).
-
----
-
-## 4. External Foundation Model and Deployment Configuration
-
-- **Model:** `gpt-6.2-astra` (OpenAI), `reasoning_effort = "medium"`, `service_tier = "ordinary"`.
-- **Open-Source Artifact Exception (Section 7):** `gpt-6.2-astra` is a third-party closed-source foundation model accessed via API/CLI; all team-authored harness, prompt (`x5.md`), kinematics, preview, and adapter code are included in full.
-- **Model Access Options:**
-  1. **Codex CLI transport (used in 50-layout local run):** `BETAHARNESS_CODEX_BIN` pointing to checksum-verified `rust-v0.167.0` binary + evaluator-configured credentials.
-  2. **OpenAI-compatible HTTP endpoint (supported by runtime):** Configured via `BETAHARNESS_BASE_URL` and `BETAHARNESS_API_KEY_ENV` (`runtime: openai` in `deploy.yml`).
-  - No API keys or account credentials are committed anywhere in this repository.
-- **Deployment Mode & Concurrency:**
-  - Qualified entry: same-host `eval.sh` (`eval_batch: false`, 1 environment per bound policy process, 3,000 s episode budget).
-  - Compatible with RoboDojo's default concurrency schedule (`3 × 8 × 1`) subject to model API rate limits; please confirm preferred model transport (OpenAI-compatible API vs. Codex CLI) and concurrency with the submitting team prior to evaluation.
-- **Eval-Only Exception:** BetaHarness has no local neural policy training or dataset conversion stage. `process_data.sh` and `train.sh` explicitly report that training is inapplicable; there are no unreleased training weights or checkpoints.
-
----
-
-## 5. Development Log & Technical Report Plan
-
-- **Development and Evaluation Log:** Version history, upstream attribution (`PyRUA-Lean` / `RPent`, Apache-2.0), verification receipts, and aggregate local evaluation records for the frozen source snapshot (`57dbfb4b`) are documented in [`development_log.md`](development_log.md) and [`local_seed0_summarize.md`](local_seed0_summarize.md). All runtime artifacts are frozen and task-agnostic.
-- **Technical Report Plan:** A technical report detailing BetaHarness's staged context management, trajectory-preview commitment, and empirical analysis across 34 RoboDojo tasks is scheduled for public release by **December 28, 2026**.
-- **Contact:** Xibei Chen (`chengpeip` / BetaHarness Team) · `xibeichen@u.nus.edu`
-
-Packaged Git revision: `3e539301ad18d19253109f997d6eae19d216c255`.
+- **Hosted model profile:** Both actor and reviewer use `gpt-6.3-astra` with `reasoning_effort: high` and default/standard service tier through an operator-authorized OpenAI-compatible streaming Responses endpoint (`store=false`). Temperature and sampling parameters are not overridden, and there is no fallback model. Because `gpt-6.3-astra` is a hosted model alias without a downloadable weight hash, per-episode diagnostics log timestamps, configured model/effort, and the returned model name and optional system fingerprint in `upstream.jsonl`. Changes raise a diagnostic warning without interrupting the episode.
+- **Transports:** The actor uses the hash-verified Codex CLI (`0.167.0`), an episode-scoped local tool server, and a loopback Responses projection supporting namespaced functions, streaming SSE, PNG inputs, and reasoning items. The reviewer uses direct HTTPS streaming (`review_gateway.py`) with strict JSON schemas, zero tools, and fresh per-review context.
+- **Runtime budget and concurrency:** Each policy worker has a 3,000-second wall-clock budget while native host step and end conditions remain authoritative. Parallel evaluation runs one isolated single-environment policy server per environment. Based on the local 34-task study mean wall time (842.7 s/episode), standard official concurrency (`3 × 8 × 1 = 24` environments) completes ~1,700 episodes in ~16.6 hours and ~2,300 episodes in ~22.4 hours, well inside the 72-hour official evaluation window.
+- **Secrets and cleanliness:** No API keys, CLI credential stores, team accounts, model weights, simulator binaries, demonstration media, or private paths are bundled in this repository. Operators supply `BETAHARNESS_BASE_URL` and the key environment variable (`BETAHARNESS_API_KEY_ENV`) strictly on the policy host per [README.md](../README.md).

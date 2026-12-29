@@ -1,5 +1,15 @@
 BetaHarness
 
+The bundled wheel contains an X5 kinematic representation and a simplified
+rendering mesh derived from the published X5A robot description and link
+geometry. The upstream dataset card identifies Apache-2.0 at revision
+7289160159f99f9a65d3dc56921b053e14676326, RoboDojo-Benchmark/RoboDojo,
+https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo/tree/7289160159f99f9a65d3dc56921b053e14676326/Assets/Robots/x5
+Modifications include local-frame transforms, compact mesh conversion and
+simplification for rendering. No video clips or simulator assets beyond
+the robot representation are distributed in the policy. See docs/sources.md
+for scope and licensed upstream dependencies.
+
 BetaHarness builds on PyRUA-Lean and includes the following upstream notices. Paths in the original notice refer to the upstream source tree.
 
 PyRUA-Lean

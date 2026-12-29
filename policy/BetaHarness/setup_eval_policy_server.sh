@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+export BETAHARNESS_PUBLIC_POLL=1
+umask 077
 
 bench_name=${1}
 task_name=${2}
@@ -22,12 +24,12 @@ yaml_file="${XPL_ROOT}/policy/${policy_name}/deploy.yml"
 
 echo "[SERVER] policy=${policy_name}, task=${task_name}, policy_server_port=${policy_server_port}"
 
-source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate "${policy_conda_env}"
-
-# SAM3's checkpoint: where download_assets.sh puts it, unless the caller names another.
-if [[ -z "${SAM3_CHECKPOINT_PATH:-}" && -f "${SCRIPT_DIR}/checkpoints/sam3.pt" ]]; then
-    export SAM3_CHECKPOINT_PATH="${SCRIPT_DIR}/checkpoints/sam3.pt"
+if [[ "${policy_conda_env}" == /* && -x "${policy_conda_env}" && -f "${policy_conda_env}" ]]; then
+    policy_python="${policy_conda_env}"
+else
+    source "$(conda info --base)/etc/profile.d/conda.sh"
+    conda activate "${policy_conda_env}"
+    policy_python="$(command -v python)"
 fi
 
 # BENCH_ROOT on the path: `XPolicyLab.policy.BetaHarness` resolves whether or not XPolicyLab
@@ -35,9 +37,9 @@ fi
 exec env \
     PYTHONUNBUFFERED=1 \
     PYTHONWARNINGS=ignore::UserWarning \
-    PYTHONPATH="${BENCH_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
+    PYTHONPATH="${XPL_ROOT}:${BENCH_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
     CUDA_VISIBLE_DEVICES="${policy_gpu_id}" \
-    python "${XPL_ROOT}/setup_policy_server.py" \
+    "${policy_python}" "${XPL_ROOT}/setup_policy_server.py" \
         --config_path "${yaml_file}" \
         --overrides \
             port="${policy_server_port}" \
@@ -46,6 +48,5 @@ exec env \
             task_name="${task_name}" \
             ckpt_name="${ckpt_name}" \
             env_cfg_type="${env_cfg_type}" \
-            seed="${seed}" \
             policy_name="${policy_name}" \
             action_type="${action_type}"

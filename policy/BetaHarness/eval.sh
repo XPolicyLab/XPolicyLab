@@ -15,4 +15,6 @@ else
 fi
 export PYTHONPATH="${xpl_root}:${xpl_root}/..${PYTHONPATH:+:${PYTHONPATH}}"
 export CUDA_VISIBLE_DEVICES="${7}"
+export BETAHARNESS_PUBLIC_POLL=1
+umask 077
 exec "${policy_python}" -u "${policy_dir}/episode_launcher.py" "$@"
