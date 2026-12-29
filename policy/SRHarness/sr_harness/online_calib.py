@@ -385,10 +385,10 @@ def _sweep_dual_arms_rgb(env, home_poses: dict):
         tgt_r = goal_r if goal_r is not None else cur_r
         tgt_l = goal_l if goal_l is not None else cur_l
         if first_move:
-            n_st = 4
+            n_st = 5
             first_move = False
         else:
-            n_st = 2 if (is_pt_r and is_pt_l) else 3
+            n_st = 3 if (is_pt_r and is_pt_l) else 4
         _move_dual_arms_simple(env, cur_r, tgt_r, cur_l, tgt_l, steps=n_st, hold=True)
         cur_r = tgt_r.copy()
         cur_l = tgt_l.copy()
@@ -754,8 +754,8 @@ def _calibrate_head_camera_blink(env, home_poses: dict) -> dict:
         c0 = np.array([0.0, -0.42, 1.32])
         R0 = _look_at_Rcw(c0, np.array([0.0, -0.05, 0.78]))
         x0 = np.concatenate([[np.log(290.0)], Rotation.from_matrix(R0).as_rotvec(), -R0 @ c0, [0.13, -0.01]])
-        lb = [np.log(210.0), -np.pi, -np.pi, -np.pi, -2.0, -2.0, -2.0, 0.09, -0.045]
-        ub = [np.log(380.0),  np.pi,  np.pi,  np.pi,  2.0,  2.0,  2.0, 0.17,  0.030]
+        lb = [np.log(240.0), -np.pi, -np.pi, -np.pi, -2.0, -2.0, -2.0, 0.10, -0.016]
+        ub = [np.log(340.0),  np.pi,  np.pi,  np.pi,  2.0,  2.0,  2.0, 0.16,  0.005]
 
         def _fit(idx_use, xi):
             U, Rw, tw = Us[idx_use], R_wes[idx_use], t_wes[idx_use]
@@ -800,7 +800,8 @@ def _calibrate_head_camera_blink(env, home_poses: dict) -> dict:
             K_h, T_wh, med_px, n_inl, n_tot, p_loc = _solve_blink(obs)
             cands.append((mode_nm, K_h, T_wh, med_px, n_inl, n_tot, p_loc))
     assert cands, f"Head blink calibration failed (full={len(obs_full)}, closed={len(obs_closed)})"
-    cands.sort(key=lambda c: (-c[4], c[3]))
+    # Prefer closed fingertips (exact pinch center!) whenever >=10 inliers & crisp reprojection
+    cands.sort(key=lambda c: (0 if (c[0] == "closed" and c[4] >= 10 and c[3] < 2.8) else 1, -c[4], c[3]))
     mode_nm, K_h, T_wh, med_px, n_inl, n_tot, p_loc = cands[0]
     print(
         f"[SRHarness-OnlineCalib] HEAD blink calib ({mode_nm}): f={K_h[0,0]:.1f} "
@@ -864,8 +865,8 @@ def ensure_online_calibration(env, need_head: bool = False) -> dict:
             & (np.abs(pw_v[..., 0]) < 0.42) & (pw_v[..., 1] > -0.26) & (pw_v[..., 1] < 0.15)
         )
         if int(m_t.sum()) > 800:
-            zt_wrist_views.append(float(np.percentile(pw_v[m_t, 2], 15)))
-    z_table_clean = float(np.median(zt_wrist_views)) if zt_wrist_views else z_table_global
+            zt_wrist_views.append(float(np.percentile(pw_v[m_t, 2], 10)))
+    z_table_clean = float(np.percentile(zt_wrist_views, 25)) if zt_wrist_views else z_table_global
     print(f"[SRHarness-OnlineCalib] Clean wrist z_table={z_table_clean:.4f} (canvas={z_table_global:.4f})", flush=True)
 
     calib = {

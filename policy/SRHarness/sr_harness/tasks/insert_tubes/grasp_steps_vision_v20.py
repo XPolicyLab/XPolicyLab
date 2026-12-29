@@ -282,7 +282,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
             off_try = R_try.apply(t_ee_from_tube)
             p_ab = hole_pos + 0.14 * up - off_try
             p_rm = hole_pos + 0.015 * up - off_try
-            p_st = hole_pos - 0.063 * up - off_try
+            p_st = hole_pos - 0.072 * up - off_try
             if (env.robot_manager.solve_ik(target_pose=[*p_ab, *q_try], env_idx=0, robot=robot)["status"] == "Success"
                 and env.robot_manager.solve_ik(target_pose=[*p_rm, *q_try], env_idx=0, robot=robot)["status"] == "Success"
                 and env.robot_manager.solve_ik(target_pose=[*p_st, *q_try], env_idx=0, robot=robot)["status"] == "Success"):
@@ -292,7 +292,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         tube_offset_world = R_ee_up.apply(t_ee_from_tube)
         above_hole_ee = hole_pos + 0.14 * up - tube_offset_world
         rim_hole_ee = hole_pos + 0.015 * up - tube_offset_world
-        seat_hole_ee = hole_pos - 0.068 * up - tube_offset_world
+        seat_hole_ee = hole_pos - 0.075 * up - tube_offset_world
 
         # Move to above_hole first
         cur_pose, cur_g = _move_arm(
