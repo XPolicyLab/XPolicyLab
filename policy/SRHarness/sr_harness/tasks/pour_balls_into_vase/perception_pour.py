@@ -216,12 +216,13 @@ def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
         if len(pts) < 600:
             print(f"WRIST_REFINE_SKIP side={side} src={src} pts={len(pts)}", flush=True)
             return np.asarray(est_xy, dtype=float)
-        z_hi = float(np.percentile(pts[:, 2], 95))
-        body = pts[pts[:, 2] > z_hi - 0.045]
+        z_hi = float(np.percentile(pts[:, 2], 96))
+        # Overhead view (c_z[2] ~ -0.96): top 26mm cup rim is visible all 360 deg (unbiased center!)
+        # Horizontal view (c_z[2] ~ -0.50): only front wall visible -> refine ONLY cross-ray lateral axis!
+        is_horiz = float(T_w_c[2, 2]) > -0.75
+        body = pts[pts[:, 2] > z_hi - (0.045 if is_horiz else 0.026)]
         ref_xy, rad = _fit_circle_center_xy(body[:, :2] if len(body) >= 50 else pts[:, :2])
-        # Horizontal pre_pos camera sees only front cylinder wall (+13..15mm range bias along optical ray):
-        # preserve accurate overhead range along ray and refine ONLY the lateral (cross-ray) axis!
-        if float(T_w_c[2, 2]) > -0.35:
+        if is_horiz:
             ray_xy = np.array([float(T_w_c[0, 2]), float(T_w_c[1, 2])], dtype=float)
             rn = float(np.linalg.norm(ray_xy))
             if rn > 0.2:
@@ -268,8 +269,8 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
                 for d in sam.get(pname, []):
                     if d["area"] < 400:
                         continue
-                    # Erode 3px to strip flying depth pixels along silhouette edges
-                    m_er = cv2.erode(d["mask"].astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+                    # Gentle 3x3 erode strips edge flying pixels while preserving the thin far vase rim!
+                    m_er = cv2.erode(d["mask"].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
                     m_v = m_er & valid & (depth > 0.10) & (~yellow) & (pts_w[..., 2] > z_table + 0.025) & (pts_w[..., 2] < z_table + 0.28)
                     if int(m_v.sum()) < 200:
                         continue
@@ -292,9 +293,9 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
             z_max = float(np.percentile(pts[:, 2], 98.5))
             # Protect against any under-estimate below physical vase height (~13..20cm)
             z_max = max(z_max, z_table + 0.130)
-            rim = pts[pts[:, 2] > z_max - 0.015]
+            rim = pts[pts[:, 2] > z_max - 0.022]
             if len(rim) < 80:
-                rim = pts[pts[:, 2] > z_max - 0.025]
+                rim = pts[pts[:, 2] > z_max - 0.032]
             ref_xy, rad = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 50 else pts[:, :2])
             max_shift = 0.080 if sam_score >= 0.35 else 0.060
         else:
