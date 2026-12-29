@@ -9,20 +9,17 @@ cd "$repo_root"
 export XX_WAM_MEM_TRAIN_CONFIG="${XX_WAM_MEM_TRAIN_CONFIG:-configs/robodojo/train_a800_joint_xx_open_rynnbrain_15K.yaml}"
 # Sourcing the generic env.sh beforehand must not select its old single-source
 set_recipe_path() {
-  local variable="$1" previous="$2" desired="$3"
+  local variable="$1" previous="$2" desired="${3-$2}"
   if [[ -z "${!variable:-}" || "${!variable}" == "$repo_root/$previous" || "${!variable}" == "$previous" ]]; then
     printf -v "$variable" '%s' "$repo_root/$desired"
   fi
   export "$variable"
 }
 vl_data=data/robodojo_joint_xx_open_rynnbrain8b_vl
-set_recipe_path XX_WAM_MEM_PREPARED data/robodojo "$vl_data"
-set_recipe_path XX_WAM_MEM_PREPARED data/robodojo_future_state "$vl_data"
-set_recipe_path XX_WAM_MEM_PREPARED data/robodojo_joint_add10task_261113 "$vl_data"
 set_recipe_path XX_WAM_MEM_PREPARED data/robodojo_joint_xx_open "$vl_data"
 set_recipe_path XX_WAM_MEM_MEDIA_ROOT data/robodojo_media data
-set_recipe_path XX_WAM_MEM_ACTION_GROUNDING_INIT weights/checkpoints/initialization/robodojo_his10k.pt weights/robodojo_release/checkpoints/joint2b_s40000/action_grounding.pt
-set_recipe_path XX_WAM_MEM_ACTION_EXPERT_INIT weights/init/action2b_from_his10k.pt weights/robodojo_release/checkpoints/joint2b_s40000/action_expert.pt
+set_recipe_path XX_WAM_MEM_ACTION_GROUNDING_INIT weights/robodojo_pretrain/checkpoints/joint2b_s40000/action_grounding.pt
+set_recipe_path XX_WAM_MEM_ACTION_EXPERT_INIT weights/robodojo_pretrain/checkpoints/joint2b_s40000/action_expert.pt
 source scripts/local/env.sh
 
 export NNODES="${NNODES:-44}"

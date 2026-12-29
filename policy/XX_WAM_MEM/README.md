@@ -30,7 +30,11 @@ export XX_WAM_MEM_PREPARED=/datasets/prepared/robodojo_rynnbrain
 bash process_data.sh RoboDojo s020000 arx_x5 ee --device cuda:0
 ```
 
-See [process_data.sh](process_data.sh) for input paths. Include the conversion metadata at those paths. The official v3 input can be converted with `python -m xx_wam_mem.cli convert --source SOURCE --output MEDIA --tasks configs/robodojo/source_tasks.csv` in the upstream source root. The training preprocessing pipeline uses the full Wan text encoder and tokenizer and then prepares per-episode RynnBrain embeddings. The inference download supplies deployment assets. Training requires initialization weights. The bundled native recording converter is available as `scripts/robodojo/convert_xx_to_media.py` in the upstream source tree.
+See [process_data.sh](process_data.sh) for input paths. Include the conversion metadata at those paths. The official v3 input can be converted with `python -m xx_wam_mem.cli convert --source SOURCE --output MEDIA --tasks configs/robodojo/source_tasks.csv` in the upstream source root. The training preprocessing pipeline uses the full Wan text encoder and tokenizer and then prepares per-episode RynnBrain embeddings. The inference download supplies deployment assets. Training requires initialization weights.
+
+To produce the `robodojo_pretrain` checkpoints ([Hugging Face](https://huggingface.co/haocui/xx-wam-mem-0.5-preview/tree/main/weights)), we pretrained the model on a combination of the official RoboDojo dataset and `data_xx`, a collection drawn from the datasets described in our [technical report](https://arxiv.org/abs/2611.32053).
+
+**[data_xx (~25,000 hours)](https://huggingface.co/datasets/haocui/data_xx) — Coming Soon.**
 
 ## Training
 
@@ -67,8 +71,8 @@ The three simulator seeds are 0, 1 and 2. In `deploy.yml`, `seed=1` sets the act
 
 The server launcher resolves `checkpoint_path` (action expert), `action_grounding_checkpoint_path`, `dataset_stats_path`, `wan_model_dir` and `rynnbrain_vl_model_dir` inside `EFFECTWAM_ASSETS`. Keep the release settings `deployment_adapter=robodojo_ee16`, `action_dim=16`, `device=cuda` and `mixed_precision=bf16`. The simulator supplies the instruction, with `default_instruction` as a fallback.
 
-| Local simulation | Tasks | Episodes | Overall SR (%) | Overall Score |
+| Official RoboDojo Sim Evaluation | Tasks | Episodes | Overall SR (%) | Overall Score |
 |---|---:|---:|---:|---:|
-| Three-seed mean ± population SD | 42 | 6,300 | 33.86 ± 0.29 | 40.31 ± 0.37 |
+| Three-seed mean ± population SD | 42 | 6,300 | 41.97 ± 0.22 | 47.45 ± 0.14 |
 
-The five capability dimensions receive equal weight. The attached evaluation archive contains the official summary, episode-level JSON and head/left-wrist/right-wrist videos.
+The five capability dimensions receive equal weight. Official results are published under **EffectWAM-Preview** on the [RoboDojo leaderboard](https://robodojo-benchmark.com/leaderboard#robodojo). The attached archive contains the local evaluation summary, episode-level JSON and head/left-wrist/right-wrist videos.

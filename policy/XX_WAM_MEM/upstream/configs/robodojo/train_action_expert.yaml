@@ -1,11 +1,11 @@
-output_dir: runs/robodojo_joint2b_100k
+output_dir: runs/robodojo_joint2b_40k
 batch_size: 3
 num_workers: 8
 lr_scheduler_type: cosine
 learning_rate: 0.0001
 warmup_steps: 500
 num_epochs: 10
-max_steps: 100000
+max_steps: 40000
 # One uninterrupted schedule, including the final low-learning-rate tail.
 lr_tail:
   start_step: 80000
@@ -134,29 +134,32 @@ data:
     allow_missing_text_embeddings: false
     decode_only_first_video_frame: false
     balance_weight_overrides:
-      build_tower: 3.0
-      cover_blocks: 3.0
-      fasten_screws: 3.0
-      fill_pen_holder: 3.0
-      fold_clothes: 3.0
-      hang_mugs: 3.0
-      insert_tubes: 3.0
-      make_kong: 3.0
-      make_toast: 3.0
-      match_and_pick_from_conveyor: 3.0
-      pack_objects_into_box: 3.0
-      plug_in_charger: 3.0
-      pour_balls_into_vase: 3.0
-      pour_liquid_into_cup: 3.0
-      put_bottles_into_dustbin: 3.0
-      sort_nesting_dolls_by_size: 3.0
-      stack_blocks: 3.0
-      stack_bowls: 3.0
-      store_laptop_and_headphones: 3.0
-      press_by_number: 3.0
-      swap_blocks: 3.0
-      sweep_blocks: 3.0
-      swap_T: 3.0
+      classify_objects: 2.0
+      play_Xylophone: 2.0
+      build_tower: 2.0
+      cover_blocks: 2.0
+      fasten_screws: 2.0
+      fill_pen_holder: 2.0
+      fold_clothes: 2.0
+      hang_mugs: 2.0
+      insert_tubes: 2.0
+      make_kong: 2.0
+      make_toast: 2.0
+      match_and_pick_from_conveyor: 2.0
+      pack_objects_into_box: 2.0
+      plug_in_charger: 2.0
+      pour_balls_into_vase: 2.0
+      pour_liquid_into_cup: 2.0
+      put_bottles_into_dustbin: 2.0
+      sort_nesting_dolls_by_size: 2.0
+      stack_blocks: 2.0
+      stack_bowls: 2.0
+      store_laptop_and_headphones: 2.0
+      press_by_number: 2.0
+      swap_blocks: 2.0
+      sweep_blocks: 2.0
+      swap_T: 2.0
+      imitate_sorting_sequence: 0.01
     condition_history_frames: 8
     condition_history_stride: 25
     condition_history_stride_choices:
