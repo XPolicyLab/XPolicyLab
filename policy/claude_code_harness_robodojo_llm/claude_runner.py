@@ -324,6 +324,8 @@ def _private_env(root: Path, settings: Settings, auth: ClaudeAuth) -> dict[str, 
         env.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
     else:
         env.pop("DISABLE_AUTO_COMPACT", None)
+    if settings.max_output_tokens is not None:
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(settings.max_output_tokens)
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     env["DISABLE_TELEMETRY"] = "1"
     env["DISABLE_ERROR_REPORTING"] = "1"

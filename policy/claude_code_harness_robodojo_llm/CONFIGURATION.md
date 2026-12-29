@@ -45,7 +45,8 @@ Keep these the same for all models that you compare.
 | Setting | Default | Meaning | When to change it |
 | --- | --- | --- | --- |
 | `effort` | `max` | How much the model thinks. | If the API refuses `max`. See [Effort](#effort). |
-| `auto_compact_tokens` | `200000` | Token threshold for replacing the conversation with a summary. | If the model's context window is below 200,000 tokens. See [Compaction](#compaction). |
+| `auto_compact_tokens` | `512000` | Token threshold for replacing the conversation with a summary. | If the model's context window is below 640,000 tokens. See [Compaction](#compaction). |
+| `max_output_tokens` | `128000` | Maximum tokens per response, including thinking. | If the API has a lower limit or the model's context window is below 640,000 tokens. See [Output limit and sampling](#output-limit-and-sampling). |
 | `time_limit_s` | `5400` | The model's own time per episode, in seconds. See [Time](#time). | To follow the rules of a benchmark. |
 | `step_limit_scale` | `2` | The factor on RoboDojo's step limits. | Set it to `1` if your RoboDojo does not read this setting. |
 | `shell` | `true` | Gives the model a sandboxed shell for calculations. | If the machine cannot run the sandbox. |
@@ -66,7 +67,7 @@ These do not change what the model can do in an episode that runs without failur
 
 | Setting | Default | Meaning | When to change it |
 | --- | --- | --- | --- |
-| `retries` | `5` | How many times to resume Claude Code after it gives up on a model request. | Raise it for an unstable API. See [Unstable APIs](#unstable-apis). |
+| `retries` | `20` | How many times to resume Claude Code after it gives up on a model request. | Raise it if API instability still causes episodes to fail. See [Unstable APIs](#unstable-apis). |
 | `retry_wait_s` | `30` | Seconds to wait before each of these attempts. | Raise it for an API with strict rate limits. |
 | `end_wait_s` | `30` | The seconds that Claude Code gets to exit after the episode. | |
 | `record_dir` | `null` | Where the records go. Null uses the result folder. | |
@@ -86,16 +87,16 @@ Everything meant to help the model with a task is enabled by default: the shell 
 
 ### Compaction
 
-**Automatic compaction is enabled.** Shortly before the conversation reaches `auto_compact_tokens`, at about 167,000 tokens with the default, Claude Code asks the model to summarize it and continues with only the summary. Without compaction, a conversation that exceeds the context window ends the turn, and the robot holds still for the rest of the episode. This can happen in long episodes at high effort.
+**Automatic compaction is enabled.** Shortly before the conversation reaches `auto_compact_tokens`, at about 479,000 tokens with the default, Claude Code asks the model to summarize it and continues with only the summary. Without compaction, a conversation that exceeds the context window ends the turn, and the robot stays still for the rest of the episode. This can happen in long episodes at high effort or when `auto_compact_tokens` is too high for the model.
 
-The summary contains no images, and exact numbers can be lost. The model can still call `get_doc` and `get_robot_description` again, and with `shell_image_history: true` it can still find earlier images and states in its folder.
+The summary contains no images, and exact numbers can be lost. The model can still call `get_doc` and `get_robot_description` again, and with `shell_image_history: true` it can still find earlier images and states in its folder. Claude Code also limits each request to about 100 images and drops the oldest ones first.
 
-The default is the same for every model because Claude Code does not know the context window of other vendors' models and [assumes 1,000,000 tokens](https://code.claude.com/docs/en/model-config) for a name that it does not recognize:
+For Claude models, Claude Code caps both token settings at what the model supports. It does not know the context window of other vendors' models and [assumes 1,000,000 tokens](https://code.claude.com/docs/en/model-config) for unrecognized names. Look up the model's context window before a run:
 
-| Context window of the model | `auto_compact_tokens` |
+| Context window of the model | `auto_compact_tokens` and `max_output_tokens` |
 | --- | --- |
-| 200,000 tokens or more | Keep `200000`. A higher value, up to the window, retains more of the conversation but makes each request more expensive. |
-| Less | The window, such as `128000`. The lowest value is `100000`. |
+| 640,000 tokens or more | Keep `512000` and `128000`. Lowering `auto_compact_tokens` makes requests cheaper but keeps less of the conversation. |
+| Less | Lower both until their sum fits within the window, because many APIs count the output limit toward it. For a 256,000-token window, use `192000` and `64000`. The minimum `auto_compact_tokens` value is `100000`. |
 
 `null` switches compaction off. `report.json` counts the `compactions` of each episode.
 
@@ -113,23 +114,21 @@ For models from other vendors, Claude Code sends the level as is. If the API rej
 2. If Claude Code gives up, the policy waits `retry_wait_s` and resumes the same session, up to `retries` times per episode.
 3. After that, the evaluation stops without scoring the episode. Running the same command with the same `ROBODOJO_RUN_ID` plays it again.
 
-Waits in step 2 do not count toward `time_limit_s`. Time spent in step 1 does, so frequent short failures use up some of the model's time. The `retries` limit applies to the whole episode and does not reset after a success. For an unstable API, set a higher value, such as `20`. This gives the model no extra time. An invalid key or model name ends the evaluation at once.
+Waits in step 2 do not count toward `time_limit_s`. Time spent in step 1 does, so frequent short failures use up some of the model's time. The `retries` limit applies to the whole episode and does not reset after a success. The default is high because some APIs fail often. Retries do not give the model extra time. An invalid key or model name ends the evaluation at once.
 
 `retries` and `agent_time_s` in `report.json` show how much an episode was affected.
 
-### Sampling parameters
+### Output limit and sampling
 
-**Not in `deploy.yml`, but through Claude Code's own [environment variables](https://code.claude.com/docs/en/env-vars).** Set them where the evaluation client starts:
+**`max_output_tokens` is `128000`**, the highest value Claude Code sends. The request sends it as `max_tokens`, and it includes thinking. Longer responses are truncated, and Claude Code asks the model to continue. If the API rejects the first request because its limit is lower, set it to the API's limit. `null` leaves the value to Claude Code, which uses 32,000 for unknown models.
 
-| Parameter | Variable |
-| --- | --- |
-| `max_tokens`, thinking included | `CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000` |
-| `temperature`, `top_p` and other fields of the request | `CLAUDE_CODE_EXTRA_BODY='{"temperature": 0.6, "top_p": 0.95}'` |
+**`temperature` and `top_p` are not sent by default**, so the API defaults apply. Neither has a default here because no single value works for every model. [Current Claude models](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration), for example, reject requests that include both. If your model needs them or other API fields, set Claude Code's [environment variable](https://code.claude.com/docs/en/env-vars) where the evaluation client starts:
 
-- **`max_tokens`** is 32,000 for a model that Claude Code does not know, up to a limit of 128,000. Longer responses are truncated, and Claude Code asks the model to continue. With `effort: max`, use a higher value if the API allows it.
-- **`temperature` and `top_p`** are not sent by default, so the API defaults apply. Some reasoning models ignore other values or reject them.
+```bash
+export CLAUDE_CODE_EXTRA_BODY='{"temperature": 1.0, "top_p": 0.95}'
+```
 
-The records do not capture these variables. Report them with the result.
+The records do not capture this variable. Report it with the result.
 
 ### Time
 
@@ -148,7 +147,7 @@ The policy cannot tell a slow server from a model that thinks for a long time, s
 Results are comparable only when these are the same or reported:
 
 - the model's name, the API and the date
-- `effort`, `auto_compact_tokens`, `time_limit_s` and `step_limit_scale`
+- `effort`, `auto_compact_tokens`, `max_output_tokens`, `time_limit_s` and `step_limit_scale`
 - `shell`, `shell_image_history` and any change to `shell_requirements.txt`
 - the versions of Claude Code, XPolicyLab and RoboDojo
 - the variables of Claude Code that you set

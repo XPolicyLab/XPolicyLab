@@ -114,6 +114,7 @@ FAKE_CLAUDE = textwrap.dedent(
                 "HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
                 "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SIMPLE",
                 "DISABLE_AUTO_COMPACT", "NO_PROXY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
             )
         },
     })
@@ -1119,6 +1120,13 @@ class PolicyTests(unittest.TestCase):
         started = self.log("started")[-1]
         self.assertEqual((started["autocompact"], started["env"]["DISABLE_AUTO_COMPACT"]), (None, "1"))
 
+    def test_the_output_limit_of_the_settings_goes_before_the_variable(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "50000"}):
+            for value, sent in ((64_000, "64000"), (None, "50000")):
+                self.script(FINISH)
+                self.play(max_output_tokens=value)
+                self.assertEqual(self.log("started")[-1]["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], sent)
+
     def test_only_the_models_own_time_counts(self):
         simulated = 0.0
 
@@ -1502,6 +1510,7 @@ class PolicyTests(unittest.TestCase):
             ({"api_base": "ftp://models.example"}, ValueError, "http\\(s\\) URL"),
             ({"auth": "api_key", "api_key_env": ""}, ValueError, "auth api_key needs an api_key_env"),
             ({"auto_compact_tokens": 50_000}, ValueError, "at least 100000"),
+            ({"max_output_tokens": 0}, ValueError, "max_output_tokens must be at least 1"),
             ({"eval_batch": True}, ValueError, "eval_batch: false"),
             ({"shell_python": None}, ValueError, "shell_python must be a path"),
             ({"shell_folder_mb": 0}, ValueError, "shell_folder_mb, view_image_pixels must be finite and positive"),
