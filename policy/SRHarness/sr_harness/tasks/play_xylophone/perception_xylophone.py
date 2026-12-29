@@ -78,10 +78,10 @@ def perceive_xylophone_scene(env):
 
     # Table plane z_table
     ws_mask = valid & (pts_w[..., 0] > -0.45) & (pts_w[..., 0] < 0.45) & (pts_w[..., 1] > -0.30) & (pts_w[..., 1] < 0.25) & (pts_w[..., 2] > 0.70) & (pts_w[..., 2] < 0.80)
-    z_table = float(np.median(pts_w[ws_mask, 2]))
+    z_table = float(np.percentile(pts_w[ws_mask, 2], 15))
 
     # Foreground objects above table
-    obj_mask = valid & (pts_w[..., 0] > -0.52) & (pts_w[..., 0] < 0.35) & (pts_w[..., 1] > -0.35) & (pts_w[..., 1] < 0.25) & (pts_w[..., 2] > z_table + 0.008) & (pts_w[..., 2] < z_table + 0.060)
+    obj_mask = valid & (pts_w[..., 0] > -0.55) & (pts_w[..., 0] < 0.35) & (pts_w[..., 1] > -0.35) & (pts_w[..., 1] < 0.25) & (pts_w[..., 2] > z_table + 0.008) & (pts_w[..., 2] < z_table + 0.060)
     num_labels, labels = cv2.connectedComponents(obj_mask.astype(np.uint8), connectivity=8)
 
     cands = []

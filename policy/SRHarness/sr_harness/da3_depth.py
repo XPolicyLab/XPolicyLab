@@ -153,6 +153,9 @@ for line in sys.stdin:
                 Ks[i] = K
         out_exts = np.asarray(pred.extrinsics, dtype=np.float32) if pred.extrinsics is not None else np.zeros((N, 3, 4), dtype=np.float32)
         np.savez(req["out_path"], depth=depths, conf=confs, intrinsics=Ks, extrinsics=out_exts)
+    del pred
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     print("__SR_DA3_OK__", flush=True)
 """
 

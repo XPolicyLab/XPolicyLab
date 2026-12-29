@@ -202,7 +202,7 @@ def inspect_bolt_wrist(env, bolt_xy: np.ndarray, z_table: float, alias: str):
             return bolt_xy.copy(), z_table + 0.0525, 0.0
         cx = float(0.5 * (np.percentile(pts[:, 0], 3) + np.percentile(pts[:, 0], 97)))
         cy = float(0.5 * (np.percentile(pts[:, 1], 3) + np.percentile(pts[:, 1], 97)))
-        z_top = float(np.percentile(pts[:, 2], 97))
+        z_top = float(np.clip(np.percentile(pts[:, 2], 97), z_table + 0.051, z_table + 0.056))
         # Also inspect hex head at base if visible for bolt orientation
         m_base = valid & (dist < 0.032) & (pts_w[..., 2] > z_table + 0.008) & (pts_w[..., 2] < z_table + 0.022)
         bolt_yaw = _fit_hex_angle(pts_w[m_base, :2]) if np.sum(m_base) >= 30 else 0.0

@@ -82,7 +82,7 @@ def perceive_scene(env):
         & (pts_w[..., 2] > 0.72) & (pts_w[..., 2] < 0.92)
     )
     table_candidates = pts_w[ws_mask, 2]
-    z_table = float(np.percentile(table_candidates, 25))  # ~0.765 m
+    z_table = float(np.percentile(table_candidates, 15))  # ~0.765 m
 
     kernel = np.ones((3, 3), np.uint8)
 
@@ -92,7 +92,7 @@ def perceive_scene(env):
         & (np.abs(pts_w[..., 0]) < 0.18)
         & (np.abs(pts_w[..., 1]) < 0.14)
         & (pts_w[..., 2] > z_table + 0.045)
-        & (pts_w[..., 2] < z_table + 0.068)
+        & (pts_w[..., 2] < z_table + 0.078)
     )
     rack_u8 = cv2.morphologyEx((rack_mask.astype(np.uint8)) * 255, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     n_r, lab_r = cv2.connectedComponents(rack_u8)
@@ -121,11 +121,16 @@ def perceive_scene(env):
 
     # 2. Segment 3 test tubes (low on table z in [z_table+0.005, z_table+0.035], outside rack footprint)
     in_rack_box = (np.abs(pts_w[..., 0] - rack_pos[0]) < 0.125) & (np.abs(pts_w[..., 1] - rack_pos[1]) < 0.065)
+    # Glass tube body is bright neutral/white (B>110) or orange cap (R>165 & R-B>55); reject brown wood table!
+    r_ch = rgb[..., 0].astype(np.int16)
+    b_ch = rgb[..., 2].astype(np.int16)
+    non_wood = (b_ch > 110) | ((r_ch > 165) & ((r_ch - b_ch) > 55)) | (pts_w[..., 2] > z_table + 0.022)
     tube_mask = (
         valid
-        & (pts_w[..., 0] > -0.45) & (pts_w[..., 0] < 0.45)
-        & (pts_w[..., 1] > -0.35) & (pts_w[..., 1] < 0.05)
-        & (pts_w[..., 2] > z_table + 0.005) & (pts_w[..., 2] < z_table + 0.035)
+        & non_wood
+        & (pts_w[..., 0] > -0.46) & (pts_w[..., 0] < 0.46)
+        & (pts_w[..., 1] > -0.30) & (pts_w[..., 1] < 0.05)
+        & (pts_w[..., 2] > z_table + 0.008) & (pts_w[..., 2] < z_table + 0.048)
         & (~in_rack_box)
     )
     tube_u8 = cv2.morphologyEx((tube_mask.astype(np.uint8)) * 255, cv2.MORPH_OPEN, kernel)
@@ -230,7 +235,7 @@ def refine_rack_with_wrist_camera(env, rack_coarse: dict, z_table: float, alias:
         & (np.abs(pts_w[..., 0] - rx) < 0.22)
         & (np.abs(pts_w[..., 1] - ry) < 0.18)
         & (pts_w[..., 2] > z_table + 0.045)
-        & (pts_w[..., 2] < z_table + 0.068)
+        & (pts_w[..., 2] < z_table + 0.078)
     )
     kernel = np.ones((3, 3), np.uint8)
     top_u8 = cv2.morphologyEx((top_mask.astype(np.uint8)) * 255, cv2.MORPH_OPEN, kernel)

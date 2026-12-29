@@ -62,7 +62,7 @@ def perceive_pour_scene(env, preview_dir=None):
     rgb, pts_w, valid = perceive_workspace_canvas(env)
 
     ws_mask = valid & (pts_w[..., 0] > -0.48) & (pts_w[..., 0] < 0.48) & (pts_w[..., 1] > -0.28) & (pts_w[..., 1] < 0.16) & (pts_w[..., 2] > 0.70) & (pts_w[..., 2] < 0.80)
-    z_table = float(np.median(pts_w[ws_mask][:, 2])) if np.any(ws_mask) else 0.765
+    z_table = float(np.percentile(pts_w[ws_mask][:, 2], 15)) if np.any(ws_mask) else 0.765
 
     # 1. Pure yellow + low-height mask for cup (cup is only ~7.2cm tall -> strictly < z_table + 0.088)
     #    This prevents merging with nearby/occluding black robot grippers!
@@ -86,7 +86,8 @@ def perceive_pour_scene(env, preview_dir=None):
     c_cup = max(cup_cands, key=lambda c: c["area"])
 
     # 2. Vase = largest non-yellow tall cluster (height > 10cm above table)
-    vase_mask = in_xy & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.015) & (pts_w[..., 2] < z_table + 0.19)
+    not_black = ((R_ch + G_ch + B_ch) > 135)
+    vase_mask = in_xy & (~yellow_mask) & not_black & (pts_w[..., 2] > z_table + 0.015) & (pts_w[..., 2] < z_table + 0.21)
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(vase_mask.astype(np.uint8), connectivity=8)
     cands = []
     for lbl in range(1, num_labels):
@@ -178,13 +179,14 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
         dx = pts_w[..., 0] - est_xy[0]
         dy = pts_w[..., 1] - est_xy[1]
         near = (dx * dx + dy * dy) < (0.11 * 0.11)
-        mask = valid & (depth > 0.14) & (~yellow) & near & (pts_w[..., 2] > z_table + 0.04) & (pts_w[..., 2] < est_zmax + 0.035)
+        not_blk = ((R_ch + G_ch + B_ch) > 135)
+        mask = valid & (depth > 0.18) & (~yellow) & not_blk & near & (pts_w[..., 2] > z_table + 0.04) & (pts_w[..., 2] < est_zmax + 0.055)
         pts = pts_w[mask]
         if len(pts) < 120:
             print(f"WRIST_REFINE_VASE_SKIP side={side} pts={len(pts)}", flush=True)
             return est_vase
         z_max = float(np.percentile(pts[:, 2], 99))
-        rim = pts[pts[:, 2] > z_max - 0.035]
+        rim = pts[pts[:, 2] > z_max - 0.025]
         ref_xy, rad = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 50 else pts[:, :2])
         shift = float(np.linalg.norm(ref_xy - est_xy))
         if shift > 0.055 or abs(z_max - est_zmax) > 0.045:

@@ -37,6 +37,8 @@ def _val(x):
 
 
 def _record_rgb(env, decode_image_bit, writers, preview_dir):
+    if _os.environ.get("TUBES_RECORD_VIDEO", "0") != "1":
+        return
     env.obs_manager.render_for_capture()
     image_obs = env.obs_manager.get_obs(env_idx_list=[0])[0]["vision"]
     for cam in ("cam_head", "cam_left_wrist", "cam_right_wrist"):
