@@ -308,29 +308,28 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
     # Each entry: (name, list of fallback (pos, R) tries, is_pure_translation)
     pose_specs = [
         ("t0", [(np.array([sgn * 0.08, -0.22, 1.05]), R_base)], True),
-        ("t1", [(np.array([sgn * 0.25, -0.22, 1.05]), R_base)], True),
-        ("t2", [(np.array([sgn * 0.25, -0.05, 1.05]), R_base)], True),
+        ("t1", [(np.array([sgn * 0.28, -0.22, 1.05]), R_base), (np.array([sgn * 0.25, -0.22, 1.05]), R_base)], True),
+        ("t2", [(np.array([sgn * 0.28, -0.05, 1.05]), R_base), (np.array([sgn * 0.25, -0.05, 1.05]), R_base)], True),
         ("t3", [(np.array([sgn * 0.08, -0.05, 1.05]), R_base)], True),
-        ("t4", [(np.array([sgn * 0.16, -0.14, 1.13]), R_base)], True),
-        # Far-side outward coverage (x up to ±0.48) via wrist yaw/roll fallbacks
-        ("r_out", [
-            (np.array([sgn * 0.28, -0.16, 1.06]), _look_down_R(yaw=-sgn * (np.pi / 2.0))),
-            (np.array([sgn * 0.28, -0.16, 1.06]), _look_down_R(yaw=-sgn * 1.1)),
-            (np.array([sgn * 0.26, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 22.0, degrees=True).as_matrix() @ R_base),
-            (np.array([sgn * 0.24, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 18.0, degrees=True).as_matrix() @ R_base),
+        ("t4", [(np.array([sgn * 0.18, -0.14, 1.13]), R_base)], True),
+        # Far-side outward coverage (x up to ±0.48) keeping camera upright (NO 180-deg flip!)
+        ("r_out1", [
+            (np.array([sgn * 0.32, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 24.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.30, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 20.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.26, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 18.0, degrees=True).as_matrix() @ R_base),
         ], False),
-        # Forward +Y coverage (y up to +0.25 for xylophone/vase/rack!) via yaw=0 (optical axis [0, +0.5, -0.866]!)
+        ("r_out2", [
+            (np.array([sgn * 0.34, -0.12, 1.04]), R_base),
+            (np.array([sgn * 0.31, -0.12, 1.04]), R_base),
+        ], True),
+        # Forward +Y coverage (y up to +0.25 for xylophone/vase/rack) with mild 24-deg pitch (no yaw flip!)
         ("r_fwd", [
-            (np.array([sgn * 0.16, -0.12, 1.10]), _look_down_R(yaw=0.0)),
-            (np.array([sgn * 0.16, -0.14, 1.10]), Rotation.from_euler("x", 22.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.16, -0.10, 1.09]), Rotation.from_euler("x", 26.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.16, -0.14, 1.09]), Rotation.from_euler("x", 22.0, degrees=True).as_matrix() @ R_base),
         ], False),
-        # Pitch + yaw excitation looking right at table center for crisp 6-DoF lever-arm calibration
-        ("r_tilt", [
-            (np.array([sgn * 0.16, -0.22, 1.06]), Rotation.from_euler("x", 24.0, degrees=True).as_matrix() @ R_base),
-            (np.array([sgn * 0.18, -0.16, 1.06]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.55))),
-        ], False),
+        # Mild yaw excitation (29 deg) for crisp 6-DoF lever-arm calibration
         ("r_yaw", [
-            (np.array([sgn * 0.18, -0.16, 1.05]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.55))),
+            (np.array([sgn * 0.18, -0.16, 1.05]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.50))),
         ], False),
     ]
 
@@ -419,9 +418,13 @@ def _build_workspace_canvas(views_with_K, x_range=(-0.54, 0.54), y_range=(-0.36,
         grad = np.hypot(gx, gy)
         c_thr = float(np.percentile(c, 12))
         pts_w, valid = backproject_world_points(d, K, v["T_w_c"])
+        H_v, W_v = d.shape
+        border = np.zeros((H_v, W_v), dtype=bool)
+        border[20:H_v - 20, 20:W_v - 20] = True
         m = (
             valid
-            & (grad < 0.020)
+            & border
+            & (grad < 0.018)
             & (c >= c_thr)
             & (pts_w[..., 0] >= x0) & (pts_w[..., 0] < x1)
             & (pts_w[..., 1] >= y0) & (pts_w[..., 1] < y1)
@@ -472,7 +475,14 @@ def _build_workspace_canvas(views_with_K, x_range=(-0.54, 0.54), y_range=(-0.36,
     c_s = cc[order]
 
     uniq_c, start_idx, counts = np.unique(cid_s, return_index=True, return_counts=True)
-    pick_idx = start_idx + np.minimum(counts - 1, (counts * 0.85).astype(np.int64))
+    # Adaptive percentile: exact 50th median on flat table/low-spread cells (zero +Z bias!),
+    # 75th percentile on tall vertical edges (z_p90 - z_p10 > 22mm, preserving bolt/vase/rack tops)
+    i10 = start_idx + np.minimum(counts - 1, (counts * 0.10).astype(np.int64))
+    i50 = start_idx + np.minimum(counts - 1, (counts * 0.50).astype(np.int64))
+    i75 = start_idx + np.minimum(counts - 1, (counts * 0.75).astype(np.int64))
+    i90 = start_idx + np.minimum(counts - 1, (counts * 0.90).astype(np.int64))
+    spread = z_s[i90] - z_s[i10]
+    pick_idx = np.where(spread > 0.022, i75, i50)
     z_pick = z_s[pick_idx]
     c_pick = c_s[pick_idx]
 
