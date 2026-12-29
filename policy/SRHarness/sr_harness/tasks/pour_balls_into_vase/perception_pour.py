@@ -183,7 +183,7 @@ def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
     """Use close-up wrist RGB-D + SAM3 at pre_pos to refine yellow cup XY to sub-mm accuracy."""
     cam_key = f"{side}_wrist"
     try:
-        rgb, depth, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, cam_key)
+        rgb, depth, pts_w, valid, _, T_w_c = capture_wrist_rgbd_online(env, cam_key)
 
         R_ch = rgb[..., 0].astype(np.int16)
         G_ch = rgb[..., 1].astype(np.int16)
@@ -219,6 +219,16 @@ def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
         z_hi = float(np.percentile(pts[:, 2], 95))
         body = pts[pts[:, 2] > z_hi - 0.045]
         ref_xy, rad = _fit_circle_center_xy(body[:, :2] if len(body) >= 50 else pts[:, :2])
+        # Horizontal pre_pos camera sees only front cylinder wall (+13..15mm range bias along optical ray):
+        # preserve accurate overhead range along ray and refine ONLY the lateral (cross-ray) axis!
+        if float(T_w_c[2, 2]) > -0.35:
+            ray_xy = np.array([float(T_w_c[0, 2]), float(T_w_c[1, 2])], dtype=float)
+            rn = float(np.linalg.norm(ray_xy))
+            if rn > 0.2:
+                ray_xy /= rn
+                lat_xy = np.array([-ray_xy[1], ray_xy[0]], dtype=float)
+                delta = ref_xy - np.asarray(est_xy, dtype=float)
+                ref_xy = np.asarray(est_xy, dtype=float) + float(np.dot(delta, lat_xy)) * lat_xy
         shift = np.linalg.norm(ref_xy - np.asarray(est_xy, dtype=float))
         if shift > 0.045:
             print(f"WRIST_REFINE_CLAMP side={side} src={src} shift_mm={shift*1000:.1f}", flush=True)
@@ -305,7 +315,7 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
         out = dict(est_vase)
         out["pos"] = np.array([ref_xy[0], ref_xy[1], z_max], dtype=float)
         out["z_max"] = z_max
-        out["rad"] = float(np.clip(rad, 0.022, 0.027))
+        out["rad"] = float(np.clip(rad, 0.020, 0.024))
         print(f"WRIST_REFINE_VASE side={side} src={sam_src} est={[round(float(est_xy[0]),4), round(float(est_xy[1]),4), round(est_zmax,4)]} ref={[round(float(ref_xy[0]),4), round(float(ref_xy[1]),4), round(z_max,4)]} rad_mm={out['rad']*1000:.1f} shift_mm={shift*1000:.1f} pts={len(pts)}", flush=True)
         return out
     except Exception as e:

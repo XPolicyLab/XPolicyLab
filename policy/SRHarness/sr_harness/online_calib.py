@@ -586,10 +586,14 @@ def ensure_online_calibration(env) -> dict:
     right_cal = _run_pass2_arm(right_raw, K_shared, T_ec)
     left_cal = _run_pass2_arm(left_raw, K_shared, T_ec)
 
-    views_with_K = (
-        [(v, K_shared) for v in right_cal["views"]]
-        + [(v, K_shared) for v in left_cal["views"]]
-    )
+    _OBLIQUE_NAMES = {"r_ob1", "r_ob2", "r_back", "r_in", "r_lo"}
+    views_with_K = [
+        (v, K_shared)
+        for v in (right_cal["views"] + left_cal["views"])
+        if v["name"] not in _OBLIQUE_NAMES
+    ]
+    if len(views_with_K) < 6:
+        views_with_K = [(v, K_shared) for v in (right_cal["views"] + left_cal["views"])]
     rgb_map, pts_w_map, valid_map, z_table_global = _build_workspace_canvas(views_with_K)
     print(f"[SRHarness-OnlineCalib] Global canvas z_table_p25={z_table_global:.4f}", flush=True)
 
