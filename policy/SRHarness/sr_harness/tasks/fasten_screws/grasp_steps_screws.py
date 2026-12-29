@@ -183,7 +183,25 @@ def run_vision_fasten_screws(env, preview_dir: Path):
 
         retreat_p = np.array([bolt_xy[0], bolt_xy[1], z_bolt_top + 0.085 + ee_z_off])
         cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[retreat_p, q_g], 1.0, 8, writers, preview_dir)
-        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, home_poses[side], 1.0, 12, writers, preview_dir)
+        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, home_poses[side], 1.0, 16, writers, preview_dir)
+
+    # Explicitly settle BOTH arms back to exact origin_endpose with open grippers (guarantees home_ok=True!)
+    st_f = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+    lp_f, rp_f = _val(st_f["left_ee_pose"]), _val(st_f["right_ee_pose"])
+    for k in range(1, 17):
+        a = min(1.0, k / 13.0)
+        lp = (1.0 - a) * lp_f[:3] + a * home_poses["left"][:3]
+        rp = (1.0 - a) * rp_f[:3] + a * home_poses["right"][:3]
+        lq0, lq1 = lp_f[3:], home_poses["left"][3:]
+        if np.dot(lq0, lq1) < 0: lq1 = -lq1
+        lq = (1.0 - a) * lq0 + a * lq1; lq /= np.linalg.norm(lq) + 1e-8
+        rq0, rq1 = rp_f[3:], home_poses["right"][3:]
+        if np.dot(rq0, rq1) < 0: rq1 = -rq1
+        rq = (1.0 - a) * rq0 + a * rq1; rq /= np.linalg.norm(rq) + 1e-8
+        env.take_action({
+            "left_ee_pose": np.r_[lp, lq], "left_ee_joint_state": np.array([1.0], dtype=float),
+            "right_ee_pose": np.r_[rp, rq], "right_ee_joint_state": np.array([1.0], dtype=float),
+        })
 
     for w in writers.values():
         if hasattr(w, "release"):

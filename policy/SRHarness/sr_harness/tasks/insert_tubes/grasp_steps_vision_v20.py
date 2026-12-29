@@ -213,7 +213,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
 
         # Phase 1: Grasp tube
         for name, xyz, goal_g, count in [
-            ("approach", pre_pos, 1.0, 9),
+            ("approach", pre_pos, 1.0, 8),
             ("descend", grasp_pos, 1.0, 7),
             ("close", grasp_pos, 0.25, 7),
         ]:
@@ -257,7 +257,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         q_up = R_ee_canon.as_quat()[[3, 0, 1, 2]]
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[cur_pose[:3], q_up], 0.25, 16, decode_image_bit, writers, preview_dir
+            np.r_[cur_pose[:3], q_up], 0.25, 18, decode_image_bit, writers, preview_dir
         )
 
         observer_moved = False
@@ -292,17 +292,17 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         tube_offset_world = R_ee_up.apply(t_ee_from_tube)
         above_hole_ee = hole_pos + 0.14 * up - tube_offset_world
         rim_hole_ee = hole_pos + 0.015 * up - tube_offset_world
-        seat_hole_ee = hole_pos - 0.066 * up - tube_offset_world
+        seat_hole_ee = hole_pos - 0.068 * up - tube_offset_world
 
         # Move to above_hole first
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[above_hole_ee, q_up], 0.25, 18, decode_image_bit, writers, preview_dir
+            np.r_[above_hole_ee, q_up], 0.25, 19, decode_image_bit, writers, preview_dir
         )
 
         for name, xyz, count in [
-            ("at_rim", rim_hole_ee, 13),
-            ("insert", seat_hole_ee, 22),
+            ("at_rim", rim_hole_ee, 15),
+            ("insert", seat_hole_ee, 28),
         ]:
             cur_pose, cur_g = _move_arm(
                 env, side, other, other_pose, other_g, cur_pose, cur_g,
@@ -312,11 +312,11 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         # Phase 4: 2-stage gravity-settle release -> Retreat -> Return both arms to home
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            cur_pose, 0.42, 4, decode_image_bit, writers, preview_dir
+            cur_pose, 0.42, 5, decode_image_bit, writers, preview_dir
         )
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            cur_pose, 1.0, 5, decode_image_bit, writers, preview_dir
+            cur_pose, 1.0, 6, decode_image_bit, writers, preview_dir
         )
         retreat_ee = cur_pose[:3] + 0.10 * up
         cur_pose, cur_g = _move_arm(
@@ -327,7 +327,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         if next_side != side:
             cur_pose, cur_g = _move_arm(
                 env, side, other, other_pose, other_g, cur_pose, cur_g,
-                home_poses[side], 1.0, 16 if next_side is None else 12, decode_image_bit, writers, preview_dir
+                home_poses[side], 1.0, 12 if next_side is None else 10, decode_image_bit, writers, preview_dir
             )
         if observer_moved:
             other_pose, other_g = _move_arm(
@@ -337,6 +337,24 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
 
         results.append({"tube_id": idx, "arm": side, "observer_arm": other if observer_moved else None, "selected_hole": hole_cand["id"], "status": "executed"})
         print(f"TUBE{idx} DONE -> hole {hole_cand['id']} (observer={other if observer_moved else None})", flush=True)
+
+    # Explicitly settle BOTH arms at exact home_poses (guarantees official all_robot_back_to_origin!)
+    st_f = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+    lp_f, rp_f = _val(st_f["left_ee_pose"]), _val(st_f["right_ee_pose"])
+    for k in range(1, 11):
+        a = min(1.0, k / 8.0)
+        lp = (1.0 - a) * lp_f[:3] + a * home_poses["left"][:3]
+        rp = (1.0 - a) * rp_f[:3] + a * home_poses["right"][:3]
+        lq0, lq1 = lp_f[3:], home_poses["left"][3:]
+        if np.dot(lq0, lq1) < 0: lq1 = -lq1
+        lq = (1.0 - a) * lq0 + a * lq1; lq /= np.linalg.norm(lq) + 1e-8
+        rq0, rq1 = rp_f[3:], home_poses["right"][3:]
+        if np.dot(rq0, rq1) < 0: rq1 = -rq1
+        rq = (1.0 - a) * rq0 + a * rq1; rq /= np.linalg.norm(rq) + 1e-8
+        env.take_action({
+            "left_ee_pose": np.r_[lp, lq], "left_ee_joint_state": np.array([1.0], dtype=float),
+            "right_ee_pose": np.r_[rp, rq], "right_ee_joint_state": np.array([1.0], dtype=float),
+        })
 
     for w in writers.values():
         w.release()

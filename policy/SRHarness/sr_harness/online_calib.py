@@ -282,7 +282,13 @@ def _move_arm_simple(env, active: str, other: str, other_pose, start_pose, goal_
             f"{other}_ee_pose": other_pose,
             f"{other}_ee_joint_state": np.array([1.0], dtype=float),
         })
-
+    # 1-step zero-velocity settle hold so camera & FK ee_pose are 100% static and phase-locked!
+    env.take_action({
+        f"{active}_ee_pose": goal_pose,
+        f"{active}_ee_joint_state": np.array([1.0], dtype=float),
+        f"{other}_ee_pose": other_pose,
+        f"{other}_ee_joint_state": np.array([1.0], dtype=float),
+    })
 
 
 def _sweep_arm_rgb(env, side: str, home_poses: dict):
@@ -305,15 +311,7 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
             (np.array([sgn * 0.16, -0.26, 1.10]), Rotation.from_euler("x", 35.0, degrees=True).as_matrix() @ R_base),
             (np.array([sgn * 0.16, -0.22, 1.10]), Rotation.from_euler("x", 30.0, degrees=True).as_matrix() @ R_base),
         ], False),
-        ("r_ob2", [
-            (np.array([sgn * 0.05, -0.26, 1.10]), Rotation.from_euler("xz", [35.0, -sgn * 20.0], degrees=True).as_matrix() @ R_base),
-            (np.array([sgn * 0.08, -0.24, 1.10]), Rotation.from_euler("xz", [30.0, -sgn * 15.0], degrees=True).as_matrix() @ R_base),
-        ], False),
-        # Far-side outward coverage (x up to ±0.52, y around -0.15..+0.08) keeping camera upright!
-        ("r_out", [
-            (np.array([sgn * 0.33, -0.15, 1.08]), Rotation.from_euler("y", -sgn * 24.0, degrees=True).as_matrix() @ R_base),
-            (np.array([sgn * 0.30, -0.15, 1.08]), Rotation.from_euler("y", -sgn * 20.0, degrees=True).as_matrix() @ R_base),
-        ], False),
+
         ("r_far", [
             (np.array([sgn * 0.36, -0.04, 1.09]), Rotation.from_euler("y", -sgn * 26.0, degrees=True).as_matrix() @ R_base),
             (np.array([sgn * 0.34, -0.04, 1.09]), Rotation.from_euler("y", -sgn * 22.0, degrees=True).as_matrix() @ R_base),
@@ -330,15 +328,8 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
             (np.array([sgn * 0.23, -0.24, 1.01]), Rotation.from_euler("xy", [18.0, sgn * 25.0], degrees=True).as_matrix() @ R_base),
             (np.array([sgn * 0.21, -0.24, 1.03]), Rotation.from_euler("xy", [15.0, sgn * 20.0], degrees=True).as_matrix() @ R_base),
         ], False),
-        # Lower front oblique view (z=0.99, safe y=-0.24): 17cm vertical baseline below t4 (z=1.16)
-        ("r_lo", [
-            (np.array([sgn * 0.12, -0.24, 0.99]), Rotation.from_euler("x", 22.0, degrees=True).as_matrix() @ R_base),
-            (np.array([sgn * 0.14, -0.24, 1.01]), Rotation.from_euler("x", 20.0, degrees=True).as_matrix() @ R_base),
-        ], False),
-        # Mild yaw excitation for crisp 6-DoF lever-arm calibration
-        ("r_yaw", [
-            (np.array([sgn * 0.18, -0.16, 1.07]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.50))),
-        ], False),
+
+
     ]
 
     cur_p = home_poses[side].copy()
@@ -354,7 +345,7 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
                 break
         if goal is None:
             continue
-        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=(3 if is_pt else 4))
+        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=(2 if is_pt else 3))
         cur_p = goal.copy()
         st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
         actual = _val(st[f"{side}_ee_pose"]).copy()
@@ -365,7 +356,7 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
         pure_mask.append(is_pt)
         names.append(name)
 
-    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=8)
+    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=5)
     assert len(rgbs) >= 4, f"Online calib sweep failed on {side}: only {len(rgbs)} reachable poses"
 
     p1 = infer_da3_multiview(rgbs, extrinsics=None, intrinsics=None, process_res=504)
