@@ -1,0 +1,43 @@
+import copy, json, os, sys
+from pathlib import Path
+
+repo = Path.cwd()
+code_dir = Path(__file__).parent
+out = Path(os.environ["VISION_OUT_DIR"])
+out.mkdir(parents=True, exist_ok=True)
+layout = json.loads(Path(os.environ["VISION_LAYOUT_JSON"]).read_text())
+src = repo / "src/eval_client/main.py"
+s = src.read_text()
+
+needle = '    print("[Eval] evaluation client ready", flush=True)'
+assert s.count(needle) == 1
+s = s.replace(needle, needle + """
+    env.env_seeds = env.seed_manager.get_seeds(max_count=1)
+    env.seed_manager.get_seed_scene_info = lambda seed: __import__('copy').deepcopy(PREVIEW_LAYOUT)
+    env.reset(seed=env.env_seeds)
+    env.obs_manager.render_for_capture()
+    exec((CODE_DIR / 'grasp_steps_xylophone.py').read_text(), dict(globals(), env=env))
+    import json
+    rm = env.reward_manager
+    rew = rm.get_reward(final_check=True)
+    r0 = float(rew[0]) if hasattr(rew, '__getitem__') else float(rew)
+    ev = {'success': bool(r0 >= 0.99), 'reward': r0}
+    (PREVIEW_DIR / 'vision_eval.json').write_text(json.dumps(ev, indent=2))
+    print('XYLOPHONE_EVAL', json.dumps(ev), flush=True)
+    env.close()
+    simulation_app.close()
+    return
+""", 1)
+
+needle2 = '    env = _call_with_timeout(\n        "creating evaluation client"'
+assert s.count(needle2) == 1
+s = s.replace(needle2, """    import src.eval_client.eval_env as preview_module
+    class CaptureOnlyClient:
+        def __init__(self, **kwargs): pass
+        def call(self, func_name):
+            assert func_name == "reset"
+    preview_module.WsModelClient = CaptureOnlyClient
+""" + needle2, 1)
+
+sys.argv[0] = str(src)
+exec(compile(s, str(src), "exec"), {"__name__": "__main__", "__file__": str(src), "CODE_DIR": code_dir, "PREVIEW_DIR": out, "PREVIEW_LAYOUT": layout})
