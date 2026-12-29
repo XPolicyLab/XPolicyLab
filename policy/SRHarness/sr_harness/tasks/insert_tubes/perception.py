@@ -15,7 +15,7 @@ import sys as _sys, os as _os
 _sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."))
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
-from sr_harness.da3_depth import infer_da3_depth
+from sr_harness.online_calib import perceive_workspace_canvas, capture_wrist_rgbd_online
 
 import cv2
 from scipy.spatial.transform import Rotation
@@ -27,31 +27,8 @@ if URA_REPO not in sys.path:
 
 
 def capture_head_rgbd(env):
-    """Capture synchronized (rgb, depth, K, T_world_from_optical) from cam_head."""
-    from uni_robot_agent.integrations.robodojo.environment.geometry import capture_geometry
-    frames = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=True)
-    # Resume all cameras so subsequent video recording renders live frames!
-    try:
-        cm = env.camera_manager
-        for attr in ("camera_list", "cameras"):
-            cams = getattr(cm, attr, None)
-            if cams:
-                for c in (cams.values() if isinstance(cams, dict) else cams):
-                    if isinstance(c, (list, tuple)):
-                        for cc in c:
-                            if hasattr(cc, "resume"):
-                                cc.resume()
-                    elif hasattr(c, "resume"):
-                        c.resume()
-    except Exception as e:
-        print("WARN resume cameras:", e, flush=True)
-    f = frames["head"]
-    rgb = np.asarray(f["rgb"])
-    rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
-    depth = infer_da3_depth(rgb_cam)
-    K = np.asarray(f["intrinsic"], dtype=np.float64)
-    T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
-    return rgb, depth, K, T_w_c
+    rgb, pts_w, valid = perceive_workspace_canvas(env)
+    return rgb, pts_w, valid
 
 
 def backproject_world_points(depth: np.ndarray, K: np.ndarray, T_w_c: np.ndarray):
@@ -94,8 +71,8 @@ def perceive_scene(env):
       tubes: list of dicts, each with pos=np.ndarray(3,), axis_xy=np.ndarray(3,), rot=Rotation
       debug: dict with summary stats
     """
-    rgb, depth, K, T_w_c = capture_head_rgbd(env)
-    pts_w, valid = backproject_world_points(depth, K, T_w_c)
+    rgb, pts_w, valid = perceive_workspace_canvas(env)
+    depth = pts_w[..., 2].copy()
 
     # Estimate table Z from the median Z in the workspace table band
     ws_mask = (
@@ -244,16 +221,7 @@ def _resume_all_cameras(env):
 
 def refine_rack_with_wrist_camera(env, rack_coarse: dict, z_table: float, alias: str = "left_wrist"):
     """Capture top-down RGB-D from the observer wrist camera and fit the rack top-surface minAreaRect."""
-    from uni_robot_agent.integrations.robodojo.environment.geometry import capture_geometry
-    frames = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=True)
-    _resume_all_cameras(env)
-    f = frames[alias]
-    rgb = np.asarray(f["rgb"])
-    rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
-    depth = infer_da3_depth(rgb_cam)
-    K = np.asarray(f["intrinsic"], dtype=np.float64)
-    T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
-    pts_w, valid = backproject_world_points(depth, K, T_w_c)
+    rgb, depth, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
 
     # Top face of the rack: z in [z_table + 0.045, z_table + 0.068], near coarse rack XY
     rx, ry = float(rack_coarse["pos"][0]), float(rack_coarse["pos"][1])

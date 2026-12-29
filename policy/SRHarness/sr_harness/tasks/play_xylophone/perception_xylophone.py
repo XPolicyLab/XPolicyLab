@@ -6,7 +6,7 @@ import sys as _sys, os as _os
 _sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."))
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
-from sr_harness.da3_depth import infer_da3_depth
+from sr_harness.online_calib import perceive_workspace_canvas
 
 from scipy.spatial.transform import Rotation
 
@@ -74,14 +74,7 @@ def _fit_rect(pts_xy: np.ndarray):
 
 
 def perceive_xylophone_scene(env):
-    frames = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=True)
-    _resume_all_cameras(env)
-    f = frames["head"]
-    rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
-    depth = infer_da3_depth(rgb_cam)
-    K = np.asarray(f["intrinsic"], dtype=np.float64)
-    T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
-    pts_w, valid = backproject_world_points(depth, K, T_w_c)
+    rgb, pts_w, valid = perceive_workspace_canvas(env)
 
     # Table plane z_table
     ws_mask = valid & (pts_w[..., 0] > -0.45) & (pts_w[..., 0] < 0.45) & (pts_w[..., 1] > -0.30) & (pts_w[..., 1] < 0.25) & (pts_w[..., 2] > 0.70) & (pts_w[..., 2] < 0.80)

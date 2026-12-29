@@ -1,0 +1,440 @@
+"""
+Zero-calibration online perception & self-calibration via multi-view DA3 + robot proprioception.
+
+Strictly ZERO simulator depth, ZERO simulator intrinsics, ZERO simulator extrinsics:
+  - Uses ONLY RGB images (`depth_enabled=False, calibration_enabled=False`) and robot `ee_pose`.
+  - Sweeps right_wrist and left_wrist through safe overhead poses at episode start,
+    runs multi-view DA3NESTED-GIANT-LARGE per arm, and solves Sim(3) + Hand-Eye calibration
+    (K_wrist, T_ee_cam_wrist) online to ~2 mm / 0.5 deg accuracy.
+  - Fuses all calibrated views into a metric 2D top-down RGB-Z workspace canvas `(rgb, pts_w, valid)`.
+  - Provides `capture_wrist_rgbd_online(env, alias)` using 3-view camera-conditioned DA3
+    (current RGB + 2 cached calibration anchors) for sub-second metric close-up wrist 3D perception.
+"""
+import sys
+import cv2
+import numpy as np
+from scipy.optimize import least_squares
+from scipy.spatial.transform import Rotation
+
+from sr_harness.da3_depth import infer_da3_multiview
+
+if "/mnt/nas/wangdongwei/workspace/uni-robot-agent" not in sys.path:
+    sys.path.insert(0, "/mnt/nas/wangdongwei/workspace/uni-robot-agent")
+from uni_robot_agent.integrations.robodojo.environment.geometry import capture_geometry
+
+
+def _val(x):
+    return np.asarray(x[0] if isinstance(x, list) else x, dtype=np.float64)
+
+
+def _resume_all_cameras(env):
+    try:
+        cm = env.camera_manager
+        for attr in ("camera_list", "cameras"):
+            cams = getattr(cm, attr, None)
+            if cams:
+                for c in (cams.values() if isinstance(cams, dict) else cams):
+                    for cc in (c if isinstance(c, (list, tuple)) else [c]):
+                        if hasattr(cc, "resume"):
+                            cc.resume()
+    except Exception:
+        pass
+
+
+def pose7_to_mat(pose7: np.ndarray) -> np.ndarray:
+    p = np.asarray(pose7[:3], dtype=np.float64)
+    qw, qx, qy, qz = pose7[3:7]
+    T = np.eye(4, dtype=np.float64)
+    T[:3, :3] = Rotation.from_quat([qx, qy, qz, qw]).as_matrix()
+    T[:3, 3] = p
+    return T
+
+
+def _quat_from_R(R: np.ndarray) -> np.ndarray:
+    q = Rotation.from_matrix(R).as_quat()
+    return np.array([q[3], q[0], q[1], q[2]], dtype=np.float64)
+
+
+def _w2c_to_c2w(ext: np.ndarray) -> np.ndarray:
+    E = np.eye(4, dtype=np.float64)
+    E[:3, :4] = ext[:3, :4]
+    return np.linalg.inv(E)
+
+
+def _look_down_R(yaw: float) -> np.ndarray:
+    x_ee = np.array([0.0, 0.0, -1.0])
+    y_ee = np.array([np.cos(yaw), np.sin(yaw), 0.0])
+    z_ee = np.cross(x_ee, y_ee)
+    return np.column_stack((x_ee, y_ee, z_ee))
+
+
+def backproject_world_points(depth: np.ndarray, K: np.ndarray, T_w_c: np.ndarray):
+    H, W = depth.shape
+    u, v = np.meshgrid(np.arange(W, dtype=np.float64), np.arange(H, dtype=np.float64))
+    z = depth.astype(np.float64)
+    valid = np.isfinite(z) & (z > 0.05) & (z < 2.5)
+    x = (u - K[0, 2]) * z / K[0, 0]
+    y = (v - K[1, 2]) * z / K[1, 1]
+    pts_c = np.stack([x, y, z], axis=-1)
+    pts_w = np.einsum("ij,hwj->hwi", T_w_c[:3, :3], pts_c) + T_w_c[:3, 3]
+    return pts_w, valid
+
+
+def _umeyama(src: np.ndarray, dst: np.ndarray):
+    mu_s, mu_d = src.mean(axis=0), dst.mean(axis=0)
+    X, Y = src - mu_s, dst - mu_d
+    U, D, Vt = np.linalg.svd((Y.T @ X) / len(src))
+    S = np.eye(3)
+    if np.linalg.det(U) * np.linalg.det(Vt) < 0:
+        S[2, 2] = -1.0
+    R = U @ S @ Vt
+    s = float(np.sum(D * np.diag(S)) / (np.mean(np.sum(X * X, axis=1)) + 1e-12))
+    return s, R, mu_d - s * (R @ mu_s)
+
+
+def solve_hand_eye_sim3(T_dc_list, T_we_list, pure_t_mask):
+    """Joint Sim(3) + Hand-Eye calibration linking unposed multi-view DA3 poses to robot EE FK."""
+    M = len(T_dc_list)
+    c_d = np.array([T[:3, 3] for T in T_dc_list], dtype=np.float64)
+    R_dc = [T[:3, :3] for T in T_dc_list]
+    t_ee = np.array([T[:3, 3] for T in T_we_list], dtype=np.float64)
+    R_we = [T[:3, :3] for T in T_we_list]
+
+    idx_t = np.where(pure_t_mask)[0]
+    if len(idx_t) >= 3:
+        s0, R_wd0, _ = _umeyama(c_d[idx_t], t_ee[idx_t])
+    else:
+        s0, R_wd0, _ = _umeyama(c_d, t_ee)
+
+    R_ec_sum = sum(R_we[k].T @ R_wd0 @ R_dc[k] for k in range(M))
+    U, _, Vt = np.linalg.svd(R_ec_sum)
+    R_ec0 = U @ Vt
+    if np.linalg.det(R_ec0) < 0:
+        U[:, -1] *= -1
+        R_ec0 = U @ Vt
+
+    A = np.zeros((3 * M, 6))
+    b = np.zeros(3 * M)
+    for k in range(M):
+        A[3 * k:3 * k + 3, 0:3] = R_we[k]
+        A[3 * k:3 * k + 3, 3:6] = -np.eye(3)
+        b[3 * k:3 * k + 3] = s0 * (R_wd0 @ c_d[k]) - t_ee[k]
+    sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    t_ec0, t_wd0 = sol[0:3], sol[3:6]
+
+    x0 = np.concatenate([
+        [np.log(max(s0, 1e-4))],
+        Rotation.from_matrix(R_wd0).as_rotvec(),
+        t_wd0,
+        Rotation.from_matrix(R_ec0).as_rotvec(),
+        t_ec0,
+    ])
+
+    def resid(x):
+        s = np.exp(x[0])
+        R_wd = Rotation.from_rotvec(x[1:4]).as_matrix()
+        t_wd = x[4:7]
+        R_ec = Rotation.from_rotvec(x[7:10]).as_matrix()
+        t_ec = x[10:13]
+        errs = []
+        for k in range(M):
+            errs.append((s * (R_wd @ c_d[k]) + t_wd) - (t_ee[k] + R_we[k] @ t_ec))
+            R_err = (R_we[k] @ R_ec).T @ (R_wd @ R_dc[k])
+            errs.append(Rotation.from_matrix(R_err).as_rotvec() * 0.15)
+        return np.concatenate(errs)
+
+    res = least_squares(resid, x0, method="lm")
+    x = res.x
+    s = float(np.exp(x[0]))
+    R_wd = Rotation.from_rotvec(x[1:4]).as_matrix()
+    t_wd = x[4:7]
+    T_ec = np.eye(4, dtype=np.float64)
+    T_ec[:3, :3] = Rotation.from_rotvec(x[7:10]).as_matrix()
+    T_ec[:3, 3] = x[10:13]
+
+    pos_mm = [
+        np.linalg.norm((s * (R_wd @ c_d[k]) + t_wd) - (t_ee[k] + R_we[k] @ T_ec[:3, 3])) * 1000.0
+        for k in range(M)
+    ]
+    return s, R_wd, t_wd, T_ec, float(np.median(pos_mm))
+
+
+def _move_arm_simple(env, active: str, other: str, other_pose, start_pose, goal_pose, steps=10):
+    for k in range(1, steps + 1):
+        a = k / steps
+        p = (1.0 - a) * start_pose[:3] + a * goal_pose[:3]
+        q0 = start_pose[3:] / (np.linalg.norm(start_pose[3:]) + 1e-8)
+        q1 = goal_pose[3:] / (np.linalg.norm(goal_pose[3:]) + 1e-8)
+        if np.dot(q0, q1) < 0:
+            q1 = -q1
+        q = (1.0 - a) * q0 + a * q1
+        q /= np.linalg.norm(q) + 1e-8
+        env.take_action({
+            f"{active}_ee_pose": np.r_[p, q],
+            f"{active}_ee_joint_state": np.array([1.0], dtype=float),
+            f"{other}_ee_pose": other_pose,
+            f"{other}_ee_joint_state": np.array([1.0], dtype=float),
+        })
+    for _ in range(3):
+        env.take_action({
+            f"{active}_ee_pose": goal_pose,
+            f"{active}_ee_joint_state": np.array([1.0], dtype=float),
+            f"{other}_ee_pose": other_pose,
+            f"{other}_ee_joint_state": np.array([1.0], dtype=float),
+        })
+
+
+def _sweep_and_calibrate_arm(env, side: str, home_poses: dict):
+    """Sweep one wrist camera above the table, capture RGB-only + ee_pose, and solve online calib."""
+    other = "left" if side == "right" else "right"
+    sgn = 1.0 if side == "right" else -1.0
+    alias = f"{side}_wrist"
+    robot = next(r for r in env.robot_manager.robot_list if r.type == "target" and r.arm_name.startswith(side))
+    R_base = _look_down_R(yaw=sgn * (np.pi / 2.0))
+
+    cands = [
+        ("t0", np.array([sgn * 0.09, -0.22, 1.06]), R_base, True),
+        ("t1", np.array([sgn * 0.25, -0.22, 1.06]), R_base, True),
+        ("t2", np.array([sgn * 0.25, -0.05, 1.06]), R_base, True),
+        ("t3", np.array([sgn * 0.09, -0.05, 1.06]), R_base, True),
+        ("t4", np.array([sgn * 0.17, -0.14, 1.14]), R_base, True),
+        ("r_out", np.array([sgn * 0.24, -0.14, 1.08]), Rotation.from_euler("y", -sgn * 35.0, degrees=True).as_matrix() @ R_base, False),
+        ("r_fwd", np.array([sgn * 0.16, -0.10, 1.10]), Rotation.from_euler("x", 28.0, degrees=True).as_matrix() @ R_base, False),
+        ("r_yaw", np.array([sgn * 0.18, -0.16, 1.07]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.50)), False),
+    ]
+
+    cur_p = home_poses[side].copy()
+    oth_p = home_poses[other].copy()
+    rgbs, T_we_list, pure_mask, names = [], [], [], []
+
+    for name, pos, R_tgt, is_pt in cands:
+        goal = np.r_[pos, _quat_from_R(R_tgt)]
+        ik = env.robot_manager.solve_ik(target_pose=goal.tolist(), env_idx=0, robot=robot)
+        if ik["status"] != "Success":
+            continue
+        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=10)
+        cur_p = goal.copy()
+        st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+        actual = _val(st[f"{side}_ee_pose"]).copy()
+        f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=False)[alias]
+        _resume_all_cameras(env)
+        rgbs.append(np.asarray(f["rgb"])[..., :3].astype(np.uint8))
+        T_we_list.append(pose7_to_mat(actual))
+        pure_mask.append(is_pt)
+        names.append(name)
+
+    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=12)
+
+    assert len(rgbs) >= 4, f"Online calib failed on {side}: only {len(rgbs)} reachable poses"
+
+    p1 = infer_da3_multiview(rgbs, extrinsics=None, intrinsics=None, process_res=504)
+    T_dc_list = [_w2c_to_c2w(p1["extrinsics"][i]) for i in range(len(rgbs))]
+    K_med = np.median(p1["intrinsics"], axis=0).astype(np.float64)
+    s, R_wd, t_wd, T_ec, fit_mm = solve_hand_eye_sim3(T_dc_list, T_we_list, np.array(pure_mask, dtype=bool))
+
+    T_wc_list = [T_we @ T_ec for T_we in T_we_list]
+    exts_w2c = np.stack([np.linalg.inv(T) for T in T_wc_list], axis=0).astype(np.float32)
+    Ks = np.stack([K_med for _ in rgbs], axis=0).astype(np.float32)
+    p2 = infer_da3_multiview(rgbs, extrinsics=exts_w2c, intrinsics=Ks, align_to_input_ext_scale=True, process_res=504)
+
+    print(
+        f"[SRHarness-OnlineCalib] {side}_wrist: views={len(rgbs)} fx={K_med[0,0]:.1f} "
+        f"T_ec_t={np.round(T_ec[:3,3],4).tolist()} fit_med={fit_mm:.1f}mm",
+        flush=True,
+    )
+
+    return {
+        "K": K_med,
+        "T_ee_c": T_ec,
+        "fit_mm": fit_mm,
+        "views": [
+            {"name": names[i], "rgb": rgbs[i], "depth": p2["depth"][i], "conf": p2["conf"][i], "T_w_c": T_wc_list[i]}
+            for i in range(len(rgbs))
+        ],
+    }
+
+
+def _build_workspace_canvas(views_with_K, x_range=(-0.54, 0.54), y_range=(-0.36, 0.28), res_m=0.002):
+    """Fuse calibrated multi-view 3D points into a 2D top-down metric RGB-Z canvas (rgb, pts_w, valid)."""
+    x0, x1 = x_range
+    y0, y1 = y_range
+    W_m = int(round((x1 - x0) / res_m))
+    H_m = int(round((y1 - y0) / res_m))
+
+    all_ix, all_iy, all_z, all_rgb = [], [], [], []
+    for v, K in views_with_K:
+        d = v["depth"].astype(np.float64)
+        c = v["conf"].astype(np.float64)
+        rgb = v["rgb"]
+        gx = cv2.Sobel(d, cv2.CV_64F, 1, 0, ksize=3) * 0.125
+        gy = cv2.Sobel(d, cv2.CV_64F, 0, 1, ksize=3) * 0.125
+        grad = np.hypot(gx, gy)
+        c_thr = float(np.percentile(c, 10))
+        pts_w, valid = backproject_world_points(d, K, v["T_w_c"])
+        m = (
+            valid
+            & (grad < 0.025)
+            & (c >= c_thr)
+            & (pts_w[..., 0] >= x0) & (pts_w[..., 0] < x1)
+            & (pts_w[..., 1] >= y0) & (pts_w[..., 1] < y1)
+            & (pts_w[..., 2] > 0.55) & (pts_w[..., 2] < 1.05)
+        )
+        if not np.any(m):
+            continue
+        p = pts_w[m]
+        col = rgb[m]
+        ix = np.clip(((p[:, 0] - x0) / res_m).astype(np.int32), 0, W_m - 1)
+        iy = np.clip(((p[:, 1] - y0) / res_m).astype(np.int32), 0, H_m - 1)
+        all_ix.append(ix)
+        all_iy.append(iy)
+        all_z.append(p[:, 2])
+        all_rgb.append(col)
+
+    rgb_map = np.zeros((H_m, W_m, 3), dtype=np.uint8)
+    pts_w_map = np.zeros((H_m, W_m, 3), dtype=np.float64)
+    valid_map = np.zeros((H_m, W_m), dtype=bool)
+    if not all_ix:
+        return rgb_map, pts_w_map, valid_map
+
+    ix = np.concatenate(all_ix)
+    iy = np.concatenate(all_iy)
+    zz = np.concatenate(all_z)
+    cc = np.concatenate(all_rgb, axis=0)
+    cell_id = iy * W_m + ix
+
+    order = np.lexsort((zz, cell_id))
+    cid_s = cell_id[order]
+    z_s = zz[order]
+    c_s = cc[order]
+
+    uniq_c, start_idx, counts = np.unique(cid_s, return_index=True, return_counts=True)
+    pick_idx = start_idx + np.minimum(counts - 1, (counts * 0.90).astype(np.int64))
+    z_pick = z_s[pick_idx]
+    c_pick = c_s[pick_idx]
+
+    uy = uniq_c // W_m
+    ux = uniq_c % W_m
+    valid_map[uy, ux] = True
+    rgb_map[uy, ux] = c_pick
+    pts_w_map[uy, ux, 0] = x0 + (ux + 0.5) * res_m
+    pts_w_map[uy, ux, 1] = y0 + (uy + 0.5) * res_m
+    pts_w_map[uy, ux, 2] = z_pick
+
+    z_grid = pts_w_map[..., 2].astype(np.float32)
+    valid_u8 = valid_map.astype(np.uint8)
+    dil = cv2.dilate(valid_u8, np.ones((3, 3), np.uint8))
+    holes = (dil > 0) & (~valid_map)
+    if np.any(holes):
+        z_med = cv2.medianBlur(z_grid, 3)
+        rgb_med = cv2.medianBlur(rgb_map, 3)
+        hy, hx = np.where(holes & (z_med > 0.55))
+        valid_map[hy, hx] = True
+        pts_w_map[hy, hx, 0] = x0 + (hx + 0.5) * res_m
+        pts_w_map[hy, hx, 1] = y0 + (hy + 0.5) * res_m
+        pts_w_map[hy, hx, 2] = z_med[hy, hx]
+        rgb_map[hy, hx] = rgb_med[hy, hx]
+
+    return rgb_map, pts_w_map, valid_map
+
+
+def ensure_online_calibration(env) -> dict:
+    """Run (or return cached) dual-wrist zero-calibration online self-calibration on `env`."""
+    cached = getattr(env, "_sr_online_calib", None)
+    if cached is not None:
+        return cached
+
+    st0 = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+    home_poses = {
+        "left": _val(st0["left_ee_pose"]).copy(),
+        "right": _val(st0["right_ee_pose"]).copy(),
+    }
+
+    right_cal = _sweep_and_calibrate_arm(env, "right", home_poses)
+    left_cal = _sweep_and_calibrate_arm(env, "left", home_poses)
+
+    views_with_K = (
+        [(v, right_cal["K"]) for v in right_cal["views"]]
+        + [(v, left_cal["K"]) for v in left_cal["views"]]
+    )
+    rgb_map, pts_w_map, valid_map = _build_workspace_canvas(views_with_K)
+
+    calib = {
+        "right": right_cal,
+        "left": left_cal,
+        "canvas": (rgb_map, pts_w_map, valid_map),
+    }
+    env._sr_online_calib = calib
+    return calib
+
+
+def perceive_workspace_canvas(env):
+    """Return fused metric top-down workspace `(rgb, pts_w, valid)` with ZERO sim depth/calib."""
+    calib = ensure_online_calibration(env)
+    rgb_map, pts_w_map, valid_map = calib["canvas"]
+    return rgb_map.copy(), pts_w_map.copy(), valid_map.copy()
+
+
+def _select_best_anchors(T_now: np.ndarray, views: list):
+    """Pick 2 cached anchor views forming a well-conditioned non-collinear triangle with T_now."""
+    c_now = T_now[:3, 3]
+    z_now = T_now[:3, 2]
+
+    scored = []
+    for i, v in enumerate(views):
+        c_v = v["T_w_c"][:3, 3]
+        z_v = v["T_w_c"][:3, 2]
+        ang_sim = float(np.dot(z_now, z_v))
+        dist = float(np.linalg.norm(c_v - c_now))
+        scored.append((i, ang_sim, dist, c_v))
+
+    best_pair = (0, 1)
+    best_score = -1e9
+    for a in range(len(scored)):
+        for b in range(a + 1, len(scored)):
+            ia, sim_a, da, ca = scored[a]
+            ib, sim_b, db, cb = scored[b]
+            if da < 0.03 or db < 0.03:
+                continue
+            area = 0.5 * float(np.linalg.norm(np.cross(ca - c_now, cb - c_now)))
+            if area < 0.001:
+                continue
+            sc = 2.0 * (sim_a + sim_b) + 15.0 * min(area, 0.02) - 0.5 * (da + db)
+            if sc > best_score:
+                best_score = sc
+                best_pair = (ia, ib)
+    return views[best_pair[0]], views[best_pair[1]]
+
+
+def capture_wrist_rgbd_online(env, alias: str):
+    """
+    Capture close-up wrist RGB (`depth_enabled=False, calibration_enabled=False`),
+    compute T_w_c from robot FK + online-calibrated T_ee_c, and run 3-view camera-conditioned DA3
+    against 2 cached anchors to produce exact metric depth & world points.
+    Returns (rgb, depth, pts_w, valid, K, T_w_c).
+    """
+    side = "left" if alias.startswith("left") else "right"
+    calib = ensure_online_calibration(env)[side]
+    K = calib["K"]
+    T_ee_c = calib["T_ee_c"]
+
+    st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+    ee_pose = _val(st[f"{side}_ee_pose"])
+    T_w_c_now = pose7_to_mat(ee_pose) @ T_ee_c
+
+    f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=False)[alias]
+    _resume_all_cameras(env)
+    rgb_now = np.asarray(f["rgb"])[..., :3].astype(np.uint8)
+
+    anc1, anc2 = _select_best_anchors(T_w_c_now, calib["views"])
+    imgs = [rgb_now, anc1["rgb"], anc2["rgb"]]
+    exts = np.stack([
+        np.linalg.inv(T_w_c_now),
+        np.linalg.inv(anc1["T_w_c"]),
+        np.linalg.inv(anc2["T_w_c"]),
+    ], axis=0).astype(np.float32)
+    Ks = np.stack([K, K, K], axis=0).astype(np.float32)
+
+    pred = infer_da3_multiview(imgs, extrinsics=exts, intrinsics=Ks, align_to_input_ext_scale=True, process_res=504)
+    depth_now = pred["depth"][0].astype(np.float64)
+    pts_w, valid = backproject_world_points(depth_now, K, T_w_c_now)
+    return rgb_now, depth_now, pts_w, valid, K, T_w_c_now

@@ -19,7 +19,7 @@ if not _os.path.isdir(_os.path.join(_sr_root, "sr_harness")):
     _sr_root = "/mnt/nas/wangdongwei/workspace/XPolicyLab/policy/SRHarness"
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
-from sr_harness.da3_depth import infer_da3_depth
+from sr_harness.online_calib import capture_wrist_rgbd_online
 
 from scipy.spatial.transform import Rotation, Slerp
 import cv2
@@ -95,17 +95,7 @@ def _compute_holes(rack):
 
 def _measure_held_tube_axis(env, alias: str, hole_pos: np.ndarray):
     """Measure the held tube's actual 3D axis in world frame using the 45-deg wrist RGB-D camera."""
-    from perception import _resume_all_cameras, backproject_world_points
-    from uni_robot_agent.integrations.robodojo.environment.geometry import capture_geometry
-    res = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=True)
-    _resume_all_cameras(env)
-    f = res[alias]
-    rgb = np.asarray(f["rgb"])
-    rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
-    depth = infer_da3_depth(rgb_cam).astype(np.float64)
-    K = np.asarray(f["intrinsic"], dtype=np.float64)
-    T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
-    pts_w, valid = backproject_world_points(depth, K, T_w_c)
+    rgb, depth, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
     # Bright white tube body / orange cap (excludes matte black gripper) above the hole
     r_c, g_c, b_c = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     bright = (r_c > 140) & (g_c > 100)

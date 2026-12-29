@@ -6,7 +6,7 @@ import sys as _sys, os as _os
 _sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."))
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
-from sr_harness.da3_depth import infer_da3_depth
+from sr_harness.online_calib import perceive_workspace_canvas, capture_wrist_rgbd_online
 
 from scipy.optimize import linear_sum_assignment
 
@@ -50,14 +50,7 @@ def backproject_world_points(depth: np.ndarray, K: np.ndarray, T_w_c: np.ndarray
 def perceive_screws_scene(env, preview_dir=None):
     """Pure RGB-D perception: segment all nuts (short) and bolts (tall) on the table,
     extract median CIE-Lab color for each, and match 3 (nut, bolt) pairs by color."""
-    frame = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=True)["head"]
-    _resume_all_cameras(env)
-    rgb = np.asarray(frame["rgb"])[..., :3].astype(np.uint8)
-    rgb_cam = np.asarray(frame["rgb"], dtype=np.uint8)
-    depth = infer_da3_depth(rgb_cam)
-    K = np.asarray(frame["intrinsic"], dtype=np.float64)
-    T_w_c = np.asarray(frame["extrinsic"], dtype=np.float64)
-    pts_w, valid = backproject_world_points(depth, K, T_w_c)
+    rgb, pts_w, valid = perceive_workspace_canvas(env)
 
     # Table height from workspace median
     ws = valid & (pts_w[..., 0] > -0.48) & (pts_w[..., 0] < 0.48) & (pts_w[..., 1] > -0.30) & (pts_w[..., 1] < 0.05) & (pts_w[..., 2] > 0.65) & (pts_w[..., 2] < 0.85)
@@ -178,13 +171,7 @@ def _fit_hex_angle(pts_xy: np.ndarray) -> float:
 def inspect_hex_nut_wrist(env, nut_xy: np.ndarray, z_table: float, alias: str):
     """Top-down wrist RGB-D inspection of a hexagonal nut: returns refined (xy, hex_yaw_rad)."""
     try:
-        f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=True)[alias]
-        _resume_all_cameras(env)
-        rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
-        depth = infer_da3_depth(rgb_cam)
-        K = np.asarray(f["intrinsic"], dtype=np.float64)
-        T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
-        pts_w, valid = backproject_world_points(depth, K, T_w_c)
+        _, _, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
 
         dist = np.hypot(pts_w[..., 0] - nut_xy[0], pts_w[..., 1] - nut_xy[1])
         m = valid & (dist < 0.032) & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.025)
@@ -205,13 +192,7 @@ def inspect_hex_nut_wrist(env, nut_xy: np.ndarray, z_table: float, alias: str):
 def inspect_bolt_wrist(env, bolt_xy: np.ndarray, z_table: float, alias: str):
     """Top-down wrist RGB-D inspection of a vertical bolt: returns refined (xy, z_top, bolt_yaw_rad)."""
     try:
-        f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=True)[alias]
-        _resume_all_cameras(env)
-        rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
-        depth = infer_da3_depth(rgb_cam)
-        K = np.asarray(f["intrinsic"], dtype=np.float64)
-        T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
-        pts_w, valid = backproject_world_points(depth, K, T_w_c)
+        _, _, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
 
         dist = np.hypot(pts_w[..., 0] - bolt_xy[0], pts_w[..., 1] - bolt_xy[1])
         m = valid & (dist < 0.028) & (pts_w[..., 2] > z_table + 0.035) & (pts_w[..., 2] < z_table + 0.065)
