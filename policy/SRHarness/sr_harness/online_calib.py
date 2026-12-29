@@ -354,7 +354,7 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
                 break
         if goal is None:
             continue
-        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=(3 if len(rgbs) == 0 else 2))
+        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=(3 if is_pt else 4))
         cur_p = goal.copy()
         st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
         actual = _val(st[f"{side}_ee_pose"]).copy()
@@ -365,7 +365,7 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
         pure_mask.append(is_pt)
         names.append(name)
 
-    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=3)
+    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=8)
     assert len(rgbs) >= 4, f"Online calib sweep failed on {side}: only {len(rgbs)} reachable poses"
 
     p1 = infer_da3_multiview(rgbs, extrinsics=None, intrinsics=None, process_res=504)
