@@ -1,24 +1,36 @@
 """Shared Depth Anything 3 (DA3) monocular metric depth inference helper."""
+import json
 import os
+import subprocess
 import sys
+import tempfile
 import types
 import cv2
 import numpy as np
 from PIL import Image
 
 _DA3_MODEL = None
+_DA3_PROC = None
 
 
 def _ensure_da3_importable():
     repo_src = os.environ.get("SRHARNESS_DA3_REPO", "/mnt/nas/hanli/Depth-Anything-3/src")
     if os.path.isdir(repo_src) and repo_src not in sys.path:
         sys.path.insert(0, repo_src)
-    # Optional moviepy stub if only video GS export is missing
     try:
         import moviepy.editor  # noqa: F401
     except Exception:
         sys.modules.setdefault("moviepy", types.ModuleType("moviepy"))
         sys.modules.setdefault("moviepy.editor", types.ModuleType("moviepy.editor"))
+
+
+def _can_import_da3_in_process() -> bool:
+    try:
+        _ensure_da3_importable()
+        import depth_anything_3.api  # noqa: F401
+        return True
+    except Exception:
+        return False
 
 
 def get_da3_model():
@@ -40,18 +52,79 @@ def get_da3_model():
     return _DA3_MODEL
 
 
-def infer_da3_depth(rgb: np.ndarray, process_res: int = 504) -> np.ndarray:
-    """Estimate metric depth (H, W) float32 in meters from an RGB uint8 image using DA3."""
-    import torch
+_WORKER_CODE = """
+import json, os, sys, cv2, numpy as np, torch
+from PIL import Image
+sys.path.insert(0, os.environ.get("SRHARNESS_DA3_REPO", "/mnt/nas/hanli/Depth-Anything-3/src"))
+from depth_anything_3.api import DepthAnything3
 
-    if rgb.ndim != 3 or rgb.shape[2] != 3:
-        raise ValueError(f"Expected (H, W, 3) RGB image, got {rgb.shape}")
+model_path = os.environ.get("SRHARNESS_DA3_MODEL", "/mnt/nas/wangdongwei/models/DA3NESTED-GIANT-LARGE")
+device = "cuda" if torch.cuda.is_available() else "cpu"
+model = DepthAnything3.from_pretrained(model_path).to(device)
+model.eval()
+sys.stdout.write("READY\n")
+sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rgb = np.load(req["rgb_path"])
     H, W = rgb.shape[:2]
-    pil_img = Image.fromarray(np.ascontiguousarray(rgb, dtype=np.uint8))
-    model = get_da3_model()
     with torch.no_grad():
-        pred = model.inference(image=[pil_img], process_res=process_res)
+        pred = model.inference(image=[Image.fromarray(rgb)], process_res=int(req.get("process_res", 504)))
     depth = np.asarray(pred.depth[0], dtype=np.float32)
     if depth.shape != (H, W):
         depth = cv2.resize(depth, (W, H), interpolation=cv2.INTER_LINEAR).astype(np.float32)
-    return depth
+    np.save(req["out_path"], depth)
+    sys.stdout.write("OK\n")
+    sys.stdout.flush()
+"""
+
+
+def _get_worker():
+    global _DA3_PROC
+    if _DA3_PROC is None or _DA3_PROC.poll() is not None:
+        da3_py = os.environ.get("SRHARNESS_DA3_PYTHON", "/root/miniconda3/envs/RoboDojo/bin/python")
+        print(f"[SRHarness-DA3] Starting persistent DA3 worker via {da3_py}...", flush=True)
+        _DA3_PROC = subprocess.Popen(
+            [da3_py, "-u", "-c", _WORKER_CODE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        ready = _DA3_PROC.stdout.readline().strip()
+        if ready != "READY":
+            raise RuntimeError(f"DA3 worker failed to start: {ready!r}")
+    return _DA3_PROC
+
+
+def infer_da3_depth(rgb: np.ndarray, process_res: int = 504) -> np.ndarray:
+    """Estimate metric depth (H, W) float32 in meters from an RGB uint8 image using DA3."""
+    if rgb.ndim != 3 or rgb.shape[2] != 3:
+        raise ValueError(f"Expected (H, W, 3) RGB image, got {rgb.shape}")
+    rgb_u8 = np.ascontiguousarray(rgb, dtype=np.uint8)
+    H, W = rgb_u8.shape[:2]
+
+    if _can_import_da3_in_process():
+        import torch
+        model = get_da3_model()
+        with torch.no_grad():
+            pred = model.inference(image=[Image.fromarray(rgb_u8)], process_res=process_res)
+        depth = np.asarray(pred.depth[0], dtype=np.float32)
+        if depth.shape != (H, W):
+            depth = cv2.resize(depth, (W, H), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+        return depth
+
+    proc = _get_worker()
+    with tempfile.TemporaryDirectory(prefix="da3_") as td:
+        rgb_p = os.path.join(td, "rgb.npy")
+        out_p = os.path.join(td, "depth.npy")
+        np.save(rgb_p, rgb_u8)
+        proc.stdin.write(json.dumps({"rgb_path": rgb_p, "out_path": out_p, "process_res": process_res}) + "\n")
+        proc.stdin.flush()
+        ack = proc.stdout.readline().strip()
+        if ack != "OK":
+            raise RuntimeError(f"DA3 worker inference failed: {ack!r}")
+        return np.load(out_p)
