@@ -27,7 +27,7 @@ import cv2
 VISION_DIR = Path(__file__).parent if "__file__" in globals() else PREVIEW_DIR
 if str(VISION_DIR) not in sys.path:
     sys.path.insert(0, str(VISION_DIR))
-from perception import perceive_scene, refine_rack_with_wrist_camera
+from perception import perceive_scene, refine_rack_with_wrist_camera, refine_tube_wrist_rgb_closed_loop
 
 
 def _val(x):
@@ -172,50 +172,81 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         cur_pose = _val(st[f"{side}_ee_pose"])
         cur_g = float(_val(st[f"{side}_ee_joint_state"])[0])
 
-        # Top-down grasp pose aligned with tube axis
-        y_axis = obj.as_matrix()[:, 1].copy()
-        y_axis[2] = 0.0
-        y_axis /= np.linalg.norm(y_axis)
-        x_down = np.array([0.0, 0.0, -1.0])
-        y_perp = np.cross(x_down, y_axis)
-        angles = [Rotation.from_matrix(np.column_stack((x_down, s * y_perp, np.cross(x_down, s * y_perp)))) for s in (1, -1)]
-        reference = Rotation.from_quat(np.array([-0.3814, 0.3238, 0.66, 0.5604]))
-        angles_sorted = sorted(angles, key=lambda rr: (rr.inv() * reference).magnitude())
-        g_cand = p + obj.apply([0.0, 0.068, 0.0])
-        near_rack = (abs(float(g_cand[0] - rack["pos"][0])) < 0.195) and (abs(float(g_cand[1] - rack["pos"][1])) < 0.145)
-        g_off = 0.058 if near_rack else 0.068
-        grasp_pos = p + obj.apply([0.0, g_off, 0.0]) + np.array([0.0, 0.0, 0.142])
-        pre_pos = grasp_pos + np.array([0.0, 0.0, 0.075])
         robot = next(r for r in env.robot_manager.robot_list if r.type == "target" and r.arm_name.startswith(side))
-        ik_ok = False
-        q = None
-        lift_pos = None
-        for cand_rot in angles_sorted:
-            cand_q = cand_rot.as_quat()[[3, 0, 1, 2]]
-            if env.robot_manager.solve_ik(target_pose=[*pre_pos, *cand_q], env_idx=0, robot=robot)["status"] != "Success":
-                continue
-            if env.robot_manager.solve_ik(target_pose=[*grasp_pos, *cand_q], env_idx=0, robot=robot)["status"] != "Success":
-                continue
-            for lift_dz in (0.11, 0.08, 0.06):
-                cand_lift = grasp_pos + np.array([0.0, 0.0, lift_dz])
-                if env.robot_manager.solve_ik(target_pose=[*cand_lift, *cand_q], env_idx=0, robot=robot)["status"] == "Success":
-                    q = cand_q
-                    lift_pos = cand_lift
-                    ik_ok = True
-                    print(f"TUBE{idx} IK OK ({side}, lift_dz={lift_dz})", flush=True)
-                    break
-            if ik_ok:
-                break
+        reference = Rotation.from_quat(np.array([-0.3814, 0.3238, 0.66, 0.5604]))
+        z_table_est = float(debug["z_table"])
+
+        def _plan_topdown_grasp(p_cur, obj_cur, pre_dz_cands=(0.105, 0.085, 0.075)):
+            y_ax = obj_cur.as_matrix()[:, 1].copy()
+            y_ax[2] = 0.0
+            y_ax /= np.linalg.norm(y_ax) + 1e-8
+            x_dn = np.array([0.0, 0.0, -1.0])
+            y_pp = np.cross(x_dn, y_ax)
+            angs = [Rotation.from_matrix(np.column_stack((x_dn, s * y_pp, np.cross(x_dn, s * y_pp)))) for s in (1, -1)]
+            angs.sort(key=lambda rr: (rr.inv() * reference).magnitude())
+            g_cand_loc = p_cur + obj_cur.apply([0.0, 0.068, 0.0])
+            near_rk = (abs(float(g_cand_loc[0] - rack["pos"][0])) < 0.195) and (abs(float(g_cand_loc[1] - rack["pos"][1])) < 0.145)
+            g_off_loc = 0.062 if near_rk else 0.068
+            g_pos = p_cur + obj_cur.apply([0.0, g_off_loc, 0.0]) + np.array([0.0, 0.0, 0.142])
+            for pre_dz in pre_dz_cands:
+                p_pre = g_pos + np.array([0.0, 0.0, pre_dz])
+                for cand_rot in angs:
+                    cand_q = cand_rot.as_quat()[[3, 0, 1, 2]]
+                    if env.robot_manager.solve_ik(target_pose=[*p_pre, *cand_q], env_idx=0, robot=robot)["status"] != "Success":
+                        continue
+                    if env.robot_manager.solve_ik(target_pose=[*g_pos, *cand_q], env_idx=0, robot=robot)["status"] != "Success":
+                        continue
+                    for l_dz in (0.11, 0.08, 0.06):
+                        cand_lift = g_pos + np.array([0.0, 0.0, l_dz])
+                        if env.robot_manager.solve_ik(target_pose=[*cand_lift, *cand_q], env_idx=0, robot=robot)["status"] == "Success":
+                            return True, p_pre, g_pos, cand_lift, cand_q, g_off_loc, l_dz
+            return False, None, None, None, None, 0.068, 0.0
+
+        ik_ok, pre_pos, grasp_pos, lift_pos, q, g_off, lift_dz = _plan_topdown_grasp(p, obj)
         if not ik_ok:
             print(f"TUBE{idx} IK FAILED ({side})", flush=True)
             results.append({"tube_id": idx, "arm": side, "status": "ik_failed"})
             continue
+        print(f"TUBE{idx} IK OK ({side}, lift_dz={lift_dz}, pre_dz={pre_pos[2]-grasp_pos[2]:.3f})", flush=True)
 
-        # Phase 1: Grasp tube
+        # Phase 1a: Move above tube to pre_pos (gripper wide open)
+        cur_pose, cur_g = _move_arm(
+            env, side, other, other_pose, other_g, cur_pose, cur_g,
+            np.r_[pre_pos, q], 1.0, 6, decode_image_bit, writers, preview_dir
+        )
+
+        # Phase 1b: ZERO-DEPTH Pure-RGB Wrist Pixel Closed-Loop Servoing (< 3 ms/iter, up to 2 iters)
+        cur_axis_xy = obj.as_matrix()[:2, 1].copy()
+        cur_axis_xy /= np.linalg.norm(cur_axis_xy) + 1e-8
+        cur_yaw = float(np.arctan2(cur_axis_xy[1], cur_axis_xy[0])) - np.pi / 2.0
+        for ibvs_it in range(2):
+            ref = refine_tube_wrist_rgb_closed_loop(env, side, p, cur_axis_xy, rack, z_table_est, g_off=g_off)
+            if ref is None:
+                print(f"TUBE{idx} [WRIST-RGB-IBVS] it={ibvs_it} no_det (keep current)", flush=True)
+                break
+            dxy = float(np.linalg.norm(ref["grasp_xy"] - grasp_pos[:2]))
+            dyaw = float(np.rad2deg((ref["yaw"] - cur_yaw + np.pi) % (2.0 * np.pi) - np.pi))
+            print(f"TUBE{idx} [WRIST-RGB-IBVS] it={ibvs_it} dxy={dxy*1000:.1f}mm dyaw={dyaw:+.1f}deg cap_px={ref['cap_px']} maj={ref['maj_len']*1000:.0f}mm", flush=True)
+            ok2, pre2, grasp2, lift2, q2, g_off2, _ = _plan_topdown_grasp(
+                ref["pos"], ref["rot"], pre_dz_cands=(float(pre_pos[2] - grasp_pos[2]), 0.085, 0.075)
+            )
+            if not ok2:
+                break
+            p, obj = ref["pos"], ref["rot"]
+            cur_axis_xy = ref["axis_xy"][:2]
+            cur_yaw = ref["yaw"]
+            pre_pos, grasp_pos, lift_pos, q, g_off = pre2, grasp2, lift2, q2, g_off2
+            if dxy < 0.0025 and abs(dyaw) < 3.0:
+                break
+            cur_pose, cur_g = _move_arm(
+                env, side, other, other_pose, other_g, cur_pose, cur_g,
+                np.r_[pre_pos, q], 1.0, 4, decode_image_bit, writers, preview_dir
+            )
+
+        # Phase 1c: Descend & firmly close on upper straight barrel
         for name, xyz, goal_g, count in [
-            ("approach", pre_pos, 1.0, 6),
             ("descend", grasp_pos, 1.0, 7),
-            ("close", grasp_pos, 0.25, 7),
+            ("close", grasp_pos, 0.20, 7),
         ]:
             cur_pose, cur_g = _move_arm(
                 env, side, other, other_pose, other_g, cur_pose, cur_g,
@@ -234,7 +265,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
 
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[lift_pos, q], 0.25, 8, decode_image_bit, writers, preview_dir
+            np.r_[lift_pos, q], 0.20, 8, decode_image_bit, writers, preview_dir
         )
 
         # Phase 2: Rotate tube upright AND spin around vertical Z-axis to canonical forward wrist pose (+Y)
@@ -257,7 +288,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         q_up = R_ee_canon.as_quat()[[3, 0, 1, 2]]
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[cur_pose[:3], q_up], 0.25, 14, decode_image_bit, writers, preview_dir
+            np.r_[cur_pose[:3], q_up], 0.20, 14, decode_image_bit, writers, preview_dir
         )
 
         observer_moved = False
@@ -297,7 +328,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         # Move to above_hole first
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[above_hole_ee, q_up], 0.25, 15, decode_image_bit, writers, preview_dir
+            np.r_[above_hole_ee, q_up], 0.20, 15, decode_image_bit, writers, preview_dir
         )
 
         for name, xyz, count in [
@@ -306,7 +337,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         ]:
             cur_pose, cur_g = _move_arm(
                 env, side, other, other_pose, other_g, cur_pose, cur_g,
-                np.r_[xyz, q_up], 0.25, count, decode_image_bit, writers, preview_dir
+                np.r_[xyz, q_up], 0.20, count, decode_image_bit, writers, preview_dir
             )
 
         # Phase 4: 2-stage gravity-settle release -> Retreat -> Return both arms to home

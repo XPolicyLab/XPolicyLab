@@ -306,3 +306,155 @@ def _resume_all_cameras(env):
 def refine_rack_with_wrist_camera(env, rack_coarse: dict, z_table: float, alias: str = "left_wrist"):
     """Keep the Scheme 1 clean cam_head SAM3 + ray-plane rack pose."""
     return rack_coarse
+
+
+def refine_tube_wrist_rgb_closed_loop(env, side: str, target_p: np.ndarray, target_axis_xy: np.ndarray, rack: dict, z_table: float, g_off: float = 0.065):
+    """Zero-depth Pure-RGB wrist pixel closed-loop tube localizer (< 3 ms OpenCV).
+
+    Captures 1 wrist RGB frame (depth_enabled=False, calibration_enabled=False), segments white body
+    + orange cap, and intersects pixels with the known horizontal tube plane z = z_table + 0.025
+    using online-calibrated (K_w, T_ee_c) and live ee_pose.
+    """
+    from sr_harness.online_calib import pose7_to_mat
+    from uni_robot_agent.integrations.robodojo.environment.geometry import capture_geometry
+
+    calib = getattr(env, "_sr_online_calib", None)
+    if calib is None or side not in calib:
+        return None
+    K_w = calib[side]["K"]
+    T_ee_c = calib[side]["T_ee_c"]
+    alias = f"{side}_wrist"
+
+    st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+    ee_raw = st[f"{side}_ee_pose"]
+    if hasattr(ee_raw, "detach"):
+        ee_raw = ee_raw.detach().cpu()
+    ee_pose = np.asarray(ee_raw, dtype=np.float64).reshape(-1)
+    T_w_c = pose7_to_mat(ee_pose) @ T_ee_c
+
+    f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=False)[alias]
+    _resume_all_cameras(env)
+    rgb = np.asarray(f["rgb"])[..., :3].astype(np.uint8)
+    H, W = rgb.shape[:2]
+
+    r_ch = rgb[..., 0].astype(np.int16)
+    g_ch = rgb[..., 1].astype(np.int16)
+    b_ch = rgb[..., 2].astype(np.int16)
+    mx = np.maximum(np.maximum(r_ch, g_ch), b_ch)
+    mn = np.minimum(np.minimum(r_ch, g_ch), b_ch)
+
+    # White tube body (low saturation, bright) + bright orange ribbed cap (excludes wood & black fingers!)
+    white_px = (r_ch > 135) & (g_ch > 135) & (b_ch > 135) & ((mx - mn) < 35)
+    orange_px = (r_ch > 165) & (g_ch > 68) & (b_ch < 98) & ((r_ch - b_ch) > 70)
+    blue_rack = (b_ch > 135) & ((b_ch - r_ch) > 30)
+    blue_dil = cv2.dilate(blue_rack.astype(np.uint8), np.ones((17, 17), np.uint8)) > 0
+
+    tube_mask = (white_px | orange_px) & (~blue_dil)
+    # Clean noise without merging adjacent tubes (OPEN only; small CLOSE 5x5 to bridge cap-body seam)
+    u8 = cv2.morphologyEx((tube_mask.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    u8 = cv2.morphologyEx(u8, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+
+    n_cc, labels = cv2.connectedComponents(u8)
+    if n_cc <= 1:
+        return None
+
+    cam_pos = T_w_c[:3, 3]
+    rays_w = _compute_world_rays(H, W, K_w, T_w_c)
+    z_surf = float(z_table) + 0.025
+    z_cap = float(z_table) + 0.028
+
+    rack_pos = np.asarray(rack["pos"], dtype=np.float64)
+    rack_rot_inv = rack["rot"].inv()
+
+    ax_ref = np.asarray(target_axis_xy[:2], dtype=np.float64)
+    ax_ref = ax_ref / (np.linalg.norm(ax_ref) + 1e-8)
+    target_grasp_xy = np.asarray(target_p[:2], dtype=np.float64) + g_off * ax_ref
+
+    best = None
+    best_dist = 0.085  # 8.5 cm max capture radius
+    for cid in range(1, n_cc):
+        cm = (labels == cid)
+        n_px = int(cm.sum())
+        if n_px < 400:
+            continue
+        # Subsample dense close-up mask to max ~3000 pts for < 2 ms speed
+        ys, xs = np.where(cm)
+        if len(xs) > 3000:
+            step = max(1, len(xs) // 3000)
+            ys_s, xs_s = ys[::step], xs[::step]
+        else:
+            ys_s, xs_s = ys, xs
+        r_vec = rays_w[ys_s, xs_s]
+        rz = np.where(np.abs(r_vec[:, 2]) > 1e-4, r_vec[:, 2], -1.0)
+        d = (z_surf - cam_pos[2]) / rz
+        ok = (d > 0.08) & (d < 0.85)
+        if int(ok.sum()) < 250:
+            continue
+        pts = cam_pos[None, :] + r_vec[ok] * d[ok, None]
+        # Exclude pixels lying on the test-tube rack footprint (e.g. grey rack base!)
+        loc = rack_rot_inv.apply(pts - rack_pos[None, :])
+        off_rack = (np.abs(loc[:, 0]) > 0.118) | (np.abs(loc[:, 1]) > 0.062)
+        pts = pts[off_rack]
+        if len(pts) < 200:
+            continue
+
+        center_xy, major, maj_len, min_len = _pca_2d(pts[:, :2])
+        if not (0.035 <= maj_len <= 0.185 and min_len <= 0.065):
+            continue
+
+        # Check orange cap inside this component
+        cap_m = cm & orange_px
+        cap_n = int(cap_m.sum())
+        axis = major.copy()
+        cap_xy = None
+        if cap_n >= 120:
+            cys, cxs = np.where(cap_m)
+            if len(cxs) > 1500:
+                st_c = max(1, len(cxs) // 1500)
+                cys, cxs = cys[::st_c], cxs[::st_c]
+            rc = rays_w[cys, cxs]
+            rcz = np.where(np.abs(rc[:, 2]) > 1e-4, rc[:, 2], -1.0)
+            dc = (z_cap - cam_pos[2]) / rcz
+            okc = (dc > 0.08) & (dc < 0.85)
+            if int(okc.sum()) >= 60:
+                cpts = cam_pos[None, :] + rc[okc] * dc[okc, None]
+                cap_xy = np.median(cpts[:, :2], axis=0)
+                if float((cap_xy - center_xy) @ axis) < 0:
+                    axis = -axis
+        else:
+            # Align with prior axis direction
+            if float(axis @ ax_ref) < 0:
+                axis = -axis
+
+        # If tip was clipped at border (short maj_len) and cap is seen, anchor to cap; else use PCA center!
+        if maj_len >= 0.095:
+            p_xy = center_xy - 0.058 * axis
+            # Guard against tapered-tip drift: cap should sit ~0.105..0.122 ahead of p_xy
+            if cap_xy is not None:
+                cap_along = float((cap_xy - p_xy) @ axis)
+                if cap_along < 0.095 or cap_along > 0.128:
+                    p_xy = cap_xy - 0.112 * axis
+        elif cap_xy is not None:
+            if maj_len < 0.060:
+                axis = ax_ref.copy()
+            p_xy = cap_xy - 0.112 * axis
+        else:
+            continue
+
+        grasp_xy = p_xy + g_off * axis
+        dist = float(np.linalg.norm(grasp_xy - target_grasp_xy))
+        if dist < best_dist:
+            best_dist = dist
+            yaw = float(np.arctan2(axis[1], axis[0])) - np.pi / 2.0
+            best = {
+                "pos": np.array([p_xy[0], p_xy[1], float(z_table) + 0.016], dtype=float),
+                "axis_xy": np.array([axis[0], axis[1], 0.0], dtype=float),
+                "yaw": yaw,
+                "rot": Rotation.from_euler("z", yaw),
+                "grasp_xy": grasp_xy,
+                "maj_len": maj_len,
+                "min_len": min_len,
+                "cap_px": cap_n,
+                "n_px": n_px,
+            }
+    return best

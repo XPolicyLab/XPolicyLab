@@ -867,7 +867,7 @@ def ensure_online_calibration(env, need_head: bool = False) -> dict:
             & (np.abs(pw_v[..., 0]) < 0.42) & (pw_v[..., 1] > -0.26) & (pw_v[..., 1] < 0.15)
         )
         if int(m_t.sum()) > 800:
-            zt_wrist_views.append(float(np.percentile(pw_v[m_t, 2], 15)))
+            zt_wrist_views.append(float(np.percentile(pw_v[m_t, 2], 25)))
     z_table_clean = float(np.median(zt_wrist_views)) if zt_wrist_views else z_table_global
     print(f"[SRHarness-OnlineCalib] Clean wrist z_table={z_table_clean:.4f} (canvas={z_table_global:.4f})", flush=True)
 
