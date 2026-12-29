@@ -56,7 +56,7 @@ def _move_arm(env, active, other, other_pose, other_g, start_pose, start_g, goal
 
 def run_vision_play_xylophone(env, preview_dir: Path):
     env.run_reward()
-    env.step_lim = 500
+    # Respect official RoboDojo env.step_lim (500)
     writers = {}
 
     xyl, mal, debug = perceive_xylophone_scene(env)
@@ -111,7 +111,7 @@ def run_vision_play_xylophone(env, preview_dir: Path):
         print("MALLET_GRASP_IK_FAILED", flush=True)
         return
 
-    for xyz, gg, cnt in [(pre_pos, 1.0, 22), (grasp_pos, 1.0, 18), (grasp_pos, 0.0, 28)]:
+    for xyz, gg, cnt in [(pre_pos, 1.0, 12), (grasp_pos, 1.0, 10), (grasp_pos, 0.0, 14)]:
         cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[xyz, q_g], gg, cnt, writers, preview_dir)
 
     # Record rigid transform from EE to mallet beat point ([0, -0.001, -0.01])
@@ -130,7 +130,7 @@ def run_vision_play_xylophone(env, preview_dir: Path):
     t_ee_to_beat = R_ee0.inv().apply(beat_world0 - ee0[:3])
     R_ee_to_mal = R_ee0.inv() * R_m
 
-    cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[lift_pos, q_g], 0.0, 18, writers, preview_dir)
+    cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[lift_pos, q_g], 0.0, 10, writers, preview_dir)
     try:
         from uni_robot_agent.integrations.robodojo.environment.geometry import capture_geometry
         _f2 = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=False)["head"]
@@ -194,10 +194,10 @@ def run_vision_play_xylophone(env, preview_dir: Path):
 
     # Step 3: Strike all 8 keys from left (hit_0) to right (hit_7) cleanly!
     for i, (p_hov, p_hit, q_st, _) in enumerate(key_plans):
-        cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[p_hov, q_st], 0.0, 18 if i == 0 else 12, writers, preview_dir)
-        cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[p_hit, q_st], 0.0, 14, writers, preview_dir)
+        cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[p_hov, q_st], 0.0, 12 if i == 0 else 8, writers, preview_dir)
+        cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[p_hit, q_st], 0.0, 9, writers, preview_dir)
         print(f"STRIKE_{i} remaining_stages={len(env.reward_manager.check_list[0])}", flush=True)
-        cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[p_hov, q_st], 0.0, 12, writers, preview_dir)
+        cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[p_hov, q_st], 0.0, 7, writers, preview_dir)
 
     for w in writers.values():
         if hasattr(w, "release"): w.release()

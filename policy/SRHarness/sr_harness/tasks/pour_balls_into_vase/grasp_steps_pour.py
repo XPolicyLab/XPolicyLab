@@ -320,7 +320,7 @@ def _plan_obs_45deg_pose(env, side, target_xy, target_z, home_pose, is_vase=Fals
 
 def run_vision_pour_balls(env, preview_dir: Path):
     env.run_reward()
-    env.step_lim = 2000
+    # Respect official RoboDojo env.step_lim (600)
     writers = {}
 
     st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
@@ -351,13 +351,13 @@ def run_vision_pour_balls(env, preview_dir: Path):
         v_oth = "left" if vase_obs_side == "right" else "right"
         obs_p[vase_obs_side], obs_g[vase_obs_side] = _move_arm(
             env, vase_obs_side, v_oth, obs_p[v_oth], obs_g[v_oth],
-            obs_p[vase_obs_side], obs_g[vase_obs_side], v_obs_pose, 1.0, 28, writers, preview_dir
+            obs_p[vase_obs_side], obs_g[vase_obs_side], v_obs_pose, 1.0, 12, writers, preview_dir
         )
         vase = refine_vase_with_wrist(env, vase_obs_side, vase, z_table)
         if vase_obs_side != cup_obs_side:
             obs_p[vase_obs_side], obs_g[vase_obs_side] = _move_arm(
                 env, vase_obs_side, v_oth, obs_p[v_oth], obs_g[v_oth],
-                obs_p[vase_obs_side], obs_g[vase_obs_side], home_poses[vase_obs_side], 1.0, 28, writers, preview_dir
+                obs_p[vase_obs_side], obs_g[vase_obs_side], home_poses[vase_obs_side], 1.0, 12, writers, preview_dir
             )
 
     # Observe cup from 45-deg oblique overhead
@@ -366,19 +366,19 @@ def run_vision_pour_balls(env, preview_dir: Path):
         c_oth = "left" if cup_obs_side == "right" else "right"
         obs_p[cup_obs_side], obs_g[cup_obs_side] = _move_arm(
             env, cup_obs_side, c_oth, obs_p[c_oth], obs_g[c_oth],
-            obs_p[cup_obs_side], obs_g[cup_obs_side], c_obs_pose, 1.0, 28, writers, preview_dir
+            obs_p[cup_obs_side], obs_g[cup_obs_side], c_obs_pose, 1.0, 12, writers, preview_dir
         )
         ref_cup_xy = refine_cup_xy_with_wrist(env, cup_obs_side, cup["pos"][:2], z_table)
         cup["pos"] = np.array([ref_cup_xy[0], ref_cup_xy[1], float(cup["pos"][2])], dtype=float)
         obs_p[cup_obs_side], obs_g[cup_obs_side] = _move_arm(
             env, cup_obs_side, c_oth, obs_p[c_oth], obs_g[c_oth],
-            obs_p[cup_obs_side], obs_g[cup_obs_side], home_poses[cup_obs_side], 1.0, 28, writers, preview_dir
+            obs_p[cup_obs_side], obs_g[cup_obs_side], home_poses[cup_obs_side], 1.0, 12, writers, preview_dir
         )
     elif vase_obs_side == cup_obs_side and v_obs_pose is not None:
         v_oth = "left" if vase_obs_side == "right" else "right"
         obs_p[vase_obs_side], obs_g[vase_obs_side] = _move_arm(
             env, vase_obs_side, v_oth, obs_p[v_oth], obs_g[v_oth],
-            obs_p[vase_obs_side], obs_g[vase_obs_side], home_poses[vase_obs_side], 1.0, 28, writers, preview_dir
+            obs_p[vase_obs_side], obs_g[vase_obs_side], home_poses[vase_obs_side], 1.0, 12, writers, preview_dir
         )
 
     cup_height = float(cup["z_max"] - z_table)
@@ -431,18 +431,18 @@ def run_vision_pour_balls(env, preview_dir: Path):
                 tuck_p[1] += dy
                 tuck_p[2] += dz
                 if _check_chained_ik(env, oth_robot, [oth_p, tuck_p], max_dq=0.60):
-                    oth_p, oth_g = _move_arm(env, other, side, cur_p, cur_g, oth_p, oth_g, tuck_p, 1.0, 28, writers, preview_dir)
+                    oth_p, oth_g = _move_arm(env, other, side, cur_p, cur_g, oth_p, oth_g, tuck_p, 1.0, 10, writers, preview_dir)
                     other_tucked = True
                     print(f"TUCK_OTHER_ARM side={other} pos={[round(float(x),3) for x in tuck_p[:3]]}", flush=True)
                     break
         R_g, q_g = plan["R_g"], plan["q_g"]
-        for xyz, gv, cnt in [(plan["pre_pos_high"], 1.0, 36), (plan["pre_pos"], 1.0, 22)]:
+        for xyz, gv, cnt in [(plan["pre_pos_high"], 1.0, 12), (plan["pre_pos"], 1.0, 8)]:
             cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
         ref_xy = refine_cup_xy_with_wrist(env, side, cup["pos"][:2], z_table)
         x_ee_g = R_g.as_matrix()[:, 0]
         g_pos_ref = np.array([ref_xy[0], ref_xy[1], z_table + 0.028], dtype=float) - 0.128 * x_ee_g
         l_pos_ref = np.array([g_pos_ref[0], g_pos_ref[1], plan["lift_pos"][2]], dtype=float)
-        for xyz, gv, cnt in [(g_pos_ref, 1.0, 22), (g_pos_ref, g_hold, 35), (l_pos_ref, g_hold, 25)]:
+        for xyz, gv, cnt in [(g_pos_ref, 1.0, 8), (g_pos_ref, g_hold, 14), (l_pos_ref, g_hold, 10)]:
             cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
     else:
         # Table relay: try candidate clear center spots, prefer horizontal relay (reaches front cups!) then vertical rim
@@ -492,14 +492,14 @@ def run_vision_pour_balls(env, preview_dir: Path):
                 tuck_p[1] += dy
                 tuck_p[2] += dz
                 if _check_chained_ik(env, g_oth_robot, [arm_p[g_oth], tuck_p], max_dq=0.60):
-                    arm_p[g_oth], arm_g[g_oth] = _move_arm(env, g_oth, grasp_side, arm_p[grasp_side], arm_g[grasp_side], arm_p[g_oth], arm_g[g_oth], tuck_p, 1.0, 28, writers, preview_dir)
+                    arm_p[g_oth], arm_g[g_oth] = _move_arm(env, g_oth, grasp_side, arm_p[grasp_side], arm_g[grasp_side], arm_p[g_oth], arm_g[g_oth], tuck_p, 1.0, 10, writers, preview_dir)
                     relay_oth_tucked = True
                     print(f"TUCK_RELAY_OTHER side={g_oth} pos={[round(float(x),3) for x in tuck_p[:3]]}", flush=True)
                     break
 
         if relay_info[0] == "horiz":
             _, R_r, q_r, pre_h, pre_r, grasp_r, lift_r, rel_ab, rel_dn, rel_ret = relay_info
-            for xyz, gv, cnt in [(pre_h, 1.0, 36), (pre_r, 1.0, 22)]:
+            for xyz, gv, cnt in [(pre_h, 1.0, 12), (pre_r, 1.0, 8)]:
                 arm_p[grasp_side], arm_g[grasp_side] = _move_arm(env, grasp_side, g_oth, arm_p[g_oth], arm_g[g_oth], arm_p[grasp_side], arm_g[grasp_side], np.r_[xyz, q_r], gv, cnt, writers, preview_dir)
             ref_xy_r = refine_cup_xy_with_wrist(env, grasp_side, cup["pos"][:2], z_table)
             x_ee_r = R_r.as_matrix()[:, 0]
@@ -510,31 +510,31 @@ def run_vision_pour_balls(env, preview_dir: Path):
                 (lift_r, g_hold, 22), (rel_ab, g_hold, 32), (rel_dn, g_hold, 22),
                 (rel_dn, 1.0, 16), (rel_ret, 1.0, 20), (home_poses[grasp_side][:3], 1.0, 35)
             ]:
-                qt = home_poses[grasp_side][3:] if cnt == 35 and np.allclose(xyz, home_poses[grasp_side][:3]) else q_r
+                qt = home_poses[grasp_side][3:] if np.allclose(xyz, home_poses[grasp_side][:3]) else q_r
                 arm_p[grasp_side], arm_g[grasp_side] = _move_arm(env, grasp_side, g_oth, arm_p[g_oth], arm_g[g_oth], arm_p[grasp_side], arm_g[grasp_side], np.r_[xyz, qt], gv, cnt, writers, preview_dir)
             print("TABLE_HORIZ_RELAY_PLACED", relay_xy.tolist(), flush=True)
         else:
             _, R_r, q_r, pre_r, grasp_r, lift_r, rel_ab, rel_dn, rel_ret = relay_info
             for xyz, gv, cnt in [
-                (pre_r, 1.0, 35), (grasp_r, 1.0, 22), (grasp_r, 0.0, 24),
-                (lift_r, 0.0, 22), (rel_ab, 0.0, 32), (rel_dn, 0.0, 22),
-                (rel_dn, 0.35, 16), (rel_ret, 0.35, 20), (home_poses[grasp_side][:3], 1.0, 35)
+                (pre_r, 1.0, 12), (grasp_r, 1.0, 8), (grasp_r, 0.0, 10),
+                (lift_r, 0.0, 8), (rel_ab, 0.0, 12), (rel_dn, 0.0, 8),
+                (rel_dn, 0.35, 6), (rel_ret, 0.35, 8), (home_poses[grasp_side][:3], 1.0, 12)
             ]:
-                qt = home_poses[grasp_side][3:] if cnt == 35 and np.allclose(xyz, home_poses[grasp_side][:3]) else q_r
+                qt = home_poses[grasp_side][3:] if np.allclose(xyz, home_poses[grasp_side][:3]) else q_r
                 arm_p[grasp_side], arm_g[grasp_side] = _move_arm(env, grasp_side, g_oth, arm_p[g_oth], arm_g[g_oth], arm_p[grasp_side], arm_g[grasp_side], np.r_[xyz, qt], gv, cnt, writers, preview_dir)
             print("TABLE_VERT_RELAY_PLACED", relay_xy.tolist(), flush=True)
 
         if relay_oth_tucked:
-            arm_p[g_oth], arm_g[g_oth] = _move_arm(env, g_oth, grasp_side, arm_p[grasp_side], arm_g[grasp_side], arm_p[g_oth], arm_g[g_oth], home_poses[g_oth], 1.0, 28, writers, preview_dir)
+            arm_p[g_oth], arm_g[g_oth] = _move_arm(env, g_oth, grasp_side, arm_p[grasp_side], arm_g[grasp_side], arm_p[g_oth], arm_g[g_oth], home_poses[g_oth], 1.0, 10, writers, preview_dir)
 
         R_g, q_g = plan["R_g"], plan["q_g"]
-        for xyz, gv, cnt in [(plan["pre_pos_high"], 1.0, 36), (plan["pre_pos"], 1.0, 22)]:
+        for xyz, gv, cnt in [(plan["pre_pos_high"], 1.0, 12), (plan["pre_pos"], 1.0, 8)]:
             arm_p[pour_side], arm_g[pour_side] = _move_arm(env, pour_side, p_oth, arm_p[p_oth], arm_g[p_oth], arm_p[pour_side], arm_g[pour_side], np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
         ref_xy_p = refine_cup_xy_with_wrist(env, pour_side, relay_xy, z_table)
         x_ee_p = R_g.as_matrix()[:, 0]
         g_pos_p = np.array([ref_xy_p[0], ref_xy_p[1], z_table + 0.028], dtype=float) - 0.128 * x_ee_p
         l_pos_p = np.array([g_pos_p[0], g_pos_p[1], plan["lift_pos"][2]], dtype=float)
-        for xyz, gv, cnt in [(g_pos_p, 1.0, 22), (g_pos_p, g_hold, 35), (l_pos_p, g_hold, 25)]:
+        for xyz, gv, cnt in [(g_pos_p, 1.0, 8), (g_pos_p, g_hold, 14), (l_pos_p, g_hold, 10)]:
             arm_p[pour_side], arm_g[pour_side] = _move_arm(env, pour_side, p_oth, arm_p[p_oth], arm_g[p_oth], arm_p[pour_side], arm_g[pour_side], np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
         cur_p, cur_g, oth_p, oth_g = arm_p[pour_side], arm_g[pour_side], arm_p[p_oth], arm_g[p_oth]
         print("TABLE_RELAY_GRASP_COMPLETE", flush=True)
@@ -544,11 +544,11 @@ def run_vision_pour_balls(env, preview_dir: Path):
     spout_local, spout_target, pour_sign = plan["spout_local"], plan["spout_target"], plan["pour_sign"]
 
     pour_traj = []
-    cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pre_pour_high"], q_g], g_hold, 32, writers, preview_dir, record_list=pour_traj)
-    cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pre_pour"], q_g], g_hold, 20, writers, preview_dir, record_list=pour_traj)
-    cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pour_start"], q_g], g_hold, 20, writers, preview_dir, record_list=pour_traj)
+    cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pre_pour_high"], q_g], g_hold, 12, writers, preview_dir, record_list=pour_traj)
+    cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pre_pour"], q_g], g_hold, 8, writers, preview_dir, record_list=pour_traj)
+    cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pour_start"], q_g], g_hold, 8, writers, preview_dir, record_list=pour_traj)
 
-    n_tilt = 150
+    n_tilt = 54
     for k in range(1, n_tilt + 1):
         frac = k / n_tilt
         R_k = R_g * Rotation.from_euler("x", np.deg2rad(plan["pour_deg"] * frac * pour_sign))
@@ -558,22 +558,25 @@ def run_vision_pour_balls(env, preview_dir: Path):
         pour_traj.append(cur_p.copy())
 
     # Gentle shake to empty all 7 balls
-    for k in range(35):
+    for k in range(14):
         dz = 0.004 * np.sin(2.0 * np.pi * k / 10.0)
         p_sh = cur_p.copy()
         p_sh[2] += dz
         _safe_step(env, side, robot, other, oth_p, oth_g, p_sh, g_hold, cur_p, writers, preview_dir)
 
     # Exact reverse trajectory return!
-    for pose_rev in reversed(pour_traj):
+    rev_traj = list(reversed(pour_traj))[::3]
+    if pour_traj and (not rev_traj or not np.allclose(rev_traj[-1], pour_traj[0])):
+        rev_traj.append(pour_traj[0])
+    for pose_rev in rev_traj:
         cur_p = _safe_step(env, side, robot, other, oth_p, oth_g, pose_rev, g_hold, cur_p, writers, preview_dir)
 
     # Place cup upright back on table, release, retreat horizontally, return home
-    for xyz, gv, cnt in [(plan["place_ab"], g_hold, 28), (plan["place_ee"], g_hold, 24), (plan["place_ee"], 1.0, 15), (plan["place_ret"], 1.0, 20)]:
+    for xyz, gv, cnt in [(plan["place_ab"], g_hold, 10), (plan["place_ee"], g_hold, 10), (plan["place_ee"], 1.0, 6), (plan["place_ret"], 1.0, 8)]:
         cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
-    cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, home_poses[side], 1.0, 35, writers, preview_dir)
+    cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, home_poses[side], 1.0, 14, writers, preview_dir)
     if other_tucked:
-        oth_p, oth_g = _move_arm(env, other, side, cur_p, cur_g, oth_p, oth_g, home_poses[other], 1.0, 28, writers, preview_dir)
+        oth_p, oth_g = _move_arm(env, other, side, cur_p, cur_g, oth_p, oth_g, home_poses[other], 1.0, 10, writers, preview_dir)
 
     for w in writers.values():
         if hasattr(w, "release"):

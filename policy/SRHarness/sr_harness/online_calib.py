@@ -282,12 +282,7 @@ def _move_arm_simple(env, active: str, other: str, other_pose, start_pose, goal_
             f"{other}_ee_pose": other_pose,
             f"{other}_ee_joint_state": np.array([1.0], dtype=float),
         })
-    env.take_action({
-        f"{active}_ee_pose": goal_pose,
-        f"{active}_ee_joint_state": np.array([1.0], dtype=float),
-        f"{other}_ee_pose": other_pose,
-        f"{other}_ee_joint_state": np.array([1.0], dtype=float),
-    })
+
 
 
 def _sweep_arm_rgb(env, side: str, home_poses: dict):
@@ -359,7 +354,7 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
                 break
         if goal is None:
             continue
-        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=6)
+        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=(3 if len(rgbs) == 0 else 2))
         cur_p = goal.copy()
         st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
         actual = _val(st[f"{side}_ee_pose"]).copy()
@@ -370,7 +365,7 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
         pure_mask.append(is_pt)
         names.append(name)
 
-    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=8)
+    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=3)
     assert len(rgbs) >= 4, f"Online calib sweep failed on {side}: only {len(rgbs)} reachable poses"
 
     p1 = infer_da3_multiview(rgbs, extrinsics=None, intrinsics=None, process_res=504)
@@ -570,8 +565,7 @@ def ensure_online_calibration(env) -> dict:
     if cached is not None:
         return cached
 
-    if hasattr(env, "step_lim") and int(env.step_lim) < 1500:
-        env.step_lim = 1500
+    # Respect official RoboDojo env.step_lim (never override!)
 
     st0 = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
     home_poses = {

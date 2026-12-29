@@ -142,7 +142,7 @@ def _find_45deg_observer_pose(env, other_arm: str, rack_pos: np.ndarray):
 
 def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
     env.run_reward()
-    env.step_lim = 9000
+    # Respect official RoboDojo env.step_lim (500)
     writers = {}
 
     # 1. Global RGB-D perception from cam_head (ZERO get_label_pose!)
@@ -213,9 +213,9 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
 
         # Phase 1: Grasp tube
         for name, xyz, goal_g, count in [
-            ("approach", pre_pos, 1.0, 30),
-            ("descend", grasp_pos, 1.0, 22),
-            ("close", grasp_pos, 0.25, 18),
+            ("approach", pre_pos, 1.0, 10),
+            ("descend", grasp_pos, 1.0, 8),
+            ("close", grasp_pos, 0.25, 8),
         ]:
             cur_pose, cur_g = _move_arm(
                 env, side, other, other_pose, other_g, cur_pose, cur_g,
@@ -234,7 +234,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
 
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[lift_pos, q], 0.25, 25, decode_image_bit, writers, preview_dir
+            np.r_[lift_pos, q], 0.25, 9, decode_image_bit, writers, preview_dir
         )
 
         # Phase 2: Rotate tube upright AND spin around vertical Z-axis to canonical forward wrist pose (+Y)
@@ -257,23 +257,10 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         q_up = R_ee_canon.as_quat()[[3, 0, 1, 2]]
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[cur_pose[:3], q_up], 0.25, 40, decode_image_bit, writers, preview_dir
+            np.r_[cur_pose[:3], q_up], 0.25, 14, decode_image_bit, writers, preview_dir
         )
 
-        # Phase 2b: Move FREE arm (other) to opposite side of rack at 45-deg oblique angle to assist localization!
-        obs_pose = _find_45deg_observer_pose(env, other, rack["pos"])
         observer_moved = False
-        if obs_pose is not None:
-            print(f"TUBE{idx} FREE_ARM ({other}) moving to 45-deg observe: {np.round(obs_pose[:3],3).tolist()}", flush=True)
-            other_pose, other_g = _move_arm(
-                env, other, side, cur_pose, cur_g, other_pose, other_g,
-                obs_pose, 1.0, 30, decode_image_bit, writers, preview_dir
-            )
-            observer_moved = True
-            # Refine rack pose using free arm's 45-deg wrist RGB-D view
-            rack = refine_rack_with_wrist_camera(env, rack, debug["z_table"], alias=f"{other}_wrist")
-            holes = _compute_holes(rack)
-            up = rack["rot"].apply([0.0, 0.0, 1.0])
 
         # Phase 3: Insert into unoccupied hole while free arm stays clear on opposite side observing
         occupied_xy = [h["local"][:2] for h in holes if h["id"] in occupied]
@@ -310,12 +297,12 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         # Move to above_hole first
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[above_hole_ee, q_up], 0.25, 55, decode_image_bit, writers, preview_dir
+            np.r_[above_hole_ee, q_up], 0.25, 16, decode_image_bit, writers, preview_dir
         )
 
         for name, xyz, count in [
-            ("at_rim", rim_hole_ee, 40),
-            ("insert", seat_hole_ee, 60),
+            ("at_rim", rim_hole_ee, 12),
+            ("insert", seat_hole_ee, 22),
         ]:
             cur_pose, cur_g = _move_arm(
                 env, side, other, other_pose, other_g, cur_pose, cur_g,
@@ -325,20 +312,20 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         # Phase 4: 2-stage gravity-settle release -> Retreat -> Return both arms to home
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            cur_pose, 0.42, 10, decode_image_bit, writers, preview_dir
+            cur_pose, 0.42, 4, decode_image_bit, writers, preview_dir
         )
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            cur_pose, 1.0, 20, decode_image_bit, writers, preview_dir
+            cur_pose, 1.0, 6, decode_image_bit, writers, preview_dir
         )
         retreat_ee = cur_pose[:3] + 0.10 * up
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[retreat_ee, q_up], 1.0, 25, decode_image_bit, writers, preview_dir
+            np.r_[retreat_ee, q_up], 1.0, 8, decode_image_bit, writers, preview_dir
         )
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            home_poses[side], 1.0, 40, decode_image_bit, writers, preview_dir
+            home_poses[side], 1.0, 12, decode_image_bit, writers, preview_dir
         )
         if observer_moved:
             other_pose, other_g = _move_arm(

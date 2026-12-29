@@ -81,7 +81,7 @@ def _find_hex_topdown_yaw(env, side: str, pos: np.ndarray, hex_yaw: float):
 
 def run_vision_fasten_screws(env, preview_dir: Path):
     env.run_reward()
-    env.step_lim = 4000
+    # Respect official RoboDojo env.step_lim (1900)
     writers = {}
 
     st0 = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
@@ -117,13 +117,9 @@ def run_vision_fasten_screws(env, preview_dir: Path):
 
         obs_pos = np.array([nut_xy[0], nut_xy[1], z_table + 0.24])
         _, q_obs = _find_hex_topdown_yaw(env, grasp_side, obs_pos, 0.0)
-        cur_p, cur_g = _move_arm(env, grasp_side, other_g, oth_p, oth_g, cur_p, cur_g, np.r_[obs_pos, q_obs], 1.0, 20, writers, preview_dir)
+        cur_p, cur_g = _move_arm(env, grasp_side, other_g, oth_p, oth_g, cur_p, cur_g, np.r_[obs_pos, q_obs], 1.0, 10, writers, preview_dir)
         nut_xy, hex_yaw = inspect_hex_nut_wrist(env, nut_xy, z_table, alias=f"{grasp_side}_wrist")
-        # Close-up precision check right before descending to grasp!
-        close_pos = np.array([nut_xy[0], nut_xy[1], z_table + 0.175])
-        _, q_close = _find_hex_topdown_yaw(env, grasp_side, close_pos, hex_yaw)
-        cur_p, cur_g = _move_arm(env, grasp_side, other_g, oth_p, oth_g, cur_p, cur_g, np.r_[close_pos, q_close], 1.0, 14, writers, preview_dir)
-        nut_xy, hex_yaw = inspect_hex_nut_wrist(env, nut_xy, z_table, alias=f"{grasp_side}_wrist")
+
 
         g_pos = np.array([nut_xy[0], nut_xy[1], z_table + 0.0095 + ee_z_off])
         _, q_g = _find_hex_topdown_yaw(env, grasp_side, g_pos, hex_yaw)
@@ -133,11 +129,11 @@ def run_vision_fasten_screws(env, preview_dir: Path):
         _, q_place = _find_hex_topdown_yaw(env, grasp_side, place_pos, hex_yaw)
 
         for xyz, q_t, g_val, cnt in [
-            (pre_p, q_g, 1.0, 18), (g_pos, q_g, 1.0, 16), (g_pos, q_g, 0.0, 16), (pre_p, q_g, 0.0, 18),
-            (place_pre, q_place, 0.0, 26), (place_pos, q_place, 0.0, 18), (place_pos, q_place, 1.0, 14), (place_pre, q_place, 1.0, 18),
+            (pre_p, q_g, 1.0, 8), (g_pos, q_g, 1.0, 8), (g_pos, q_g, 0.0, 8), (pre_p, q_g, 0.0, 8),
+            (place_pre, q_place, 0.0, 10), (place_pos, q_place, 0.0, 8), (place_pos, q_place, 1.0, 6), (place_pre, q_place, 1.0, 8),
         ]:
             cur_p, cur_g = _move_arm(env, grasp_side, other_g, oth_p, oth_g, cur_p, cur_g, np.r_[xyz, q_t], g_val, cnt, writers, preview_dir)
-        cur_p, cur_g = _move_arm(env, grasp_side, other_g, oth_p, oth_g, cur_p, cur_g, home_poses[grasp_side], 1.0, 26, writers, preview_dir)
+        cur_p, cur_g = _move_arm(env, grasp_side, other_g, oth_p, oth_g, cur_p, cur_g, home_poses[grasp_side], 1.0, 10, writers, preview_dir)
 
         # --- Step 2: Immediately fasten THIS nut from center [0.0, -0.15] onto its matching bolt! ---
         side = bolt_side
@@ -149,25 +145,21 @@ def run_vision_fasten_screws(env, preview_dir: Path):
         # 2A. Top-down wrist inspection of the BOLT
         b_obs = np.array([bolt_xy[0], bolt_xy[1], z_table + 0.27])
         _, q_bobs = _find_hex_topdown_yaw(env, side, b_obs, 0.0)
-        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[b_obs, q_bobs], 1.0, 22, writers, preview_dir)
+        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[b_obs, q_bobs], 1.0, 10, writers, preview_dir)
         bolt_xy, z_bolt_top, bolt_yaw = inspect_bolt_wrist(env, bolt_xy, z_table, alias=f"{side}_wrist")
 
         # 2B. Top-down wrist inspection & grasp of the centered NUT
         n_obs = np.array([center_xy[0], center_xy[1], z_table + 0.24])
         _, q_nobs = _find_hex_topdown_yaw(env, side, n_obs, 0.0)
-        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[n_obs, q_nobs], 1.0, 20, writers, preview_dir)
+        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[n_obs, q_nobs], 1.0, 10, writers, preview_dir)
         c_nut_xy, c_hex_yaw = inspect_hex_nut_wrist(env, center_xy, z_table, alias=f"{side}_wrist")
-        # Close-up precision check right before descending to grasp centered nut!
-        c_close = np.array([c_nut_xy[0], c_nut_xy[1], z_table + 0.175])
-        _, q_cclose = _find_hex_topdown_yaw(env, side, c_close, c_hex_yaw)
-        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[c_close, q_cclose], 1.0, 14, writers, preview_dir)
-        c_nut_xy, c_hex_yaw = inspect_hex_nut_wrist(env, c_nut_xy, z_table, alias=f"{side}_wrist")
+
 
         g_pos = np.array([c_nut_xy[0], c_nut_xy[1], z_table + 0.0095 + ee_z_off])
         yaw_c, q_g = _find_hex_topdown_yaw(env, side, g_pos, c_hex_yaw)
         pre_p = g_pos + np.array([0.0, 0.0, 0.085])
 
-        for xyz, g_val, cnt in [(pre_p, 1.0, 18), (g_pos, 1.0, 16), (g_pos, 0.0, 16), (pre_p, 0.0, 18)]:
+        for xyz, g_val, cnt in [(pre_p, 1.0, 8), (g_pos, 1.0, 8), (g_pos, 0.0, 8), (pre_p, 0.0, 8)]:
             cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[xyz, q_g], g_val, cnt, writers, preview_dir)
 
         # 2C. Align above bolt, seat onto threads, and screw 12 turns (-90 deg/turn, -2.5mm/turn)
@@ -176,22 +168,22 @@ def run_vision_fasten_screws(env, preview_dir: Path):
         screw_yaw = -np.pi / 2.0 if side == "left" else np.pi / 2.0
         q_s = _topdown_quat(screw_yaw + np.deg2rad(45.0))
         q_e = _topdown_quat(screw_yaw - np.deg2rad(45.0))
-        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[above_bolt, q_s], 0.0, 28, writers, preview_dir)
-        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[seat_bolt, q_s], 0.0, 24, writers, preview_dir)
+        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[above_bolt, q_s], 0.0, 10, writers, preview_dir)
+        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[seat_bolt, q_s], 0.0, 12, writers, preview_dir)
 
         z_cur = seat_bolt[2]
         for turn in range(12):
             if turn > 0:
-                cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_cur, q_s], 1.0, 14, writers, preview_dir)
-                cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_cur, q_s], 0.0, 12, writers, preview_dir)
+                cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_cur, q_s], 1.0, 7, writers, preview_dir)
+                cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_cur, q_s], 0.0, 6, writers, preview_dir)
             z_next = z_cur - 0.0025
-            cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_next, q_e], 0.0, 22, writers, preview_dir)
+            cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_next, q_e], 0.0, 12, writers, preview_dir)
             z_cur = z_next
-            cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_cur, q_e], 1.0, 10, writers, preview_dir)
+            cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_cur, q_e], 1.0, 5, writers, preview_dir)
 
         retreat_p = np.array([bolt_xy[0], bolt_xy[1], z_bolt_top + 0.085 + ee_z_off])
-        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[retreat_p, q_g], 1.0, 20, writers, preview_dir)
-        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, home_poses[side], 1.0, 28, writers, preview_dir)
+        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[retreat_p, q_g], 1.0, 8, writers, preview_dir)
+        cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, home_poses[side], 1.0, 12, writers, preview_dir)
 
     for w in writers.values():
         if hasattr(w, "release"):
