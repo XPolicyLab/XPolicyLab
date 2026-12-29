@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 import sys as _sys, os as _os
-_sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../.."))
+_sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."))
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
 from sr_harness.da3_depth import infer_da3_depth
