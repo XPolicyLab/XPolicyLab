@@ -86,15 +86,35 @@ def perceive_scene(env):
 
     kernel = np.ones((3, 3), np.uint8)
 
-    # 1. Segment test-tube rack top surface (z in [z_table+0.045, z_table+0.068]) + cv2.minAreaRect
-    rack_mask = (
+    # 1. Segment sky-blue test-tube rack flat top face (eliminates oblique side-wall smear -> ~205x96mm exact!)
+    r_r = rgb[..., 0].astype(np.int16)
+    b_r = rgb[..., 2].astype(np.int16)
+    blue_rack_coarse = (
         valid
         & (np.abs(pts_w[..., 0]) < 0.18)
         & (np.abs(pts_w[..., 1]) < 0.14)
-        & (pts_w[..., 2] > z_table + 0.045)
-        & (pts_w[..., 2] < z_table + 0.078)
+        & (pts_w[..., 2] > z_table + 0.035)
+        & (pts_w[..., 2] < z_table + 0.082)
+        & (b_r > 150) & ((b_r - r_r) > 35)
     )
-    rack_u8 = cv2.morphologyEx((rack_mask.astype(np.uint8)) * 255, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    if int(blue_rack_coarse.sum()) >= 100:
+        z_rack_top = float(np.percentile(pts_w[blue_rack_coarse, 2], 70))
+        rack_mask = blue_rack_coarse & (pts_w[..., 2] > z_rack_top - 0.005) & (pts_w[..., 2] < z_rack_top + 0.012)
+        rack_u8 = cv2.morphologyEx((rack_mask.astype(np.uint8)) * 255, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+        rack_u8 = cv2.morphologyEx(rack_u8, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        rack_u8_er = cv2.erode(rack_u8, np.ones((5, 5), np.uint8))
+        if int((rack_u8_er > 0).sum()) >= 200:
+            rack_u8 = rack_u8_er
+    else:
+        z_rack_top = z_table + 0.060
+        rack_mask = (
+            valid
+            & (np.abs(pts_w[..., 0]) < 0.18)
+            & (np.abs(pts_w[..., 1]) < 0.14)
+            & (pts_w[..., 2] > z_table + 0.045)
+            & (pts_w[..., 2] < z_table + 0.078)
+        )
+        rack_u8 = cv2.morphologyEx((rack_mask.astype(np.uint8)) * 255, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     n_r, lab_r = cv2.connectedComponents(rack_u8)
     best_r_pts = None
     best_r_n = 0
@@ -116,7 +136,7 @@ def perceive_scene(env):
         angle_deg += 180.0
     rack_yaw = float(np.deg2rad(angle_deg))
     rack_rot = Rotation.from_euler("z", rack_yaw)
-    rack_pos = np.array([cx_mm / 1000.0, cy_mm / 1000.0, z_table + 0.030], dtype=float)
+    rack_pos = np.array([cx_mm / 1000.0, cy_mm / 1000.0, z_rack_top - 0.030], dtype=float)
     rack = {"pos": rack_pos, "yaw": rack_yaw, "rot": rack_rot, "maj_len": w_mm / 1000.0, "min_len": h_mm / 1000.0}
 
     # 2. Segment 3 test tubes (low on table z in [z_table+0.005, z_table+0.035], outside rack footprint)
@@ -230,13 +250,20 @@ def refine_rack_with_wrist_camera(env, rack_coarse: dict, z_table: float, alias:
 
     # Top face of the rack: z in [z_table + 0.045, z_table + 0.068], near coarse rack XY
     rx, ry = float(rack_coarse["pos"][0]), float(rack_coarse["pos"][1])
-    top_mask = (
-        valid
-        & (np.abs(pts_w[..., 0] - rx) < 0.22)
-        & (np.abs(pts_w[..., 1] - ry) < 0.18)
-        & (pts_w[..., 2] > z_table + 0.045)
-        & (pts_w[..., 2] < z_table + 0.078)
-    )
+    r_w = rgb[..., 0].astype(np.int16)
+    b_w = rgb[..., 2].astype(np.int16)
+    blue_w = valid & (np.abs(pts_w[..., 0] - rx) < 0.22) & (np.abs(pts_w[..., 1] - ry) < 0.18) & (pts_w[..., 2] > z_table + 0.035) & (pts_w[..., 2] < z_table + 0.082) & (b_w > 150) & ((b_w - r_w) > 35)
+    if int(blue_w.sum()) >= 300:
+        zt_w = float(np.percentile(pts_w[blue_w, 2], 70))
+        top_mask = blue_w & (pts_w[..., 2] > zt_w - 0.006) & (pts_w[..., 2] < zt_w + 0.012)
+    else:
+        top_mask = (
+            valid
+            & (np.abs(pts_w[..., 0] - rx) < 0.22)
+            & (np.abs(pts_w[..., 1] - ry) < 0.18)
+            & (pts_w[..., 2] > z_table + 0.045)
+            & (pts_w[..., 2] < z_table + 0.078)
+        )
     kernel = np.ones((3, 3), np.uint8)
     top_u8 = cv2.morphologyEx((top_mask.astype(np.uint8)) * 255, cv2.MORPH_OPEN, kernel)
     n_c, lab_c = cv2.connectedComponents(top_u8)
@@ -274,7 +301,7 @@ def refine_rack_with_wrist_camera(env, rack_coarse: dict, z_table: float, alias:
         angle_deg -= 180.0
     while angle_deg < -90.0:
         angle_deg += 180.0
-    if not (200.0 <= w_mm <= 209.0 and 92.0 <= h_mm <= 100.0):
+    if not (195.0 <= w_mm <= 216.0 and 88.0 <= h_mm <= 105.0 and abs(cx_mm/1000.0 - rx) < 0.018 and abs(cy_mm/1000.0 - ry) < 0.018):
         print(f"WARN wrist rack cropped/invalid size=({w_mm:.1f}x{h_mm:.1f}mm) n_px={best_n}, keeping previous rack", flush=True)
         return rack_coarse
     err_mm = abs(w_mm - 205.0) + abs(h_mm - 96.0)
@@ -284,6 +311,6 @@ def refine_rack_with_wrist_camera(env, rack_coarse: dict, z_table: float, alias:
         return rack_coarse
     rack_yaw = float(np.deg2rad(angle_deg))
     rack_rot = Rotation.from_euler("z", rack_yaw)
-    rack_pos = np.array([cx_mm / 1000.0, cy_mm / 1000.0, z_table + 0.030], dtype=float)
+    rack_pos = np.array([cx_mm / 1000.0, cy_mm / 1000.0, float(np.percentile(best_pts[:, 2], 65)) - 0.030], dtype=float)
     print(f"WRIST_RACK_REFINED pos={np.round(rack_pos,4).tolist()} yaw={angle_deg:.2f}deg size=({w_mm:.1f}x{h_mm:.1f}mm) n_px={best_n}", flush=True)
     return {"pos": rack_pos, "yaw": rack_yaw, "rot": rack_rot, "maj_len": w_mm / 1000.0, "min_len": h_mm / 1000.0, "wrist_err_mm": err_mm}

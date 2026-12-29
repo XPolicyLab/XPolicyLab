@@ -118,19 +118,39 @@ def perceive_xylophone_scene(env):
     # 1) Beater ball is the ONLY part above z_table + 0.018 (~22x21mm) -> exact ball_xy!
     # 2) Furthest point in mallet cluster from ball_xy is the handle tip (y=+0.20) -> exact y_mal vector!
     m_pts = c_mal["pts"]
-    ball_pts = m_pts[m_pts[:, 2] > z_table + 0.018]
-    if len(ball_pts) < 15:
-        ball_pts = m_pts[m_pts[:, 2] > np.percentile(m_pts[:, 2], 85)]
-    ball_xy = np.median(ball_pts[:, :2], axis=0)
-    dists = np.linalg.norm(m_pts[:, :2] - ball_xy, axis=1)
-    tip_pts = m_pts[dists > np.percentile(dists, 96)]
-    tip_xy = np.median(tip_pts[:, :2], axis=0)
-    y_mal = tip_xy - ball_xy
-    length_mm = float(np.linalg.norm(y_mal) * 1000.0)
-    y_mal = y_mal / (np.linalg.norm(y_mal) + 1e-8)
+    # Robust PCA end-disambiguation: beater ball is the taller/wider end of the 200mm mallet (immune to mallet_stand height!)
+    xy_m = m_pts[:, :2]
+    mu_m = xy_m.mean(axis=0)
+    _, _, vt_m = np.linalg.svd(xy_m - mu_m, full_matrices=False)
+    v_ax = vt_m[0]
+    proj = (xy_m - mu_m) @ v_ax
+    s_lo, s_hi = float(np.percentile(proj, 1)), float(np.percentile(proj, 99))
+    end_lo = m_pts[proj < s_lo + 0.032]
+    end_hi = m_pts[proj > s_hi - 0.032]
+    z_lo = float(np.percentile(end_lo[:, 2], 90)) if len(end_lo) >= 5 else 0.0
+    z_hi = float(np.percentile(end_hi[:, 2], 90)) if len(end_hi) >= 5 else 0.0
+    if z_hi > z_lo:
+        # Ball is at s_hi -> y_mal (ball -> handle tip) points along -v_ax
+        v_ax = -v_ax
+        proj = -proj
+        s_lo, s_hi = -s_hi, -s_lo
+    # Now ball end is at s_lo, handle tip end is at s_hi, y_mal = v_ax
+    ball_strip = m_pts[proj < s_lo + 0.030]
+    if len(ball_strip) >= 10:
+        ball_top = ball_strip[ball_strip[:, 2] >= np.percentile(ball_strip[:, 2], 50)]
+        ball_xy = np.median(ball_top[:, :2], axis=0)
+        # Snap longitudinal coordinate to 11mm inside ball outer tip (exact 22mm ball center)
+        s_ball = s_lo + 0.011
+        ball_xy = ball_xy + (s_ball - float((ball_xy - mu_m) @ v_ax)) * v_ax
+        mal_z = float(np.percentile(ball_top[:, 2], 65)) - 0.008
+    else:
+        ball_xy = mu_m + (s_lo + 0.011) * v_ax
+        mal_z = z_table + 0.018
+    y_mal = v_ax / (np.linalg.norm(v_ax) + 1e-8)
+    length_mm = float((s_hi - s_lo) * 1000.0)
     yaw_m = float(np.arctan2(-y_mal[0], y_mal[1]))
     rot_m = Rotation.from_euler("z", yaw_m)
-    mal_z = float(np.median(ball_pts[:, 2])) - 0.008
+    mal_z = float(np.clip(mal_z, z_table + 0.015, z_table + 0.024))
     mal_pos = np.array([ball_xy[0], ball_xy[1], mal_z], dtype=float)
     mallet = {"pos": mal_pos, "yaw": yaw_m, "rot": rot_m, "size": [round(length_mm, 1), 26.0]}
 

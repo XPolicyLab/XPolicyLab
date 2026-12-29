@@ -431,7 +431,7 @@ def _build_workspace_canvas(views_with_K, x_range=(-0.56, 0.56), y_range=(-0.36,
         m = (
             valid
             & border
-            & (d > 0.19)
+            & (d > 0.155)
             & (dist_self > 0.13)
             & (dist_other > 0.18)
             & (~parked_corner)

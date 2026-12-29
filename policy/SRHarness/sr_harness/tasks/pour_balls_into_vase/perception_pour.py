@@ -86,8 +86,7 @@ def perceive_pour_scene(env, preview_dir=None):
     c_cup = max(cup_cands, key=lambda c: c["area"])
 
     # 2. Vase = largest non-yellow tall cluster (height > 10cm above table)
-    not_black = ((R_ch + G_ch + B_ch) > 135)
-    vase_mask = in_xy & (~yellow_mask) & not_black & (pts_w[..., 2] > z_table + 0.015) & (pts_w[..., 2] < z_table + 0.21)
+    vase_mask = in_xy & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.015) & (pts_w[..., 2] < z_table + 0.21)
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(vase_mask.astype(np.uint8), connectivity=8)
     cands = []
     for lbl in range(1, num_labels):
@@ -179,8 +178,7 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
         dx = pts_w[..., 0] - est_xy[0]
         dy = pts_w[..., 1] - est_xy[1]
         near = (dx * dx + dy * dy) < (0.11 * 0.11)
-        not_blk = ((R_ch + G_ch + B_ch) > 135)
-        mask = valid & (depth > 0.18) & (~yellow) & not_blk & near & (pts_w[..., 2] > z_table + 0.04) & (pts_w[..., 2] < est_zmax + 0.055)
+        mask = valid & (depth > 0.14) & (~yellow) & near & (pts_w[..., 2] > z_table + 0.04) & (pts_w[..., 2] < est_zmax + 0.060)
         pts = pts_w[mask]
         if len(pts) < 120:
             print(f"WRIST_REFINE_VASE_SKIP side={side} pts={len(pts)}", flush=True)

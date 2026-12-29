@@ -305,7 +305,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         tube_offset_world = R_ee_up.apply(t_ee_from_tube)
         above_hole_ee = hole_pos + 0.14 * up - tube_offset_world
         rim_hole_ee = hole_pos + 0.015 * up - tube_offset_world
-        seat_hole_ee = hole_pos - 0.063 * up - tube_offset_world
+        seat_hole_ee = hole_pos - 0.066 * up - tube_offset_world
 
         # Move to above_hole first
         cur_pose, cur_g = _move_arm(
