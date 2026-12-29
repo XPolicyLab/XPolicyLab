@@ -1,36 +1,25 @@
-import sys
+"""Scheme 1 Pure-RGB Zero-Calibration perception for RoboDojo insert_tubes.
+
+Uses online self-calibrated `cam_head` (via frozen-arm gripper-blink E2H + dual-wrist z_table,
+ZERO simulator depth/intrinsics/extrinsics) + SAM3 directly on clean frame-0 `cam_head` RGB
++ exact ray-plane intersection. Eliminates wrist-stitched canvas black holes and ghosting!
+"""
+import os as _os
+import sys as _sys
 from pathlib import Path
 import cv2
 import numpy as np
+from scipy.spatial.transform import Rotation
 
-import sys as _sys, os as _os
 _sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."))
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
-from sr_harness.online_calib import perceive_workspace_canvas, capture_wrist_rgbd_online
+
+from sr_harness.online_calib import (
+    perceive_head_camera_online,
+    backproject_world_points,
+)
 from sr_harness.sam3_seg import segment_sam3
-
-from scipy.spatial.transform import Rotation
-
-if "/mnt/nas/wangdongwei/workspace/uni-robot-agent" not in sys.path:
-    sys.path.insert(0, "/mnt/nas/wangdongwei/workspace/uni-robot-agent")
-
-from uni_robot_agent.integrations.robodojo.environment.geometry import capture_geometry
-
-
-def backproject_world_points(depth: np.ndarray, K: np.ndarray, T_w_c: np.ndarray):
-    """Backproject every valid depth pixel to world coordinates (H, W, 3)."""
-    H, W = depth.shape
-    u, v = np.meshgrid(np.arange(W, dtype=np.float64), np.arange(H, dtype=np.float64))
-    z = depth.astype(np.float64)
-    valid = np.isfinite(z) & (z > 0.05) & (z < 3.0)
-    x_c = (u - K[0, 2]) * z / K[0, 0]
-    y_c = (v - K[1, 2]) * z / K[1, 1]
-    pts_c = np.stack([x_c, y_c, z], axis=-1)
-    R = T_w_c[:3, :3]
-    t = T_w_c[:3, 3]
-    pts_w = np.einsum("ij,hwj->hwi", R, pts_c) + t
-    return pts_w, valid
 
 
 def _pca_2d(pts_xy: np.ndarray):
@@ -44,114 +33,105 @@ def _pca_2d(pts_xy: np.ndarray):
     proj_min = centered @ minor
     maj_len = float(np.percentile(proj_maj, 98) - np.percentile(proj_maj, 2))
     min_len = float(np.percentile(proj_min, 98) - np.percentile(proj_min, 2))
-    # Symmetric midpoint along major axis is immune to uneven pixel density between glass & orange cap
     mid_maj = 0.5 * (float(np.percentile(proj_maj, 2)) + float(np.percentile(proj_maj, 98)))
     mid_min = float(np.median(proj_min))
     sym_center = center + mid_maj * major + mid_min * minor
     return sym_center, major, maj_len, min_len
 
 
+def _compute_world_rays(H: int, W: int, K: np.ndarray, T_w_c: np.ndarray):
+    u, v = np.meshgrid(np.arange(W, dtype=np.float64), np.arange(H, dtype=np.float64))
+    rays_c = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones_like(u)], axis=-1)
+    rays_w = np.einsum("ij,hwj->hwi", T_w_c[:3, :3], rays_c)
+    return rays_w
+
+
+def _intersect_plane_z(rays_w: np.ndarray, cam_pos: np.ndarray, mask: np.ndarray, z_plane: float):
+    r = rays_w[mask]
+    rz = np.where(np.abs(r[:, 2]) > 1e-4, r[:, 2], -1.0)
+    d = (z_plane - cam_pos[2]) / rz
+    ok = (d > 0.20) & (d < 2.20)
+    pts = cam_pos[None, :] + r[ok] * d[ok, None]
+    return pts, ok
+
+
+def _measure_rack_top_z(calib: dict, z_table: float) -> float:
+    """Measure exact rack top-plate height above z_table from calibrated overhead wrist views (t4/t0/t3)."""
+    K_w = calib["K"]
+    zs = []
+    for side in ("right", "left"):
+        for v in calib[side]["views"]:
+            if v["name"] not in ("t4", "t0", "t3"):
+                continue
+            rgb_v = v["rgb"]
+            r_c = rgb_v[..., 0].astype(np.int16)
+            b_c = rgb_v[..., 2].astype(np.int16)
+            blue = (b_c > 150) & ((b_c - r_c) > 35)
+            if int(blue.sum()) < 200:
+                continue
+            d_v = v["depth"].astype(np.float64)
+            pw, val = backproject_world_points(d_v, K_w, v["T_w_c"])
+            m = val & blue & (d_v > 0.16) & (np.abs(pw[..., 0]) < 0.22) & (np.abs(pw[..., 1]) < 0.18) & (pw[..., 2] > z_table + 0.035) & (pw[..., 2] < z_table + 0.085)
+            if int(m.sum()) >= 150:
+                zs.append(float(np.percentile(pw[m, 2], 70)))
+    if zs:
+        return float(np.clip(np.median(zs), z_table + 0.052, z_table + 0.064))
+    return z_table + 0.058
+
+
 def perceive_scene(env):
-    """Estimate rack pose and 3 test-tube poses from Route-A calibrated canvas + SAM3 segmentation."""
-    rgb, pts_w, valid = perceive_workspace_canvas(env)
-    depth = pts_w[..., 2].copy()
+    """Scheme 1: Estimate rack pose and 3 test-tube poses directly on clean self-calibrated `cam_head` RGB."""
+    rgb, K_h, T_w_h, z_table, calib = perceive_head_camera_online(env)
+    H, W = rgb.shape[:2]
+    cam_pos = T_w_h[:3, 3]
+    rays_w = _compute_world_rays(H, W, K_h, T_w_h)
+    z_rack_top = _measure_rack_top_z(calib, z_table)
 
-    # Estimate table Z from the median Z in the workspace table band
-    ws_mask = (
-        valid
-        & (pts_w[..., 0] > -0.45) & (pts_w[..., 0] < 0.45)
-        & (pts_w[..., 1] > -0.30) & (pts_w[..., 1] < 0.15)
-        & (pts_w[..., 2] > 0.65) & (pts_w[..., 2] < 0.85)
-    )
-    z_table = float(np.percentile(pts_w[ws_mask, 2], 15))
-    kernel = np.ones((3, 3), np.uint8)
-
-    # Run SAM3 once on top-down workspace canvas for crisp 2D rack + 3 test tube instance masks
     sam = {}
     try:
-        sam = segment_sam3(rgb, ["blue object", "blue tray", "test tube"], score_thresh=0.22)
+        sam = segment_sam3(rgb, ["blue object", "blue tray", "white tube", "test tube"], score_thresh=0.22)
     except Exception as e:
-        print(f"WARN SAM3 insert_tubes failed: {e}", flush=True)
+        print(f"WARN SAM3 cam_head insert_tubes failed: {e}", flush=True)
 
-    # 1. Segment sky-blue test-tube rack (SAM3 "blue object"/"blue tray" + top-face height filter)
     r_ch = rgb[..., 0].astype(np.int16)
+    g_ch = rgb[..., 1].astype(np.int16)
     b_ch = rgb[..., 2].astype(np.int16)
-    rack_box_roi = valid & (np.abs(pts_w[..., 0]) < 0.22) & (np.abs(pts_w[..., 1]) < 0.16)
-    rack_src = "fallback"
-    rack_u8 = None
 
+    # 1. Sky-blue test-tube rack TOP FACE ONLY (excludes grey bottom base!)
+    sky_blue = (b_ch > 145) & ((b_ch - r_ch) > 35)
+    rack_src = "fallback"
+    rack_mask = None
     sam_rack_cands = []
     for pname in ("blue object", "blue tray"):
         for d in sam.get(pname, []):
-            m_r = d["mask"] & rack_box_roi & (pts_w[..., 2] > z_table + 0.030) & (pts_w[..., 2] < z_table + 0.088)
-            cnt = int(m_r.sum())
-            if cnt >= 1200:
-                sam_rack_cands.append((float(d["score"]), cnt, m_r, pname))
+            m_b = d["mask"] & sky_blue
+            cnt = int(m_b.sum())
+            if cnt >= 400:
+                sam_rack_cands.append((float(d["score"]), cnt, m_b, pname))
     if sam_rack_cands:
         sam_rack_cands.sort(key=lambda x: (-x[0], -x[1]))
-        sc_r, _, m_sam_r, pname = sam_rack_cands[0]
-        # On nadir-only canvas there are NO oblique side-wall skirts -> keep full symmetric SAM3 blue top face
-        # without slicing tilted corners, bridge all 10 circular holes into one solid rectangle, and trim 1px outer fringe.
-        blue_top = m_sam_r & (b_ch > 120) & ((b_ch - r_ch) > 15) & (pts_w[..., 2] > z_table + 0.032) & (pts_w[..., 2] < z_table + 0.088)
-        m_use = blue_top if int(blue_top.sum()) >= 1500 else m_sam_r
-        z_rack_top = float(np.percentile(pts_w[m_use, 2], 80))
-        m_clean = cv2.morphologyEx((m_use.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        rack_solid = cv2.morphologyEx(m_clean, cv2.MORPH_CLOSE, np.ones((19, 19), np.uint8))
-        cnts_r, _ = cv2.findContours(rack_solid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if cnts_r:
-            big_c = max(cnts_r, key=cv2.contourArea)
-            filled_r = np.zeros_like(rack_solid)
-            cv2.drawContours(filled_r, [big_c], -1, 255, thickness=-1)
-            filled_er = cv2.erode(filled_r, np.ones((3, 3), np.uint8))
-            if int((filled_er > 0).sum()) >= 2000:
-                filled_r = filled_er
-            rack_u8 = np.where((filled_r > 0) & (m_clean > 0), 255, 0).astype(np.uint8)
-            if int((rack_u8 > 0).sum()) < 1200:
-                rack_u8 = filled_r & (valid.astype(np.uint8) * 255)
-        else:
-            rack_u8 = m_clean
-        rack_src = f"SAM3({pname}:{sc_r:.2f})"
+        sc_r, _, m_b, pname = sam_rack_cands[0]
+        rack_mask = cv2.morphologyEx((m_b.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+        if int(rack_mask.sum()) < 300:
+            rack_mask = m_b
+        rack_src = f"HEAD_SAM3({pname}:{sc_r:.2f})"
     else:
-        blue_rack = (
-            valid
-            & (np.abs(pts_w[..., 0]) < 0.20)
-            & (np.abs(pts_w[..., 1]) < 0.16)
-            & (pts_w[..., 2] > z_table + 0.035)
-            & (pts_w[..., 2] < z_table + 0.085)
-            & (b_ch > 150) & ((b_ch - r_ch) > 35)
-        )
-        if int(blue_rack.sum()) >= 400:
-            z_rack_top = float(np.percentile(pts_w[blue_rack, 2], 70))
-            rack_mask = blue_rack & (pts_w[..., 2] > z_rack_top - 0.006) & (pts_w[..., 2] < z_rack_top + 0.012)
-            rack_u8 = cv2.morphologyEx((rack_mask.astype(np.uint8)) * 255, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
-            rack_u8 = cv2.morphologyEx(rack_u8, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-            rack_u8_er = cv2.erode(rack_u8, np.ones((5, 5), np.uint8))
-            if int((rack_u8_er > 0).sum()) >= 200:
-                rack_u8 = rack_u8_er
-        else:
-            z_rack_top = z_table + 0.060
-            rack_mask = (
-                valid
-                & (np.abs(pts_w[..., 0]) < 0.18)
-                & (np.abs(pts_w[..., 1]) < 0.14)
-                & (pts_w[..., 2] > z_table + 0.045)
-                & (pts_w[..., 2] < z_table + 0.078)
-            )
-            rack_u8 = cv2.morphologyEx((rack_mask.astype(np.uint8)) * 255, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+        sb_u8 = cv2.morphologyEx((sky_blue.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        n_c, lbl_c, st_c, _ = cv2.connectedComponentsWithStats(sb_u8, connectivity=8)
+        best_a, best_m = 0, None
+        for cid in range(1, n_c):
+            a = int(st_c[cid, cv2.CC_STAT_AREA])
+            if a > best_a:
+                best_a = a; best_m = (lbl_c == cid)
+        rack_mask = best_m
 
-    # Group rack_u8 with a 19x19 bridge so all top-face bridges around the 10 holes stay ONE component
-    rack_grp = cv2.morphologyEx(rack_u8, cv2.MORPH_CLOSE, np.ones((19, 19), np.uint8))
-    n_r, lab_r = cv2.connectedComponents(rack_grp)
-    best_r_pts = None
-    best_r_n = 0
-    for cid in range(1, n_r):
-        cm = (lab_r == cid) & (rack_u8 > 0) & valid
-        cnt = int(cm.sum())
-        if cnt > best_r_n:
-            best_r_n = cnt
-            best_r_pts = pts_w[cm]
-    assert best_r_pts is not None and best_r_n >= 50, f"Rack not found (best_r_n={best_r_n})"
-    xy_mm = (best_r_pts[:, :2] * 1000.0).astype(np.float32)
+    assert rack_mask is not None and int(rack_mask.sum()) >= 150, "Rack not found on cam_head"
+    rack_pts, _ = _intersect_plane_z(rays_w, cam_pos, rack_mask, z_rack_top)
+    in_r = (np.abs(rack_pts[:, 0]) < 0.25) & (np.abs(rack_pts[:, 1]) < 0.20)
+    if int(in_r.sum()) >= 100:
+        rack_pts = rack_pts[in_r]
+
+    xy_mm = (rack_pts[:, :2] * 1000.0).astype(np.float32)
     (cx_mm, cy_mm), (w_mm, h_mm), angle_deg = cv2.minAreaRect(xy_mm)
     if w_mm < h_mm:
         angle_deg += 90.0
@@ -162,66 +142,90 @@ def perceive_scene(env):
         angle_deg += 180.0
     rack_yaw = float(np.deg2rad(angle_deg))
     rack_rot = Rotation.from_euler("z", rack_yaw)
+
     c_y, s_y = np.cos(-rack_yaw), np.sin(-rack_yaw)
     R2 = np.array([[c_y, -s_y], [s_y, c_y]])
-    loc_xy = best_r_pts[:, :2] @ R2.T
+    loc_xy = rack_pts[:, :2] @ R2.T
     lo_xy, hi_xy = np.percentile(loc_xy, 2, axis=0), np.percentile(loc_xy, 98, axis=0)
     c_trim = (0.5 * (lo_xy + hi_xy)) @ R2
-    c_med = np.median(best_r_pts[:, :2], axis=0)
-    c_rob = 0.85 * c_trim + 0.15 * c_med
-    rack_pos = np.array([float(c_rob[0]), float(c_rob[1]), z_rack_top - 0.030], dtype=float)
+    c_rect = np.array([cx_mm / 1000.0, cy_mm / 1000.0], dtype=float)
+    c_rob = 0.70 * c_trim + 0.30 * c_rect
+    rack_pos = np.array([float(c_rob[0]), float(c_rob[1]), z_rack_top - 0.028], dtype=float)
     rack = {"pos": rack_pos, "yaw": rack_yaw, "rot": rack_rot, "maj_len": w_mm / 1000.0, "min_len": h_mm / 1000.0}
 
-    # 2. Segment 3 test tubes: SAM3 "test tube" instances first (full glass+cap silhouette!), fallback to height+color
-    in_rack_box = (np.abs(pts_w[..., 0] - rack_pos[0]) < 0.125) & (np.abs(pts_w[..., 1] - rack_pos[1]) < 0.065)
-    ws_tube = (
-        valid
-        & (pts_w[..., 0] > -0.46) & (pts_w[..., 0] < 0.46)
-        & (pts_w[..., 1] > -0.30) & (pts_w[..., 1] < 0.06)
-        & (~in_rack_box)
-    )
+    # 2. Segment 3 test tubes directly on clean cam_head RGB via SAM3 ("white tube" + "test tube")
     clusters = []
     sam_tube_count = 0
-    for d in sam.get("test tube", []):
-        cm = d["mask"] & ws_tube & (pts_w[..., 2] > z_table + 0.002) & (pts_w[..., 2] < z_table + 0.055)
-        n_px = int(cm.sum())
-        if n_px < 120:
+    z_tube_surf = z_table + 0.024
+    tube_u8 = np.zeros((H, W), dtype=np.uint8)
+
+    raw_sam_tubes = []
+    for pname in ("white tube", "test tube"):
+        for d in sam.get(pname, []):
+            raw_sam_tubes.append((float(d["score"]), pname, d["mask"], int(d["area"])))
+    raw_sam_tubes.sort(key=lambda x: -x[0])
+
+    for sc, pname, m_raw, area_raw in raw_sam_tubes:
+        if area_raw < 150 or area_raw > 6000:
             continue
-        c_pts = pts_w[cm]
-        center_xy, major, maj_len, min_len = _pca_2d(c_pts[:, :2])
-        if not (0.070 <= maj_len <= 0.165 and min_len < 0.055):
+        cm = m_raw & (~rack_mask)
+        cm[:75, :] = False
+        cm[390:, :] = False
+        if int(cm.sum()) < 120:
             continue
-        if any(np.linalg.norm(center_xy - ex["center_xy"]) < 0.030 for ex in clusters):
+        pts_t, ok_t = _intersect_plane_z(rays_w, cam_pos, cm, z_tube_surf)
+        if len(pts_t) < 100:
             continue
+        center_xy, major, maj_len, min_len = _pca_2d(pts_t[:, :2])
+        if not (-0.48 < center_xy[0] < 0.48 and -0.32 < center_xy[1] < 0.12):
+            continue
+        if abs(center_xy[0] - rack_pos[0]) < 0.115 and abs(center_xy[1] - rack_pos[1]) < 0.058:
+            continue
+        if not (0.065 <= maj_len <= 0.185 and min_len < 0.060):
+            continue
+        if any(np.linalg.norm(center_xy - ex["center_xy"]) < 0.035 for ex in clusters):
+            continue
+        c_rgb = rgb[cm][ok_t]
         clusters.append({
-            "n_px": n_px, "pts": c_pts, "mask": cm, "center_xy": center_xy,
-            "major": major, "maj_len": maj_len, "min_len": min_len, "score": float(d["score"]),
+            "n_px": len(pts_t), "pts": pts_t, "rgb": c_rgb, "mask": cm,
+            "center_xy": center_xy, "major": major, "maj_len": maj_len, "min_len": min_len,
+            "score": sc, "src": pname,
         })
+        tube_u8[cm] = 255
         sam_tube_count += 1
         if len(clusters) >= 3:
             break
 
-    tube_u8 = np.zeros(rgb.shape[:2], dtype=np.uint8)
-    for cl in clusters:
-        tube_u8[cl["mask"]] = 255
-
     if len(clusters) < 3:
-        non_wood = (b_ch > 110) | ((r_ch > 165) & ((r_ch - b_ch) > 55)) | (pts_w[..., 2] > z_table + 0.022)
-        tube_mask = ws_tube & non_wood & (pts_w[..., 2] > z_table + 0.008) & (pts_w[..., 2] < z_table + 0.048)
-        fb_u8 = cv2.morphologyEx((tube_mask.astype(np.uint8)) * 255, cv2.MORPH_OPEN, kernel)
+        white_px = (r_ch > 155) & (g_ch > 155) & (b_ch > 155) & ((np.maximum(np.maximum(r_ch, g_ch), b_ch) - np.minimum(np.minimum(r_ch, g_ch), b_ch)) < 35)
+        orange_px = (r_ch > 165) & (g_ch > 75) & (b_ch < 95) & ((r_ch - b_ch) > 70)
+        fb = (white_px | orange_px) & (~rack_mask)
+        fb[:85, :] = False; fb[360:, :] = False
+        fb_u8 = cv2.morphologyEx((fb.astype(np.uint8)) * 255, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        fb_u8 = cv2.morphologyEx(fb_u8, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         n_t, lab_t = cv2.connectedComponents(fb_u8)
         fb_cands = []
         for cid in range(1, n_t):
-            cm = lab_t == cid
-            n_px = int(cm.sum())
-            if n_px < 40:
+            cm = (lab_t == cid)
+            if int(cm.sum()) < 150:
                 continue
-            c_pts = pts_w[cm]
-            center_xy, major, maj_len, min_len = _pca_2d(c_pts[:, :2])
-            if maj_len > 0.07 and min_len < 0.05:
-                if any(np.linalg.norm(center_xy - ex["center_xy"]) < 0.035 for ex in clusters):
-                    continue
-                fb_cands.append({"n_px": n_px, "pts": c_pts, "mask": cm, "center_xy": center_xy, "major": major, "maj_len": maj_len, "min_len": min_len})
+            pts_t, ok_t = _intersect_plane_z(rays_w, cam_pos, cm, z_tube_surf)
+            if len(pts_t) < 120:
+                continue
+            center_xy, major, maj_len, min_len = _pca_2d(pts_t[:, :2])
+            if not (-0.46 < center_xy[0] < 0.46 and -0.30 < center_xy[1] < 0.08):
+                continue
+            if abs(center_xy[0] - rack_pos[0]) < 0.125 and abs(center_xy[1] - rack_pos[1]) < 0.065:
+                continue
+            if not (0.065 <= maj_len <= 0.185 and min_len < 0.055):
+                continue
+            if any(np.linalg.norm(center_xy - ex["center_xy"]) < 0.035 for ex in clusters):
+                continue
+            fb_cands.append({
+                "n_px": len(pts_t), "pts": pts_t, "rgb": rgb[cm][ok_t], "mask": cm,
+                "center_xy": center_xy, "major": major, "maj_len": maj_len, "min_len": min_len,
+                "score": 0.1, "src": "color_fb",
+            })
         fb_cands.sort(key=lambda c: -c["n_px"])
         for fc in fb_cands[: max(0, 3 - len(clusters))]:
             clusters.append(fc)
@@ -229,12 +233,12 @@ def perceive_scene(env):
 
     tube_clusters = clusters[:3]
     tube_clusters.sort(key=lambda c: c["center_xy"][0])
-    print(f"SAM3_TUBES rack_src={rack_src} rack_n={best_r_n} sam_tubes={sam_tube_count} total_tubes={len(tube_clusters)}", flush=True)
+    print(f"HEAD_SAM3_TUBES rack_src={rack_src} rack_n={len(rack_pts)} sam_tubes={sam_tube_count} total_tubes={len(tube_clusters)} z_table={z_table:.4f} z_rack_top={z_rack_top:.4f}", flush=True)
 
     tubes = []
     for idx, tc in enumerate(tube_clusters):
         axis = tc["major"].copy()
-        c_rgb = rgb[tc["mask"]]
+        c_rgb = tc["rgb"]
         orange = (c_rgb[:, 0] > 165) & (c_rgb[:, 1] > 75) & (c_rgb[:, 2] < 95) & ((c_rgb[:, 0].astype(int) - c_rgb[:, 2].astype(int)) > 70)
         if int(orange.sum()) >= 10:
             cap_xy = tc["pts"][orange, :2].mean(axis=0)
@@ -259,6 +263,7 @@ def perceive_scene(env):
 
     debug = {
         "z_table": z_table,
+        "z_rack_top": z_rack_top,
         "rack_src": rack_src,
         "sam_tubes": sam_tube_count,
         "num_clusters": len(clusters),
@@ -271,13 +276,12 @@ def perceive_scene(env):
     try:
         out_dir = Path(__file__).parent
         cv2.imwrite(str(out_dir / "cam_head_rgb.png"), cv2.cvtColor(rgb[..., :3], cv2.COLOR_RGB2BGR))
-        np.save(str(out_dir / "cam_head_depth_raw.npy"), depth)
         overlay = cv2.cvtColor(rgb[..., :3], cv2.COLOR_RGB2BGR).copy()
-        overlay[rack_u8 > 0] = (0.5 * overlay[rack_u8 > 0] + 0.5 * np.array([0, 255, 0])).astype(np.uint8)
-        overlay[tube_u8 > 0] = (0.5 * overlay[tube_u8 > 0] + 0.5 * np.array([0, 0, 255])).astype(np.uint8)
+        overlay[rack_mask] = (0.45 * overlay[rack_mask] + 0.55 * np.array([0, 255, 0])).astype(np.uint8)
+        overlay[tube_u8 > 0] = (0.45 * overlay[tube_u8 > 0] + 0.55 * np.array([0, 0, 255])).astype(np.uint8)
         cv2.imwrite(str(out_dir / "cam_head_seg_overlay.png"), overlay)
     except Exception as e:
-        print("WARN save depth:", e, flush=True)
+        print("WARN save head overlay:", e, flush=True)
 
     return rack, tubes, debug
 
@@ -300,5 +304,5 @@ def _resume_all_cameras(env):
 
 
 def refine_rack_with_wrist_camera(env, rack_coarse: dict, z_table: float, alias: str = "left_wrist"):
-    """Keep the 18-view symmetric top-down canvas + SAM3 rack (avoids 45-deg oblique DA3 drift)."""
+    """Keep the Scheme 1 clean cam_head SAM3 + ray-plane rack pose."""
     return rack_coarse

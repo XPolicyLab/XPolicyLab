@@ -213,7 +213,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
 
         # Phase 1: Grasp tube
         for name, xyz, goal_g, count in [
-            ("approach", pre_pos, 1.0, 8),
+            ("approach", pre_pos, 1.0, 6),
             ("descend", grasp_pos, 1.0, 7),
             ("close", grasp_pos, 0.25, 7),
         ]:
@@ -257,7 +257,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         q_up = R_ee_canon.as_quat()[[3, 0, 1, 2]]
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[cur_pose[:3], q_up], 0.25, 18, decode_image_bit, writers, preview_dir
+            np.r_[cur_pose[:3], q_up], 0.25, 14, decode_image_bit, writers, preview_dir
         )
 
         observer_moved = False
@@ -297,12 +297,12 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         # Move to above_hole first
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[above_hole_ee, q_up], 0.25, 19, decode_image_bit, writers, preview_dir
+            np.r_[above_hole_ee, q_up], 0.25, 15, decode_image_bit, writers, preview_dir
         )
 
         for name, xyz, count in [
-            ("at_rim", rim_hole_ee, 15),
-            ("insert", seat_hole_ee, 28),
+            ("at_rim", rim_hole_ee, 12),
+            ("insert", seat_hole_ee, 23),
         ]:
             cur_pose, cur_g = _move_arm(
                 env, side, other, other_pose, other_g, cur_pose, cur_g,
@@ -312,22 +312,22 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         # Phase 4: 2-stage gravity-settle release -> Retreat -> Return both arms to home
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            cur_pose, 0.42, 5, decode_image_bit, writers, preview_dir
+            cur_pose, 0.42, 4, decode_image_bit, writers, preview_dir
         )
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            cur_pose, 1.0, 6, decode_image_bit, writers, preview_dir
+            cur_pose, 1.0, 5, decode_image_bit, writers, preview_dir
         )
         retreat_ee = cur_pose[:3] + 0.10 * up
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[retreat_ee, q_up], 1.0, 7, decode_image_bit, writers, preview_dir
+            np.r_[retreat_ee, q_up], 1.0, 5, decode_image_bit, writers, preview_dir
         )
         next_side = ("left" if tubes[idx + 1]["pos"][0] < 0.0 else "right") if (idx + 1 < len(tubes)) else None
         if next_side != side:
             cur_pose, cur_g = _move_arm(
                 env, side, other, other_pose, other_g, cur_pose, cur_g,
-                home_poses[side], 1.0, 12 if next_side is None else 10, decode_image_bit, writers, preview_dir
+                home_poses[side], 1.0, 10 if next_side is None else 8, decode_image_bit, writers, preview_dir
             )
         if observer_moved:
             other_pose, other_g = _move_arm(

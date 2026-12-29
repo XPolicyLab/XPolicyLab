@@ -385,10 +385,10 @@ def _sweep_dual_arms_rgb(env, home_poses: dict):
         tgt_r = goal_r if goal_r is not None else cur_r
         tgt_l = goal_l if goal_l is not None else cur_l
         if first_move:
-            n_st = 5
+            n_st = 4
             first_move = False
         else:
-            n_st = 3 if (is_pt_r and is_pt_l) else 4
+            n_st = 2 if (is_pt_r and is_pt_l) else 3
         _move_dual_arms_simple(env, cur_r, tgt_r, cur_l, tgt_l, steps=n_st, hold=True)
         cur_r = tgt_r.copy()
         cur_l = tgt_l.copy()
@@ -618,10 +618,213 @@ def _build_workspace_canvas(views_with_K, x_range=(-0.56, 0.56), y_range=(-0.36,
     return rgb_map, pts_w_map, valid_map, z_anchor
 
 
-def ensure_online_calibration(env) -> dict:
+def _calibrate_head_camera_blink(env, home_poses: dict) -> dict:
+    """Scheme 1: Zero-sim-calib online calibration of fixed `cam_head` (K_head, T_w_head) via
+    frozen-arm dual-gripper open/close blinking across 6 mirror-symmetric 3D poses (~42 steps).
+    Zero simulator depth, zero simulator intrinsics, zero simulator extrinsics!
+    """
+    head_home = np.asarray(
+        capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=False)["head"]["rgb"]
+    )[..., :3].astype(np.uint8)
+    _resume_all_cameras(env)
+
+    robot_r = next(r for r in env.robot_manager.robot_list if r.type == "target" and r.arm_name.startswith("right"))
+    robot_l = next(r for r in env.robot_manager.robot_list if r.type == "target" and r.arm_name.startswith("left"))
+    home_r = home_poses["right"].copy()
+    home_l = home_poses["left"].copy()
+    R_home_r = Rotation.from_quat(home_r[3:][[1, 2, 3, 0]]).as_matrix()
+    R_home_l = Rotation.from_quat(home_l[3:][[1, 2, 3, 0]]).as_matrix()
+
+    def _move_dual_g(r0, r1, l0, l1, g, steps=4):
+        rq0 = r0[3:] / (np.linalg.norm(r0[3:]) + 1e-8)
+        rq1 = r1[3:] / (np.linalg.norm(r1[3:]) + 1e-8)
+        if np.dot(rq0, rq1) < 0:
+            rq1 = -rq1
+        lq0 = l0[3:] / (np.linalg.norm(l0[3:]) + 1e-8)
+        lq1 = l1[3:] / (np.linalg.norm(l1[3:]) + 1e-8)
+        if np.dot(lq0, lq1) < 0:
+            lq1 = -lq1
+        for k in range(1, steps + 1):
+            a = k / steps
+            rp = (1.0 - a) * r0[:3] + a * r1[:3]
+            rq = (1.0 - a) * rq0 + a * rq1
+            rq /= np.linalg.norm(rq) + 1e-8
+            lp = (1.0 - a) * l0[:3] + a * l1[:3]
+            lq = (1.0 - a) * lq0 + a * lq1
+            lq /= np.linalg.norm(lq) + 1e-8
+            env.take_action({
+                "right_ee_pose": np.r_[rp, rq], "right_ee_joint_state": np.array([g], dtype=float),
+                "left_ee_pose": np.r_[lp, lq], "left_ee_joint_state": np.array([g], dtype=float),
+            })
+        env.take_action({
+            "right_ee_pose": r1, "right_ee_joint_state": np.array([g], dtype=float),
+            "left_ee_pose": l1, "left_ee_joint_state": np.array([g], dtype=float),
+        })
+
+    def _blink_at(g_cur):
+        st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+        act_r, act_l = _val(st["right_ee_pose"]).copy(), _val(st["left_ee_pose"]).copy()
+        im1 = np.asarray(
+            capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=False)["head"]["rgb"]
+        )[..., :3].astype(np.uint8)
+        _resume_all_cameras(env)
+        g_next = 0.0 if g_cur > 0.5 else 1.0
+        for _ in range(3):
+            env.take_action({
+                "right_ee_pose": act_r, "right_ee_joint_state": np.array([g_next], dtype=float),
+                "left_ee_pose": act_l, "left_ee_joint_state": np.array([g_next], dtype=float),
+            })
+        im2 = np.asarray(
+            capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=False)["head"]["rgb"]
+        )[..., :3].astype(np.uint8)
+        _resume_all_cameras(env)
+        im_open, im_closed = (im1, im2) if g_cur > 0.5 else (im2, im1)
+        return im_open, im_closed, pose7_to_mat(act_r), pose7_to_mat(act_l), g_next
+
+    def _rot_loc(R_h, sgn, yd=0.0, pd=0.0):
+        return R_h @ Rotation.from_euler("zy", [sgn * yd, pd], degrees=True).as_matrix()
+
+    blink_specs = [
+        ("b1_lo_in",  0.13, -0.24, 0.85,   0.0,   0.0),
+        ("b2_lo_far", 0.25, -0.07, 0.86,   0.0,  -8.0),
+        ("b3_lo_mid", 0.13, -0.08, 0.87, -30.0, -10.0),
+        ("b4_hi_out", 0.27, -0.24, 1.03,   0.0,   0.0),
+        ("b5_hi_far", 0.15, -0.13, 1.03, +30.0, -10.0),
+    ]
+
+    cur_r, cur_l, g_cur = home_r.copy(), home_l.copy(), 1.0
+    pairs = []
+    im_o, im_c, Tr, Tl, g_cur = _blink_at(g_cur)
+    pairs.append(("home", im_o, im_c, Tr, Tl))
+    for nm, xa, yy, zz, yd, pd in blink_specs:
+        cand_r = np.r_[np.array([+xa, yy, zz]), _quat_from_R(_rot_loc(R_home_r, +1.0, yd, pd))]
+        cand_l = np.r_[np.array([-xa, yy, zz]), _quat_from_R(_rot_loc(R_home_l, -1.0, yd, pd))]
+        if (env.robot_manager.solve_ik(target_pose=cand_r.tolist(), env_idx=0, robot=robot_r)["status"] != "Success"
+                or env.robot_manager.solve_ik(target_pose=cand_l.tolist(), env_idx=0, robot=robot_l)["status"] != "Success"):
+            continue
+        _move_dual_g(cur_r, cand_r, cur_l, cand_l, g_cur, steps=4)
+        cur_r, cur_l = cand_r.copy(), cand_l.copy()
+        im_o, im_c, Tr, Tl, g_cur = _blink_at(g_cur)
+        pairs.append((nm, im_o, im_c, Tr, Tl))
+    _move_dual_g(cur_r, home_r, cur_l, home_l, 1.0, steps=3)
+
+    H_i, W_i = head_home.shape[:2]
+    cx0, cy0 = (W_i - 1) * 0.5, (H_i - 1) * 0.5
+
+    def _extract_obs(mode: str):
+        obs = []
+        for nm, im_o, im_c, Tr, Tl in pairs:
+            diff = np.abs(im_o.astype(np.float32) - im_c.astype(np.float32)).max(axis=-1)
+            if mode == "closed":
+                lum_o = im_o.astype(np.float32).mean(axis=-1)
+                lum_c = im_c.astype(np.float32).mean(axis=-1)
+                mask_src = (diff > 22.0) & (lum_c < lum_o - 15.0) & (lum_c < 75.0)
+            else:
+                mask_src = (diff > 22.0)
+            lr = {}
+            for side, T_we, x0, x1 in [("left", Tl, 0, W_i // 2), ("right", Tr, W_i // 2, W_i)]:
+                sub = np.zeros((H_i, W_i), dtype=np.uint8)
+                sub[:, x0:x1] = mask_src[:, x0:x1].astype(np.uint8) * 255
+                sub = cv2.morphologyEx(sub, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+                ys, xs = np.where(sub > 0)
+                if len(xs) >= 80:
+                    mx, my = float(np.median(xs)), float(np.median(ys))
+                    keep = np.hypot(xs - mx, ys - my) < 55.0
+                    if int(keep.sum()) >= 60:
+                        lr[side] = (float(np.mean(xs[keep])), float(np.mean(ys[keep])), T_we, int(keep.sum()))
+            if "left" in lr and "right" in lr:
+                cl, cr = lr["left"], lr["right"]
+                sym_u = abs((cl[0] + cr[0]) - (W_i - 1))
+                sym_v = abs(cl[1] - cr[1])
+                if sym_u < 14.0 and sym_v < 10.0:
+                    obs.append((cl[0], cl[1], cl[2], "left", nm))
+                    obs.append((cr[0], cr[1], cr[2], "right", nm))
+        return obs
+
+    def _look_at_Rcw(cam_pos, tgt):
+        z = tgt - cam_pos; z /= np.linalg.norm(z)
+        x = np.cross(z, np.array([0.0, 0.0, 1.0])); x /= np.linalg.norm(x)
+        y = np.cross(z, x)
+        return np.column_stack([x, y, z]).T
+
+    def _solve_blink(obs):
+        Us = np.array([[o[0], o[1]] for o in obs], dtype=np.float64)
+        R_wes = np.array([o[2][:3, :3] for o in obs], dtype=np.float64)
+        t_wes = np.array([o[2][:3, 3] for o in obs], dtype=np.float64)
+        c0 = np.array([0.0, -0.42, 1.32])
+        R0 = _look_at_Rcw(c0, np.array([0.0, -0.05, 0.78]))
+        x0 = np.concatenate([[np.log(290.0)], Rotation.from_matrix(R0).as_rotvec(), -R0 @ c0, [0.13, -0.01]])
+        lb = [np.log(210.0), -np.pi, -np.pi, -np.pi, -2.0, -2.0, -2.0, 0.09, -0.045]
+        ub = [np.log(380.0),  np.pi,  np.pi,  np.pi,  2.0,  2.0,  2.0, 0.17,  0.030]
+
+        def _fit(idx_use, xi):
+            U, Rw, tw = Us[idx_use], R_wes[idx_use], t_wes[idx_use]
+            def resid(x):
+                f = np.exp(x[0]); R = Rotation.from_rotvec(x[1:4]).as_matrix(); t = x[4:7]
+                p_loc = np.array([x[7], 0.0, x[8]])
+                Pc = (np.einsum("nij,j->ni", Rw, p_loc) + tw) @ R.T + t
+                return np.concatenate([
+                    f * Pc[:, 0] / np.maximum(Pc[:, 2], 0.05) + cx0 - U[:, 0],
+                    f * Pc[:, 1] / np.maximum(Pc[:, 2], 0.05) + cy0 - U[:, 1],
+                ])
+            return least_squares(resid, xi, bounds=(lb, ub), method="trf", loss="soft_l1", f_scale=1.5).x
+
+        x = _fit(np.arange(len(obs)), x0)
+        inl = np.arange(len(obs))
+        for _ in range(2):
+            f_t = float(np.exp(x[0])); R_t = Rotation.from_rotvec(x[1:4]).as_matrix(); t_t = x[4:7]
+            p_t = np.array([x[7], 0.0, x[8]])
+            Pc = (np.einsum("nij,j->ni", R_wes, p_t) + t_wes) @ R_t.T + t_t
+            uv = np.column_stack([f_t * Pc[:, 0] / Pc[:, 2] + cx0, f_t * Pc[:, 1] / Pc[:, 2] + cy0])
+            er = np.linalg.norm(uv - Us, axis=-1)
+            cand = np.where(er < 4.5)[0]
+            if len(cand) >= 8:
+                inl = cand
+                x = _fit(inl, x)
+        f_e = float(np.exp(x[0])); R_cw = Rotation.from_rotvec(x[1:4]).as_matrix(); t_cw = x[4:7]
+        p_loc = np.array([x[7], 0.0, x[8]])
+        Pc = (np.einsum("nij,j->ni", R_wes, p_loc) + t_wes) @ R_cw.T + t_cw
+        uv = np.column_stack([f_e * Pc[:, 0] / Pc[:, 2] + cx0, f_e * Pc[:, 1] / Pc[:, 2] + cy0])
+        er = np.linalg.norm(uv - Us, axis=-1)
+        T_wh = np.eye(4, dtype=np.float64)
+        T_wh[:3, :3] = R_cw.T
+        T_wh[:3, 3] = -R_cw.T @ t_cw
+        K_h = np.array([[f_e, 0.0, cx0], [0.0, f_e, cy0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        return K_h, T_wh, float(np.median(er[inl])), len(inl), len(obs), p_loc
+
+    obs_full = _extract_obs("full")
+    obs_closed = _extract_obs("closed")
+    cands = []
+    for mode_nm, obs in [("full", obs_full), ("closed", obs_closed)]:
+        if len(obs) >= 8:
+            K_h, T_wh, med_px, n_inl, n_tot, p_loc = _solve_blink(obs)
+            cands.append((mode_nm, K_h, T_wh, med_px, n_inl, n_tot, p_loc))
+    assert cands, f"Head blink calibration failed (full={len(obs_full)}, closed={len(obs_closed)})"
+    cands.sort(key=lambda c: (-c[4], c[3]))
+    mode_nm, K_h, T_wh, med_px, n_inl, n_tot, p_loc = cands[0]
+    print(
+        f"[SRHarness-OnlineCalib] HEAD blink calib ({mode_nm}): f={K_h[0,0]:.1f} "
+        f"t={np.round(T_wh[:3,3],4).tolist()} p_tip={np.round(p_loc,4).tolist()} "
+        f"med={med_px:.2f}px ({n_inl}/{n_tot})",
+        flush=True,
+    )
+    return {
+        "rgb": head_home,
+        "K": K_h,
+        "T_w_c": T_wh,
+        "med_px": med_px,
+        "mode": mode_nm,
+    }
+
+
+def ensure_online_calibration(env, need_head: bool = False) -> dict:
     """Run (or return cached) dual-wrist zero-calibration online self-calibration on `env`."""
     cached = getattr(env, "_sr_online_calib", None)
     if cached is not None:
+        if need_head and "head" not in cached:
+            st0 = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+            hp = {"left": _val(st0["left_ee_pose"]).copy(), "right": _val(st0["right_ee_pose"]).copy()}
+            cached["head"] = _calibrate_head_camera_blink(env, hp)
         return cached
 
     # Respect official RoboDojo env.step_lim (never override!)
@@ -632,6 +835,7 @@ def ensure_online_calibration(env) -> dict:
         "right": _val(st0["right_ee_pose"]).copy(),
     }
 
+    head_cal = _calibrate_head_camera_blink(env, home_poses) if need_head else None
     right_raw, left_raw = _sweep_dual_arms_rgb(env, home_poses)
     K_shared, T_ec, fit_r, fit_l = _solve_joint_dual_arm_hand_eye(right_raw, left_raw)
 
@@ -649,6 +853,21 @@ def ensure_online_calibration(env) -> dict:
     rgb_map, pts_w_map, valid_map, z_table_global = _build_workspace_canvas(views_with_K)
     print(f"[SRHarness-OnlineCalib] Global canvas z_table_p25={z_table_global:.4f}", flush=True)
 
+    zt_wrist_views = []
+    for v in (right_cal["views"] + left_cal["views"]):
+        d_v = v["depth"].astype(np.float64)
+        pw_v, val_v = backproject_world_points(d_v, K_shared, v["T_w_c"])
+        not_blk = v["rgb"].max(axis=-1) > 45
+        m_t = (
+            val_v & not_blk & (d_v > 0.15)
+            & (pw_v[..., 2] > 0.70) & (pw_v[..., 2] < 0.82)
+            & (np.abs(pw_v[..., 0]) < 0.42) & (pw_v[..., 1] > -0.26) & (pw_v[..., 1] < 0.15)
+        )
+        if int(m_t.sum()) > 800:
+            zt_wrist_views.append(float(np.percentile(pw_v[m_t, 2], 15)))
+    z_table_clean = float(np.median(zt_wrist_views)) if zt_wrist_views else z_table_global
+    print(f"[SRHarness-OnlineCalib] Clean wrist z_table={z_table_clean:.4f} (canvas={z_table_global:.4f})", flush=True)
+
     calib = {
         "right": right_cal,
         "left": left_cal,
@@ -656,9 +875,12 @@ def ensure_online_calibration(env) -> dict:
         "T_ee_c": T_ec,
         "fit_r": fit_r,
         "fit_l": fit_l,
-        "z_table": z_table_global,
+        "z_table": z_table_clean,
+        "z_table_canvas": z_table_global,
         "canvas": (rgb_map, pts_w_map, valid_map),
     }
+    if head_cal is not None:
+        calib["head"] = head_cal
     env._sr_online_calib = calib
     return calib
 
@@ -766,3 +988,10 @@ def capture_wrist_rgbd_online(env, alias: str):
     valid = valid & (depth_now > 0.13) & (dist_self > 0.12)
 
     return rgb_now, depth_now, pts_w, valid, K, T_w_c_now
+
+
+def perceive_head_camera_online(env):
+    """Scheme 1: Return clean frame-0 `cam_head` (rgb, K_head, T_w_head, z_table, calib) with ZERO sim depth/calib."""
+    calib = ensure_online_calibration(env, need_head=True)
+    hc = calib["head"]
+    return hc["rgb"].copy(), hc["K"].copy(), hc["T_w_c"].copy(), float(calib["z_table"]), calib
