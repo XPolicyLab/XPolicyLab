@@ -81,7 +81,7 @@ def _detect_vase_from_cached_multiview(env, cup_xy: np.ndarray, z_table: float):
     Completely eliminates top-down canvas clipping on 16-20cm tall vases with ZERO extra robot motion!"""
     calib = ensure_online_calibration(env)
     K = calib["K"]
-    scan_names = ("r_ob1", "r_far", "t4", "r_in")
+    scan_names = ("r_ob1", "r_ob2", "r_out", "r_far", "t4", "r_in")
     dets = []
     for side in ("left", "right"):
         for v in calib[side]["views"]:
@@ -98,10 +98,12 @@ def _detect_vase_from_cached_multiview(env, cup_xy: np.ndarray, z_table: float):
             G_v = rgb_v[..., 1].astype(np.int16)
             B_v = rgb_v[..., 2].astype(np.int16)
             yel_v = (R_v > 115) & (G_v > 95) & (B_v < 110) & (((R_v + G_v) // 2 - B_v) > 35)
+            same_side_x = (pts_v[..., 0] < 0.08) if side == "left" else (pts_v[..., 0] > -0.08)
             ws_v = (
-                val_v & (d_v > 0.14) & (d_v < 0.56) & (dist_self > 0.14) & (dist_other > 0.17) & (~yel_v)
-                & (pts_v[..., 0] > -0.46) & (pts_v[..., 0] < 0.46)
-                & (pts_v[..., 1] > -0.24) & (pts_v[..., 1] < 0.16)
+                val_v & (d_v > 0.14) & (d_v < 0.52) & (dist_self > 0.14) & (dist_other > 0.17) & (~yel_v)
+                & same_side_x
+                & (pts_v[..., 0] > -0.40) & (pts_v[..., 0] < 0.40)
+                & (pts_v[..., 1] > -0.165) & (pts_v[..., 1] < 0.12)
                 & (pts_v[..., 2] > z_table + 0.025) & (pts_v[..., 2] < z_table + 0.25)
             )
             try:
@@ -149,7 +151,7 @@ def _detect_vase_from_cached_multiview(env, cup_xy: np.ndarray, z_table: float):
         tall_pts_list = []
         for side in ("left", "right"):
             for v in calib[side]["views"]:
-                if v["name"] not in ("r_ob1", "r_far"):
+                if v["name"] not in ("r_ob1", "r_ob2", "r_out", "r_far", "t4"):
                     continue
                 rgb_v = v["rgb"]
                 d_v = v["depth"].astype(np.float64)
@@ -169,11 +171,12 @@ def _detect_vase_from_cached_multiview(env, cup_xy: np.ndarray, z_table: float):
                 z_adj = pts_v[..., 2] + dz
                 # Strictly inside table interior, outside cup, tall (>9.5cm), away from both arms!
                 d_cup = np.hypot(pts_v[..., 0] - cup_xy[0], pts_v[..., 1] - cup_xy[1])
+                same_side_x = (pts_v[..., 0] < 0.08) if side == "left" else (pts_v[..., 0] > -0.08)
                 m_tall = (
-                    val_v & (d_v > 0.18) & (d_v < 0.56) & (dist_self > 0.16) & (dist_other > 0.19)
-                    & (~yel_v) & (d_cup > 0.075)
-                    & (pts_v[..., 0] > -0.42) & (pts_v[..., 0] < 0.42)
-                    & (pts_v[..., 1] > -0.22) & (pts_v[..., 1] < 0.14)
+                    val_v & (d_v > 0.18) & (d_v < 0.52) & (dist_self > 0.16) & (dist_other > 0.19)
+                    & (~yel_v) & (d_cup > 0.075) & same_side_x
+                    & (pts_v[..., 0] > -0.40) & (pts_v[..., 0] < 0.40)
+                    & (pts_v[..., 1] > -0.165) & (pts_v[..., 1] < 0.12)
                     & (z_adj > z_table + 0.095) & (z_adj < z_table + 0.24)
                 )
                 m_cc, a_cc = _largest_cc(m_tall)
@@ -291,7 +294,7 @@ def perceive_pour_scene(env, preview_dir=None):
         sam_vase_cands = []
         for pname in _VASE_PROMPTS:
             for d in sam.get(pname, []):
-                m = d["mask"] & in_xy & (~cup_excl) & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.25)
+                m = d["mask"] & in_xy & (pts_w[..., 1] > -0.165) & (pts_w[..., 1] < 0.12) & (~cup_excl) & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.25)
                 m_cc, a_cc = _largest_cc(m)
                 if m_cc is None or a_cc < 35:
                     continue
@@ -306,7 +309,7 @@ def perceive_pour_scene(env, preview_dir=None):
             c_vase = {"area": a_v, "pts": pts_v, "z_max": zm_v}
             vase_src = f"SAM3({pname}:{sc_v:.2f})"
         else:
-            vase_mask = in_xy & (~cup_excl) & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.24)
+            vase_mask = in_xy & (pts_w[..., 1] > -0.165) & (pts_w[..., 1] < 0.12) & (~cup_excl) & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.24)
             num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(vase_mask.astype(np.uint8), connectivity=8)
             cands = []
             for lbl in range(1, num_labels):
@@ -458,7 +461,7 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
             ref_xy, rad = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 50 else pts[:, :2])
             max_shift = 0.095 if sam_score >= 0.45 else (0.060 if from_mv else 0.085)
         else:
-            mask = valid & (depth > 0.13) & (~yellow) & near & (pts_w[..., 2] > z_table + 0.05) & (pts_w[..., 2] < z_table + 0.25)
+            mask = valid & (depth > 0.14) & (~yellow) & near & (pts_w[..., 1] > -0.165) & (pts_w[..., 2] > z_table + 0.065) & (pts_w[..., 2] < z_table + 0.25)
             pts = pts_w[mask]
             if len(pts) < 200:
                 print(f"WRIST_REFINE_VASE_SKIP side={side} src={sam_src} pts={len(pts)}", flush=True)

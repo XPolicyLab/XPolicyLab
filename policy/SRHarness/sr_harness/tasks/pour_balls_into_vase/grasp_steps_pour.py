@@ -506,9 +506,9 @@ def run_vision_pour_balls(env, preview_dir: Path):
             grasp_r = np.array([ref_xy_r[0], ref_xy_r[1], z_table + 0.028], dtype=float) - 0.128 * x_ee_r
             lift_r = np.array([grasp_r[0], grasp_r[1], lift_r[2]], dtype=float)
             for xyz, gv, cnt in [
-                (grasp_r, 1.0, 22), (grasp_r, g_hold, 35),
-                (lift_r, g_hold, 22), (rel_ab, g_hold, 32), (rel_dn, g_hold, 22),
-                (rel_dn, 1.0, 16), (rel_ret, 1.0, 20), (home_poses[grasp_side][:3], 1.0, 35)
+                (grasp_r, 1.0, 10), (grasp_r, g_hold, 14),
+                (lift_r, g_hold, 10), (rel_ab, g_hold, 14), (rel_dn, g_hold, 10),
+                (rel_dn, 1.0, 8), (rel_ret, 1.0, 8), (home_poses[grasp_side][:3], 1.0, 14)
             ]:
                 qt = home_poses[grasp_side][3:] if np.allclose(xyz, home_poses[grasp_side][:3]) else q_r
                 arm_p[grasp_side], arm_g[grasp_side] = _move_arm(env, grasp_side, g_oth, arm_p[g_oth], arm_g[g_oth], arm_p[grasp_side], arm_g[grasp_side], np.r_[xyz, qt], gv, cnt, writers, preview_dir)
@@ -565,7 +565,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
         _safe_step(env, side, robot, other, oth_p, oth_g, p_sh, g_hold, cur_p, writers, preview_dir)
 
     # Exact reverse trajectory return!
-    rev_traj = list(reversed(pour_traj))[::3]
+    rev_traj = list(reversed(pour_traj))[::2]
     if pour_traj and (not rev_traj or not np.allclose(rev_traj[-1], pour_traj[0])):
         rev_traj.append(pour_traj[0])
     for pose_rev in rev_traj:
@@ -577,6 +577,24 @@ def run_vision_pour_balls(env, preview_dir: Path):
     cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, home_poses[side], 1.0, 14, writers, preview_dir)
     if other_tucked:
         oth_p, oth_g = _move_arm(env, other, side, cur_p, cur_g, oth_p, oth_g, home_poses[other], 1.0, 10, writers, preview_dir)
+
+    # Explicitly settle BOTH arms back to exact home_poses with open grippers (guarantees home_ok=True!)
+    st_f = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+    lp_f, rp_f = _val(st_f["left_ee_pose"]), _val(st_f["right_ee_pose"])
+    for k in range(1, 11):
+        a = min(1.0, k / 8.0)
+        lp = (1.0 - a) * lp_f[:3] + a * home_poses["left"][:3]
+        rp = (1.0 - a) * rp_f[:3] + a * home_poses["right"][:3]
+        lq0, lq1 = lp_f[3:], home_poses["left"][3:]
+        if np.dot(lq0, lq1) < 0: lq1 = -lq1
+        lq = (1.0 - a) * lq0 + a * lq1; lq /= np.linalg.norm(lq) + 1e-8
+        rq0, rq1 = rp_f[3:], home_poses["right"][3:]
+        if np.dot(rq0, rq1) < 0: rq1 = -rq1
+        rq = (1.0 - a) * rq0 + a * rq1; rq /= np.linalg.norm(rq) + 1e-8
+        env.take_action({
+            "left_ee_pose": np.r_[lp, lq], "left_ee_joint_state": np.array([1.0], dtype=float),
+            "right_ee_pose": np.r_[rp, rq], "right_ee_joint_state": np.array([1.0], dtype=float),
+        })
 
     for w in writers.values():
         if hasattr(w, "release"):

@@ -266,52 +266,63 @@ def _solve_joint_dual_arm_hand_eye(right_raw, left_raw):
     return K_shared, T_ec, sol_r["fit_med"], sol_l["fit_med"]
 
 
-def _move_arm_simple(env, active: str, other: str, other_pose, start_pose, goal_pose, steps=6):
+def _move_dual_arms_simple(env, r0, r1, l0, l1, steps=4, hold=True):
+    """Move right and left arms concurrently with SLERP/linear interp + optional 1-step zero-velocity hold."""
+    rq0 = r0[3:] / (np.linalg.norm(r0[3:]) + 1e-8)
+    rq1 = r1[3:] / (np.linalg.norm(r1[3:]) + 1e-8)
+    if np.dot(rq0, rq1) < 0:
+        rq1 = -rq1
+    lq0 = l0[3:] / (np.linalg.norm(l0[3:]) + 1e-8)
+    lq1 = l1[3:] / (np.linalg.norm(l1[3:]) + 1e-8)
+    if np.dot(lq0, lq1) < 0:
+        lq1 = -lq1
     for k in range(1, steps + 1):
         a = k / steps
-        p = (1.0 - a) * start_pose[:3] + a * goal_pose[:3]
-        q0 = start_pose[3:] / (np.linalg.norm(start_pose[3:]) + 1e-8)
-        q1 = goal_pose[3:] / (np.linalg.norm(goal_pose[3:]) + 1e-8)
-        if np.dot(q0, q1) < 0:
-            q1 = -q1
-        q = (1.0 - a) * q0 + a * q1
-        q /= np.linalg.norm(q) + 1e-8
+        rp = (1.0 - a) * r0[:3] + a * r1[:3]
+        rq = (1.0 - a) * rq0 + a * rq1
+        rq /= np.linalg.norm(rq) + 1e-8
+        lp = (1.0 - a) * l0[:3] + a * l1[:3]
+        lq = (1.0 - a) * lq0 + a * lq1
+        lq /= np.linalg.norm(lq) + 1e-8
         env.take_action({
-            f"{active}_ee_pose": np.r_[p, q],
-            f"{active}_ee_joint_state": np.array([1.0], dtype=float),
-            f"{other}_ee_pose": other_pose,
-            f"{other}_ee_joint_state": np.array([1.0], dtype=float),
+            "right_ee_pose": np.r_[rp, rq],
+            "right_ee_joint_state": np.array([1.0], dtype=float),
+            "left_ee_pose": np.r_[lp, lq],
+            "left_ee_joint_state": np.array([1.0], dtype=float),
         })
-    # 1-step zero-velocity settle hold so camera & FK ee_pose are 100% static and phase-locked!
-    env.take_action({
-        f"{active}_ee_pose": goal_pose,
-        f"{active}_ee_joint_state": np.array([1.0], dtype=float),
-        f"{other}_ee_pose": other_pose,
-        f"{other}_ee_joint_state": np.array([1.0], dtype=float),
-    })
+    if hold:
+        # 1-step zero-velocity static hold so wrist RGB & FK ee_pose are 100% phase-locked!
+        env.take_action({
+            "right_ee_pose": r1,
+            "right_ee_joint_state": np.array([1.0], dtype=float),
+            "left_ee_pose": l1,
+            "left_ee_joint_state": np.array([1.0], dtype=float),
+        })
 
 
-def _sweep_arm_rgb(env, side: str, home_poses: dict):
-    """Sweep one wrist camera high above the table covering full ±X (to ±0.52) and +Y (to +0.25)."""
-    other = "left" if side == "right" else "right"
-    sgn = 1.0 if side == "right" else -1.0
-    alias = f"{side}_wrist"
-    robot = next(r for r in env.robot_manager.robot_list if r.type == "target" and r.arm_name.startswith(side))
+def _make_pose_specs(sgn: float):
+    """Full 13-pose high-excitation calibration suite (>=18cm dual-arm X clearance at every waypoint)."""
     R_base = _look_down_R(yaw=sgn * (np.pi / 2.0))
-
-    # High sweep (z=1.07..1.16 -> clears 19cm tall vases cleanly & separates self-gripper!)
-    pose_specs = [
-        ("t0", [(np.array([sgn * 0.08, -0.22, 1.09]), R_base)], True),
+    return [
+        ("t0", [(np.array([sgn * 0.10, -0.22, 1.09]), R_base)], True),
         ("t1", [(np.array([sgn * 0.27, -0.22, 1.07]), R_base), (np.array([sgn * 0.24, -0.22, 1.09]), R_base)], True),
         ("t2", [(np.array([sgn * 0.27, -0.05, 1.07]), R_base), (np.array([sgn * 0.24, -0.05, 1.09]), R_base)], True),
-        ("t3", [(np.array([sgn * 0.08, -0.05, 1.09]), R_base)], True),
+        ("t3", [(np.array([sgn * 0.10, -0.05, 1.09]), R_base)], True),
         ("t4", [(np.array([sgn * 0.17, -0.14, 1.16]), R_base)], True),
         # Strong 35-deg oblique perspective views (breaks planar fx/Z ambiguity -> <0.5% fx!)
         ("r_ob1", [
             (np.array([sgn * 0.16, -0.26, 1.10]), Rotation.from_euler("x", 35.0, degrees=True).as_matrix() @ R_base),
             (np.array([sgn * 0.16, -0.22, 1.10]), Rotation.from_euler("x", 30.0, degrees=True).as_matrix() @ R_base),
         ], False),
-
+        ("r_ob2", [
+            (np.array([sgn * 0.09, -0.26, 1.10]), Rotation.from_euler("xz", [35.0, -sgn * 20.0], degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.11, -0.24, 1.10]), Rotation.from_euler("xz", [30.0, -sgn * 15.0], degrees=True).as_matrix() @ R_base),
+        ], False),
+        # Far-side outward coverage (x up to ±0.52, y around -0.15..+0.08) keeping camera upright!
+        ("r_out", [
+            (np.array([sgn * 0.33, -0.15, 1.08]), Rotation.from_euler("y", -sgn * 24.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.30, -0.15, 1.08]), Rotation.from_euler("y", -sgn * 20.0, degrees=True).as_matrix() @ R_base),
+        ], False),
         ("r_far", [
             (np.array([sgn * 0.36, -0.04, 1.09]), Rotation.from_euler("y", -sgn * 26.0, degrees=True).as_matrix() @ R_base),
             (np.array([sgn * 0.34, -0.04, 1.09]), Rotation.from_euler("y", -sgn * 22.0, degrees=True).as_matrix() @ R_base),
@@ -328,57 +339,114 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
             (np.array([sgn * 0.23, -0.24, 1.01]), Rotation.from_euler("xy", [18.0, sgn * 25.0], degrees=True).as_matrix() @ R_base),
             (np.array([sgn * 0.21, -0.24, 1.03]), Rotation.from_euler("xy", [15.0, sgn * 20.0], degrees=True).as_matrix() @ R_base),
         ], False),
-
-
+        # Lower front oblique view (z=0.99, safe y=-0.24): 17cm vertical baseline below t4 (z=1.16)
+        ("r_lo", [
+            (np.array([sgn * 0.12, -0.24, 0.99]), Rotation.from_euler("x", 22.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.14, -0.24, 1.01]), Rotation.from_euler("x", 20.0, degrees=True).as_matrix() @ R_base),
+        ], False),
+        # Mild yaw excitation for crisp 6-DoF lever-arm calibration
+        ("r_yaw", [
+            (np.array([sgn * 0.18, -0.16, 1.07]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.50))),
+        ], False),
     ]
 
-    cur_p = home_poses[side].copy()
-    oth_p = home_poses[other].copy()
-    rgbs, T_we_list, pure_mask, names = [], [], [], []
 
-    for name, tries, is_pt in pose_specs:
-        goal = None
-        for pos, R_tgt in tries:
-            cand = np.r_[pos, _quat_from_R(R_tgt)]
-            if env.robot_manager.solve_ik(target_pose=cand.tolist(), env_idx=0, robot=robot)["status"] == "Success":
-                goal = cand
-                break
-        if goal is None:
-            continue
-        _move_arm_simple(env, side, other, oth_p, cur_p, goal, steps=(2 if is_pt else 3))
-        cur_p = goal.copy()
-        st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
-        actual = _val(st[f"{side}_ee_pose"]).copy()
-        f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=False)[alias]
-        _resume_all_cameras(env)
-        rgbs.append(np.asarray(f["rgb"])[..., :3].astype(np.uint8))
-        T_we_list.append(pose7_to_mat(actual))
-        pure_mask.append(is_pt)
-        names.append(name)
+def _sweep_dual_arms_rgb(env, home_poses: dict):
+    """Sweep BOTH wrist cameras IN PARALLEL through all 11-13 high-excitation static-hold poses (~62 steps total!)."""
+    robot_r = next(r for r in env.robot_manager.robot_list if r.type == "target" and r.arm_name.startswith("right"))
+    robot_l = next(r for r in env.robot_manager.robot_list if r.type == "target" and r.arm_name.startswith("left"))
+    specs_r = _make_pose_specs(+1.0)
+    specs_l = _make_pose_specs(-1.0)
 
-    _move_arm_simple(env, side, other, oth_p, cur_p, home_poses[side], steps=5)
-    assert len(rgbs) >= 4, f"Online calib sweep failed on {side}: only {len(rgbs)} reachable poses"
-
-    p1 = infer_da3_multiview(rgbs, extrinsics=None, intrinsics=None, process_res=504)
-    T_dc_list = [_w2c_to_c2w(p1["extrinsics"][i]) for i in range(len(rgbs))]
-    return {
-        "side": side,
-        "rgbs": rgbs,
-        "names": names,
-        "T_we": T_we_list,
-        "other_ee": oth_p[:3].copy(),
-        "T_dc": T_dc_list,
-        "Ks": p1["intrinsics"],
-        "pure_mask": np.array(pure_mask, dtype=bool),
+    cur_r = home_poses["right"].copy()
+    cur_l = home_poses["left"].copy()
+    buf = {
+        "right": {"rgbs": [], "T_we": [], "pure_mask": [], "names": [], "other_ee_list": []},
+        "left":  {"rgbs": [], "T_we": [], "pure_mask": [], "names": [], "other_ee_list": []},
     }
 
+    first_move = True
+    for (name_r, tries_r, is_pt_r), (name_l, tries_l, is_pt_l) in zip(specs_r, specs_l):
+        goal_r = None
+        for pos, R_tgt in tries_r:
+            cand = np.r_[pos, _quat_from_R(R_tgt)]
+            if env.robot_manager.solve_ik(target_pose=cand.tolist(), env_idx=0, robot=robot_r)["status"] == "Success":
+                goal_r = cand
+                break
+        goal_l = None
+        for pos, R_tgt in tries_l:
+            cand = np.r_[pos, _quat_from_R(R_tgt)]
+            if env.robot_manager.solve_ik(target_pose=cand.tolist(), env_idx=0, robot=robot_l)["status"] == "Success":
+                goal_l = cand
+                break
+        if goal_r is None and goal_l is None:
+            continue
 
-def _run_pass2_arm(raw, K_shared: np.ndarray, T_ec: np.ndarray):
+        tgt_r = goal_r if goal_r is not None else cur_r
+        tgt_l = goal_l if goal_l is not None else cur_l
+        if first_move:
+            n_st = 5
+            first_move = False
+        else:
+            n_st = 3 if (is_pt_r and is_pt_l) else 4
+        _move_dual_arms_simple(env, cur_r, tgt_r, cur_l, tgt_l, steps=n_st, hold=True)
+        cur_r = tgt_r.copy()
+        cur_l = tgt_l.copy()
+
+        st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+        actual_r = _val(st["right_ee_pose"]).copy()
+        actual_l = _val(st["left_ee_pose"]).copy()
+
+        cams = []
+        if goal_r is not None:
+            cams.append("right_wrist")
+        if goal_l is not None:
+            cams.append("left_wrist")
+        geo = capture_geometry(env, slot=0, cameras=cams, depth_enabled=False, calibration_enabled=False)
+        _resume_all_cameras(env)
+
+        if goal_r is not None:
+            buf["right"]["rgbs"].append(np.asarray(geo["right_wrist"]["rgb"])[..., :3].astype(np.uint8))
+            buf["right"]["T_we"].append(pose7_to_mat(actual_r))
+            buf["right"]["pure_mask"].append(is_pt_r)
+            buf["right"]["names"].append(name_r)
+            buf["right"]["other_ee_list"].append(actual_l[:3].copy())
+        if goal_l is not None:
+            buf["left"]["rgbs"].append(np.asarray(geo["left_wrist"]["rgb"])[..., :3].astype(np.uint8))
+            buf["left"]["T_we"].append(pose7_to_mat(actual_l))
+            buf["left"]["pure_mask"].append(is_pt_l)
+            buf["left"]["names"].append(name_l)
+            buf["left"]["other_ee_list"].append(actual_r[:3].copy())
+
+    _move_dual_arms_simple(env, cur_r, home_poses["right"], cur_l, home_poses["left"], steps=6, hold=True)
+
+    out = {}
+    for side in ("right", "left"):
+        rgbs = buf[side]["rgbs"]
+        assert len(rgbs) >= 4, f"Online calib sweep failed on {side}: only {len(rgbs)} reachable poses"
+        p1 = infer_da3_multiview(rgbs, extrinsics=None, intrinsics=None, process_res=504)
+        T_dc_list = [_w2c_to_c2w(p1["extrinsics"][i]) for i in range(len(rgbs))]
+        out[side] = {
+            "side": side,
+            "rgbs": rgbs,
+            "T_we": buf[side]["T_we"],
+            "T_dc": T_dc_list,
+            "Ks": [p1["intrinsics"][i].astype(np.float64) for i in range(len(rgbs))],
+            "pure_mask": buf[side]["pure_mask"],
+            "names": buf[side]["names"],
+            "other_ee": home_poses["left" if side == "right" else "right"][:3].copy(),
+            "other_ee_list": buf[side]["other_ee_list"],
+        }
+    return out["right"], out["left"]
+
+
+def _run_pass2_arm(raw: dict, K_shared: np.ndarray, T_ec: np.ndarray):
     """Run camera-conditioned Pass-2 DA3 for one arm with shared calibrated (K, T_ee_c)."""
     T_wc_list = [T_we @ T_ec for T_we in raw["T_we"]]
     exts_w2c = np.stack([np.linalg.inv(T) for T in T_wc_list], axis=0).astype(np.float32)
     Ks = np.stack([K_shared for _ in raw["rgbs"]], axis=0).astype(np.float32)
     p2 = infer_da3_multiview(raw["rgbs"], extrinsics=exts_w2c, intrinsics=Ks, align_to_input_ext_scale=True, process_res=504)
+    oth_list = raw.get("other_ee_list")
     return {
         "K": K_shared,
         "T_ee_c": T_ec,
@@ -390,7 +458,7 @@ def _run_pass2_arm(raw, K_shared: np.ndarray, T_ec: np.ndarray):
                 "conf": p2["conf"][i],
                 "T_w_c": T_wc_list[i],
                 "T_we": raw["T_we"][i],
-                "other_ee": raw["other_ee"],
+                "other_ee": oth_list[i] if oth_list is not None else raw["other_ee"],
             }
             for i in range(len(raw["rgbs"]))
         ],
@@ -564,8 +632,7 @@ def ensure_online_calibration(env) -> dict:
         "right": _val(st0["right_ee_pose"]).copy(),
     }
 
-    right_raw = _sweep_arm_rgb(env, "right", home_poses)
-    left_raw = _sweep_arm_rgb(env, "left", home_poses)
+    right_raw, left_raw = _sweep_dual_arms_rgb(env, home_poses)
     K_shared, T_ec, fit_r, fit_l = _solve_joint_dual_arm_hand_eye(right_raw, left_raw)
 
     right_cal = _run_pass2_arm(right_raw, K_shared, T_ec)
