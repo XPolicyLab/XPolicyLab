@@ -860,14 +860,16 @@ def ensure_online_calibration(env, need_head: bool = False) -> dict:
     for v in (right_cal["views"] + left_cal["views"]):
         d_v = v["depth"].astype(np.float64)
         pw_v, val_v = backproject_world_points(d_v, K_shared, v["T_w_c"])
-        not_blk = v["rgb"].max(axis=-1) > 45
+        rv = v["rgb"][..., 0].astype(np.int16)
+        bv = v["rgb"][..., 2].astype(np.int16)
+        wood_v = (rv > 70) & ((rv - bv) > 25) & (bv < 115)
         m_t = (
-            val_v & not_blk & (d_v > 0.15)
+            val_v & wood_v & (d_v > 0.15)
             & (pw_v[..., 2] > 0.70) & (pw_v[..., 2] < 0.82)
             & (np.abs(pw_v[..., 0]) < 0.42) & (pw_v[..., 1] > -0.26) & (pw_v[..., 1] < 0.15)
         )
         if int(m_t.sum()) > 800:
-            zt_wrist_views.append(float(np.percentile(pw_v[m_t, 2], 25)))
+            zt_wrist_views.append(float(np.percentile(pw_v[m_t, 2], 35)))
     z_table_clean = float(np.median(zt_wrist_views)) if zt_wrist_views else z_table_global
     print(f"[SRHarness-OnlineCalib] Clean wrist z_table={z_table_clean:.4f} (canvas={z_table_global:.4f})", flush=True)
 

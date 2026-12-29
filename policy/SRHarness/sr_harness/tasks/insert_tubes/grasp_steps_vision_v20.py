@@ -226,7 +226,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
                 break
             dxy = float(np.linalg.norm(ref["grasp_xy"] - grasp_pos[:2]))
             dyaw = float(np.rad2deg((ref["yaw"] - cur_yaw + np.pi) % (2.0 * np.pi) - np.pi))
-            print(f"TUBE{idx} [WRIST-RGB-IBVS] it={ibvs_it} dxy={dxy*1000:.1f}mm dyaw={dyaw:+.1f}deg cap_px={ref['cap_px']} maj={ref['maj_len']*1000:.0f}mm", flush=True)
+            print(f"TUBE{idx} [WRIST-RGB-IBVS] it={ibvs_it} dxy={dxy*1000:.1f}mm (perp={ref.get('err_perp',0)*1000:+.1f},along={ref.get('err_along',0)*1000:+.1f}) dyaw={dyaw:+.1f}deg crop={ref.get('cropped')} maj={ref['maj_len']*1000:.0f}mm", flush=True)
             ok2, pre2, grasp2, lift2, q2, g_off2, _ = _plan_topdown_grasp(
                 ref["pos"], ref["rot"], pre_dz_cands=(float(pre_pos[2] - grasp_pos[2]), 0.085, 0.075)
             )
