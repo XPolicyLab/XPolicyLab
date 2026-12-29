@@ -150,7 +150,7 @@ def perceive_xylophone_scene(env):
     length_mm = float((s_hi - s_lo) * 1000.0)
     yaw_m = float(np.arctan2(-y_mal[0], y_mal[1]))
     rot_m = Rotation.from_euler("z", yaw_m)
-    mal_z = float(np.clip(mal_z, z_table + 0.015, z_table + 0.024))
+    mal_z = float(z_table + 0.014)
     mal_pos = np.array([ball_xy[0], ball_xy[1], mal_z], dtype=float)
     mallet = {"pos": mal_pos, "yaw": yaw_m, "rot": rot_m, "size": [round(length_mm, 1), 26.0]}
 

@@ -98,7 +98,7 @@ def perceive_pour_scene(env, preview_dir=None):
         cands.append({"area": area, "pts": pts, "z_max": z_max})
     if not cands:
         return None, None, {"z_table": z_table, "num_cands": 0, "err": "NO_VASE"}
-    tall = [c for c in cands if c["z_max"] > z_table + 0.10]
+    tall = [c for c in cands if c["z_max"] > z_table + 0.095 and c["area"] >= 350]
     c_vase = max(tall if tall else cands, key=lambda c: c["area"])
 
     # Vase mouth: top 18mm rim

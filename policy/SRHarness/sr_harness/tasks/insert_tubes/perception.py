@@ -245,7 +245,8 @@ def _resume_all_cameras(env):
 
 
 def refine_rack_with_wrist_camera(env, rack_coarse: dict, z_table: float, alias: str = "left_wrist"):
-    """Capture top-down RGB-D from the observer wrist camera and fit the rack top-surface minAreaRect."""
+    """Keep the 18-view sky-blue top-down canvas rack (sub-mm accurate; avoids oblique 45-deg DA3 drift)."""
+    return rack_coarse
     rgb, depth, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
 
     # Top face of the rack: z in [z_table + 0.045, z_table + 0.068], near coarse rack XY

@@ -297,11 +297,11 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
 
     # High sweep (z=1.07..1.16 -> clears 19cm tall vases cleanly & separates self-gripper!)
     pose_specs = [
-        ("t0", [(np.array([sgn * 0.08, -0.22, 1.07]), R_base)], True),
-        ("t1", [(np.array([sgn * 0.27, -0.22, 1.07]), R_base), (np.array([sgn * 0.24, -0.22, 1.07]), R_base)], True),
-        ("t2", [(np.array([sgn * 0.27, -0.05, 1.07]), R_base), (np.array([sgn * 0.24, -0.05, 1.07]), R_base)], True),
-        ("t3", [(np.array([sgn * 0.08, -0.05, 1.07]), R_base)], True),
-        ("t4", [(np.array([sgn * 0.17, -0.14, 1.15]), R_base)], True),
+        ("t0", [(np.array([sgn * 0.08, -0.22, 1.09]), R_base)], True),
+        ("t1", [(np.array([sgn * 0.27, -0.22, 1.07]), R_base), (np.array([sgn * 0.24, -0.22, 1.09]), R_base)], True),
+        ("t2", [(np.array([sgn * 0.27, -0.05, 1.07]), R_base), (np.array([sgn * 0.24, -0.05, 1.09]), R_base)], True),
+        ("t3", [(np.array([sgn * 0.08, -0.05, 1.09]), R_base)], True),
+        ("t4", [(np.array([sgn * 0.17, -0.14, 1.16]), R_base)], True),
         # Strong 35-deg oblique perspective views (breaks planar fx/Z ambiguity -> <0.5% fx!)
         ("r_ob1", [
             (np.array([sgn * 0.16, -0.26, 1.10]), Rotation.from_euler("x", 35.0, degrees=True).as_matrix() @ R_base),
@@ -431,8 +431,8 @@ def _build_workspace_canvas(views_with_K, x_range=(-0.56, 0.56), y_range=(-0.36,
         m = (
             valid
             & border
-            & (d > 0.155)
-            & (dist_self > 0.13)
+            & (d > 0.195)
+            & (dist_self > 0.16)
             & (dist_other > 0.18)
             & (~parked_corner)
             & (grad < 0.018)
