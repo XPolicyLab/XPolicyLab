@@ -145,7 +145,7 @@ def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
         near = (dx * dx + dy * dy) < (0.09 * 0.09)
         mask = valid & yellow & near & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.11)
         pts = pts_w[mask]
-        if len(pts) < 100:
+        if len(pts) < 600:
             print(f"WRIST_REFINE_SKIP side={side} pts={len(pts)}", flush=True)
             return np.asarray(est_xy, dtype=float)
         # Use upper-mid body points for stable center
@@ -178,20 +178,20 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
         dx = pts_w[..., 0] - est_xy[0]
         dy = pts_w[..., 1] - est_xy[1]
         near = (dx * dx + dy * dy) < (0.11 * 0.11)
-        mask = valid & (depth > 0.14) & (~yellow) & near & (pts_w[..., 2] > z_table + 0.04) & (pts_w[..., 2] < est_zmax + 0.060)
+        mask = valid & (depth > 0.12) & (~yellow) & near & (pts_w[..., 2] > z_table + 0.04) & (pts_w[..., 2] < z_table + 0.26)
         pts = pts_w[mask]
         if len(pts) < 120:
             print(f"WRIST_REFINE_VASE_SKIP side={side} pts={len(pts)}", flush=True)
             return est_vase
-        z_max = float(np.percentile(pts[:, 2], 99))
+        z_max = max(float(np.percentile(pts[:, 2], 99)), est_zmax, z_table + 0.155)
         rim = pts[pts[:, 2] > z_max - 0.025]
         ref_xy, rad = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 50 else pts[:, :2])
         shift = float(np.linalg.norm(ref_xy - est_xy))
-        if shift > 0.055 or abs(z_max - est_zmax) > 0.045:
+        if shift > 0.065 or abs(z_max - est_zmax) > 0.13:
             print(f"WRIST_REFINE_VASE_CLAMP side={side} shift_mm={shift*1000:.1f} dz_mm={(z_max-est_zmax)*1000:.1f}", flush=True)
             return est_vase
         out = dict(est_vase)
-        out["pos"] = np.array([ref_xy[0], ref_xy[1], float(est_vase["pos"][2])], dtype=float)
+        out["pos"] = np.array([ref_xy[0], ref_xy[1], z_max], dtype=float)
         out["z_max"] = z_max
         print(f"WRIST_REFINE_VASE side={side} est={[round(float(est_xy[0]),4), round(float(est_xy[1]),4), round(est_zmax,4)]} ref={[round(float(ref_xy[0]),4), round(float(ref_xy[1]),4), round(z_max,4)]} shift_mm={shift*1000:.1f} pts={len(pts)}", flush=True)
         return out

@@ -676,6 +676,6 @@ def capture_wrist_rgbd_online(env, alias: str):
 
     # Mask out own gripper fingers immediately in front of the wrist lens
     dist_self = np.linalg.norm(pts_w - T_w_ee[:3, 3][None, None, :], axis=-1)
-    valid = valid & (depth_now > 0.13) & (dist_self > 0.085)
+    valid = valid & (depth_now > 0.05) & (dist_self > 0.055)
 
     return rgb_now, depth_now, pts_w, valid, K, T_w_c_now

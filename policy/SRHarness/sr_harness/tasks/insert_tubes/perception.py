@@ -136,7 +136,15 @@ def perceive_scene(env):
         angle_deg += 180.0
     rack_yaw = float(np.deg2rad(angle_deg))
     rack_rot = Rotation.from_euler("z", rack_yaw)
-    rack_pos = np.array([cx_mm / 1000.0, cy_mm / 1000.0, z_rack_top - 0.030], dtype=float)
+    # Robust trimmed (p3..p97) center in rack local frame (immune to single-side edge protrusions!)
+    c_y, s_y = np.cos(-rack_yaw), np.sin(-rack_yaw)
+    R2 = np.array([[c_y, -s_y], [s_y, c_y]])
+    loc_xy = best_r_pts[:, :2] @ R2.T
+    lo_xy, hi_xy = np.percentile(loc_xy, 3, axis=0), np.percentile(loc_xy, 97, axis=0)
+    c_trim = (0.5 * (lo_xy + hi_xy)) @ R2
+    c_med = np.median(best_r_pts[:, :2], axis=0)
+    c_rob = 0.65 * c_trim + 0.35 * c_med
+    rack_pos = np.array([float(c_rob[0]), float(c_rob[1]), z_rack_top - 0.030], dtype=float)
     rack = {"pos": rack_pos, "yaw": rack_yaw, "rot": rack_rot, "maj_len": w_mm / 1000.0, "min_len": h_mm / 1000.0}
 
     # 2. Segment 3 test tubes (low on table z in [z_table+0.005, z_table+0.035], outside rack footprint)

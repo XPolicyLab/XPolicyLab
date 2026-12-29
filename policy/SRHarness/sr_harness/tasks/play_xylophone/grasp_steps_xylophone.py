@@ -152,7 +152,7 @@ def run_vision_play_xylophone(env, preview_dir: Path):
         ok = True
         for h in hits:
             p_hov = h + np.array([0.0, 0.0, 0.10]) - off_beat
-            p_hit = h + np.array([0.0, 0.0, 0.018]) - off_beat
+            p_hit = h + np.array([0.0, 0.0, 0.013]) - off_beat
             if (env.robot_manager.solve_ik(target_pose=[*p_hov, *q_try], env_idx=0, robot=robot)["status"] != "Success"
                 or env.robot_manager.solve_ik(target_pose=[*p_hit, *q_try], env_idx=0, robot=robot)["status"] != "Success"):
                 ok = False
@@ -173,7 +173,7 @@ def run_vision_play_xylophone(env, preview_dir: Path):
                 R_ee_try = R_m_try * R_ee_to_mal.inv()
                 q_try = R_ee_try.as_quat()[[3, 0, 1, 2]]
                 off_beat = R_ee_try.apply(t_ee_to_beat)
-                p_hit = h + np.array([0.0, 0.0, 0.018]) - off_beat
+                p_hit = h + np.array([0.0, 0.0, 0.013]) - off_beat
                 if env.robot_manager.solve_ik(target_pose=[*p_hit, *q_try], env_idx=0, robot=robot)["status"] == "Success":
                     for hdz in (0.10, 0.08, 0.065):
                         p_hov = h + np.array([0.0, 0.0, hdz]) - off_beat

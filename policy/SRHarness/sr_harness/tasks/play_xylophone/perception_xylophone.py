@@ -113,7 +113,8 @@ def perceive_xylophone_scene(env):
     xylophone = {"pos": xyl_pos, "yaw": float(yaw_x), "rot": rot_x, "hits": hits_world, "size": [round(c_xyl["w_mm"], 1), round(c_xyl["h_mm"], 1)]}
 
     # Find mallet among remaining clusters: longest cluster (length ~160..240mm)
-    c_mal = max(cands[1:], key=lambda c: c["w_mm"])
+    mal_cands = [c for c in cands[1:] if c["cy"] < 0.05 and 110.0 <= c["w_mm"] <= 230.0 and c["h_mm"] <= 70.0]
+    c_mal = max(mal_cands if mal_cands else cands[1:], key=lambda c: c["w_mm"])
     # Exact mallet localization:
     # 1) Beater ball is the ONLY part above z_table + 0.018 (~22x21mm) -> exact ball_xy!
     # 2) Furthest point in mallet cluster from ball_xy is the handle tip (y=+0.20) -> exact y_mal vector!
