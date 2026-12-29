@@ -90,15 +90,18 @@ def perceive_scene(env):
     if sam_rack_cands:
         sam_rack_cands.sort(key=lambda x: (-x[0], -x[1]))
         sc_r, _, m_sam_r, pname = sam_rack_cands[0]
-        # Keep crisp upper top face (remove slanted side-wall skirts)
-        blue_top = m_sam_r & (b_ch > 125) & ((b_ch - r_ch) > 18)
-        m_use = blue_top if int(blue_top.sum()) >= 1200 else m_sam_r
+        # Keep crisp flat upper top face ONLY (strip slanted side-wall skirts that pull XY by +5mm!)
+        blue_top = m_sam_r & (b_ch > 145) & ((b_ch - r_ch) > 30)
+        m_use = blue_top if int(blue_top.sum()) >= 800 else m_sam_r
         z_rack_top = float(np.percentile(pts_w[m_use, 2], 70))
-        m_flat = m_use & (pts_w[..., 2] > z_rack_top - 0.010) & (pts_w[..., 2] < z_rack_top + 0.015)
-        if int(m_flat.sum()) >= 1200:
+        m_flat = m_use & (pts_w[..., 2] > z_rack_top - 0.006) & (pts_w[..., 2] < z_rack_top + 0.012)
+        if int(m_flat.sum()) >= 600:
             m_use = m_flat
-        rack_u8 = cv2.morphologyEx((m_use.astype(np.uint8)) * 255, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        rack_u8 = cv2.morphologyEx((m_use.astype(np.uint8)) * 255, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
         rack_u8 = cv2.morphologyEx(rack_u8, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        rack_u8_er = cv2.erode(rack_u8, np.ones((5, 5), np.uint8))
+        if int((rack_u8_er > 0).sum()) >= 400:
+            rack_u8 = rack_u8_er
         rack_src = f"SAM3({pname}:{sc_r:.2f})"
     else:
         blue_rack = (

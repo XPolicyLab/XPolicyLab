@@ -156,7 +156,7 @@ def perceive_pour_scene(env, preview_dir=None):
     vase = {
         "pos": np.array([v_xy[0], v_xy[1], c_vase["z_max"]], dtype=float),
         "z_max": c_vase["z_max"],
-        "rad": v_rad,
+        "rad": float(np.clip(v_rad, 0.022, 0.028)),
     }
 
     u_pts = c_cup["pts"]
@@ -251,9 +251,10 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
         sam_src = "fallback"
         sam_score = 0.0
         try:
-            sam = segment_sam3(rgb, ["vase", "ceramic vase", "pot", "bottle"], score_thresh=0.20)
+            vase_prompts = ["vase", "ceramic vase", "pot", "bottle", "jar", "pitcher", "vessel", "container"]
+            sam = segment_sam3(rgb, vase_prompts, score_thresh=0.18)
             cands = []
-            for pname in ("vase", "ceramic vase", "pot", "bottle"):
+            for pname in vase_prompts:
                 for d in sam.get(pname, []):
                     if d["area"] < 400:
                         continue
@@ -281,7 +282,9 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
             z_max = float(np.percentile(pts[:, 2], 98.5))
             # Protect against any under-estimate below physical vase height (~13..20cm)
             z_max = max(z_max, z_table + 0.130)
-            rim = pts[pts[:, 2] > z_max - 0.025]
+            rim = pts[pts[:, 2] > z_max - 0.015]
+            if len(rim) < 80:
+                rim = pts[pts[:, 2] > z_max - 0.025]
             ref_xy, rad = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 50 else pts[:, :2])
             max_shift = 0.080 if sam_score >= 0.35 else 0.060
         else:
@@ -302,7 +305,7 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
         out = dict(est_vase)
         out["pos"] = np.array([ref_xy[0], ref_xy[1], z_max], dtype=float)
         out["z_max"] = z_max
-        out["rad"] = float(np.clip(rad, 0.024, 0.055))
+        out["rad"] = float(np.clip(rad, 0.022, 0.027))
         print(f"WRIST_REFINE_VASE side={side} src={sam_src} est={[round(float(est_xy[0]),4), round(float(est_xy[1]),4), round(est_zmax,4)]} ref={[round(float(ref_xy[0]),4), round(float(ref_xy[1]),4), round(z_max,4)]} rad_mm={out['rad']*1000:.1f} shift_mm={shift*1000:.1f} pts={len(pts)}", flush=True)
         return out
     except Exception as e:

@@ -227,14 +227,14 @@ def inspect_bolt_wrist(env, bolt_xy: np.ndarray, z_table: float, alias: str):
         m = m_base
         src = "depth"
         try:
-            sam = segment_sam3(rgb, ["bolt", "screw", "nut"], score_thresh=0.20)
+            sam = segment_sam3(rgb, ["bolt", "screw"], score_thresh=0.25)
             best_m, best_n = None, 0
-            for pname in ("bolt", "screw", "nut"):
+            for pname in ("bolt", "screw"):
                 for d in sam.get(pname, []):
                     md = cv2.dilate(d["mask"].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
                     mi = md & m_base
                     n = int(mi.sum())
-                    if n >= 60 and n > best_n:
+                    if n >= 1500 and n > best_n:
                         best_n = n
                         best_m = mi
                         src = f"SAM3({pname}:{d['score']:.2f})"

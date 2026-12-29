@@ -252,6 +252,9 @@ def _solve_joint_dual_arm_hand_eye(right_raw, left_raw):
     if med_l0 < 6.0 or med_l0 <= med_r0:
         Ks_all.extend([left_raw["Ks"][k] for k in inl_l])
     K_shared = np.median(np.stack(Ks_all, axis=0), axis=0).astype(np.float64)
+    f_sym = 0.5 * (float(K_shared[0, 0]) + float(K_shared[1, 1]))
+    K_shared[0, 0] = f_sym
+    K_shared[1, 1] = f_sym
 
     print(
         f"[SRHarness-OnlineCalib] JOINT dual-arm calib: fx={K_shared[0,0]:.1f} "
@@ -321,6 +324,21 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
             (np.array([sgn * 0.34, -0.04, 1.09]), Rotation.from_euler("y", -sgn * 22.0, degrees=True).as_matrix() @ R_base),
             (np.array([sgn * 0.34, -0.06, 1.08]), R_base),
             (np.array([sgn * 0.31, -0.08, 1.08]), R_base),
+        ], False),
+        # Opposite-sign pitch (-26 deg) looking backward: decouples T_ec[0] from scale/fx (61-deg pitch span!)
+        ("r_back", [
+            (np.array([sgn * 0.16, -0.02, 1.11]), Rotation.from_euler("x", -26.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.16, -0.05, 1.10]), Rotation.from_euler("x", -22.0, degrees=True).as_matrix() @ R_base),
+        ], False),
+        # Opposite-sign inward roll (+25 deg) at lower safe front height: 49-deg roll span + vertical baseline!
+        ("r_in", [
+            (np.array([sgn * 0.23, -0.24, 1.01]), Rotation.from_euler("xy", [18.0, sgn * 25.0], degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.21, -0.24, 1.03]), Rotation.from_euler("xy", [15.0, sgn * 20.0], degrees=True).as_matrix() @ R_base),
+        ], False),
+        # Lower front oblique view (z=0.99, safe y=-0.24): 17cm vertical baseline below t4 (z=1.16)
+        ("r_lo", [
+            (np.array([sgn * 0.12, -0.24, 0.99]), Rotation.from_euler("x", 22.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.14, -0.24, 1.01]), Rotation.from_euler("x", 20.0, degrees=True).as_matrix() @ R_base),
         ], False),
         # Mild yaw excitation for crisp 6-DoF lever-arm calibration
         ("r_yaw", [
@@ -676,6 +694,6 @@ def capture_wrist_rgbd_online(env, alias: str):
 
     # Mask out own gripper fingers immediately in front of the wrist lens
     dist_self = np.linalg.norm(pts_w - T_w_ee[:3, 3][None, None, :], axis=-1)
-    valid = valid & (depth_now > 0.05) & (dist_self > 0.055)
+    valid = valid & (depth_now > 0.13) & (dist_self > 0.12)
 
     return rgb_now, depth_now, pts_w, valid, K, T_w_c_now

@@ -146,7 +146,7 @@ def _find_horiz_table_relay(env, side, cup, z_table, relay_cup_xy, lift_dz=0.06)
     return None
 
 
-def _find_vertical_rim_handover(env, side, cup, z_table, relay_cup_xy, lift_dz=0.10):
+def _find_vertical_rim_handover(env, side, cup, z_table, relay_cup_xy, lift_dz=0.10, home_pose=None):
     """Vertical rim pinch by grasp_side -> move to clear center table spot -> set upright on table -> retreat!"""
     robot = _get_robot(env, side)
     x_ee = np.array([0.0, 0.0, -1.0], dtype=float)
@@ -171,8 +171,13 @@ def _find_vertical_rim_handover(env, side, cup, z_table, relay_cup_xy, lift_dz=0
             z_cur = np.cross(x_ee, y_cur)
             R_g = Rotation.from_matrix(np.column_stack((x_ee, y_cur, z_cur)))
             q_g = R_g.as_quat()[[3, 0, 1, 2]]
+            start_chain = (
+                ([home_pose] + _interp_poses(home_pose, np.r_[pre_pos, q_g], 8))
+                if home_pose is not None
+                else [np.r_[pre_pos, q_g]]
+            )
             chain = (
-                [np.r_[pre_pos, q_g]]
+                start_chain
                 + _interp_poses(np.r_[pre_pos, q_g], np.r_[grasp_pos, q_g], 4)
                 + _interp_poses(np.r_[grasp_pos, q_g], np.r_[lift_pos, q_g], 4)
                 + _interp_poses(np.r_[lift_pos, q_g], np.r_[rel_ab, q_g], 6)
@@ -457,7 +462,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
             if h_info is not None:
                 relay_info, plan, relay_xy = h_info, cand_plan, rxy
                 break
-            v_info = _find_vertical_rim_handover(env, grasp_side, cup, z_table, rxy, lift_dz=0.10)
+            v_info = _find_vertical_rim_handover(env, grasp_side, cup, z_table, rxy, lift_dz=0.10, home_pose=home_poses[grasp_side])
             if v_info is not None:
                 relay_info, plan, relay_xy = ("vert", *v_info), cand_plan, rxy
                 break
