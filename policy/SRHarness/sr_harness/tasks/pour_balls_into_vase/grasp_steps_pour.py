@@ -285,7 +285,7 @@ def _plan_horiz_roll_pour(env, side, cup_xy, cup_bottom_z, cup_height, vase, z_t
 
 
 
-def _plan_obs_45deg_pose(env, side, target_xy, target_z, home_pose):
+def _plan_obs_45deg_pose(env, side, target_xy, target_z, home_pose, is_vase=False):
     """Find a reachable 45-deg oblique overhead pose looking down at (target_xy, target_z)."""
     robot = _get_robot(env, side)
     base_x = -0.22 if side == "left" else 0.22
@@ -302,7 +302,12 @@ def _plan_obs_45deg_pose(env, side, target_xy, target_z, home_pose):
     z_ee = np.cross(x_ee, y_ee)
     R_obs = Rotation.from_matrix(np.column_stack([x_ee, y_ee, z_ee]))
     q_obs = R_obs.as_quat()[[3, 0, 1, 2]]
-    for d_xy, dz in [(0.08, 0.21), (0.10, 0.20), (0.13, 0.19), (0.17, 0.17), (0.14, 0.16), (0.20, 0.18)]:
+    offsets = (
+        [(0.14, 0.20), (0.16, 0.19), (0.17, 0.17), (0.19, 0.19), (0.12, 0.18)]
+        if is_vase
+        else [(0.08, 0.21), (0.10, 0.20), (0.13, 0.19), (0.17, 0.17), (0.14, 0.16), (0.20, 0.18)]
+    )
+    for d_xy, dz in offsets:
         pos = np.array([
             float(target_xy[0]) - d_xy * dir_xy[0],
             float(target_xy[1]) - d_xy * dir_xy[1],
@@ -341,7 +346,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
     cup_obs_side = "left" if cup["pos"][0] < 0 else "right"
 
     # Observe vase from 45-deg oblique overhead
-    v_obs_pose = _plan_obs_45deg_pose(env, vase_obs_side, vase["pos"][:2], vase["z_max"], home_poses[vase_obs_side])
+    v_obs_pose = _plan_obs_45deg_pose(env, vase_obs_side, vase["pos"][:2], vase["z_max"], home_poses[vase_obs_side], is_vase=True)
     if v_obs_pose is not None:
         v_oth = "left" if vase_obs_side == "right" else "right"
         obs_p[vase_obs_side], obs_g[vase_obs_side] = _move_arm(
