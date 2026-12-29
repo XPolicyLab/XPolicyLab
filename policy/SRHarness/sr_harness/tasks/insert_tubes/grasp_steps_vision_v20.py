@@ -11,6 +11,13 @@ import json
 import sys
 from pathlib import Path
 import numpy as np
+
+import sys as _sys, os as _os
+_sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../.."))
+if _sr_root not in _sys.path:
+    _sys.path.insert(0, _sr_root)
+from sr_harness.da3_depth import infer_da3_depth
+
 from scipy.spatial.transform import Rotation, Slerp
 import cv2
 
@@ -87,11 +94,12 @@ def _measure_held_tube_axis(env, alias: str, hole_pos: np.ndarray):
     """Measure the held tube's actual 3D axis in world frame using the 45-deg wrist RGB-D camera."""
     from perception import _resume_all_cameras, backproject_world_points
     from uni_robot_agent.integrations.robodojo.environment.geometry import capture_geometry
-    res = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=True, calibration_enabled=True)
+    res = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=True)
     _resume_all_cameras(env)
     f = res[alias]
     rgb = np.asarray(f["rgb"])
-    depth = np.asarray(f["depth"], dtype=np.float64)
+    rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
+    depth = infer_da3_depth(rgb_cam).astype(np.float64)
     K = np.asarray(f["intrinsic"], dtype=np.float64)
     T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
     pts_w, valid = backproject_world_points(depth, K, T_w_c)

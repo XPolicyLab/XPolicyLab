@@ -1,6 +1,13 @@
 import sys
 import cv2
 import numpy as np
+
+import sys as _sys, os as _os
+_sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../.."))
+if _sr_root not in _sys.path:
+    _sys.path.insert(0, _sr_root)
+from sr_harness.da3_depth import infer_da3_depth
+
 from scipy.spatial.transform import Rotation
 
 if "/mnt/nas/wangdongwei/workspace/uni-robot-agent" not in sys.path:
@@ -67,10 +74,11 @@ def _fit_rect(pts_xy: np.ndarray):
 
 
 def perceive_xylophone_scene(env):
-    frames = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=True, calibration_enabled=True)
+    frames = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=True)
     _resume_all_cameras(env)
     f = frames["head"]
-    depth = np.asarray(f["depth"], dtype=np.float32)
+    rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
+    depth = infer_da3_depth(rgb_cam)
     K = np.asarray(f["intrinsic"], dtype=np.float64)
     T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
     pts_w, valid = backproject_world_points(depth, K, T_w_c)

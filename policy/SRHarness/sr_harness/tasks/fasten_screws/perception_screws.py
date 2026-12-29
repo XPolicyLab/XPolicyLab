@@ -1,6 +1,13 @@
 import sys
 import cv2
 import numpy as np
+
+import sys as _sys, os as _os
+_sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../.."))
+if _sr_root not in _sys.path:
+    _sys.path.insert(0, _sr_root)
+from sr_harness.da3_depth import infer_da3_depth
+
 from scipy.optimize import linear_sum_assignment
 
 if "/mnt/nas/wangdongwei/workspace/uni-robot-agent" not in sys.path:
@@ -43,10 +50,11 @@ def backproject_world_points(depth: np.ndarray, K: np.ndarray, T_w_c: np.ndarray
 def perceive_screws_scene(env, preview_dir=None):
     """Pure RGB-D perception: segment all nuts (short) and bolts (tall) on the table,
     extract median CIE-Lab color for each, and match 3 (nut, bolt) pairs by color."""
-    frame = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=True, calibration_enabled=True)["head"]
+    frame = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=True)["head"]
     _resume_all_cameras(env)
     rgb = np.asarray(frame["rgb"])[..., :3].astype(np.uint8)
-    depth = np.asarray(frame["depth"], dtype=np.float32)
+    rgb_cam = np.asarray(frame["rgb"], dtype=np.uint8)
+    depth = infer_da3_depth(rgb_cam)
     K = np.asarray(frame["intrinsic"], dtype=np.float64)
     T_w_c = np.asarray(frame["extrinsic"], dtype=np.float64)
     pts_w, valid = backproject_world_points(depth, K, T_w_c)
@@ -170,9 +178,10 @@ def _fit_hex_angle(pts_xy: np.ndarray) -> float:
 def inspect_hex_nut_wrist(env, nut_xy: np.ndarray, z_table: float, alias: str):
     """Top-down wrist RGB-D inspection of a hexagonal nut: returns refined (xy, hex_yaw_rad)."""
     try:
-        f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=True, calibration_enabled=True)[alias]
+        f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=True)[alias]
         _resume_all_cameras(env)
-        depth = np.asarray(f["depth"], dtype=np.float32)
+        rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
+        depth = infer_da3_depth(rgb_cam)
         K = np.asarray(f["intrinsic"], dtype=np.float64)
         T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
         pts_w, valid = backproject_world_points(depth, K, T_w_c)
@@ -196,9 +205,10 @@ def inspect_hex_nut_wrist(env, nut_xy: np.ndarray, z_table: float, alias: str):
 def inspect_bolt_wrist(env, bolt_xy: np.ndarray, z_table: float, alias: str):
     """Top-down wrist RGB-D inspection of a vertical bolt: returns refined (xy, z_top, bolt_yaw_rad)."""
     try:
-        f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=True, calibration_enabled=True)[alias]
+        f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=True)[alias]
         _resume_all_cameras(env)
-        depth = np.asarray(f["depth"], dtype=np.float32)
+        rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
+        depth = infer_da3_depth(rgb_cam)
         K = np.asarray(f["intrinsic"], dtype=np.float64)
         T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
         pts_w, valid = backproject_world_points(depth, K, T_w_c)

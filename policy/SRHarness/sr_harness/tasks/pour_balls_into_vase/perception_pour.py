@@ -2,6 +2,13 @@ import sys
 import cv2
 import numpy as np
 
+import sys as _sys, os as _os
+_sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../.."))
+if _sr_root not in _sys.path:
+    _sys.path.insert(0, _sr_root)
+from sr_harness.da3_depth import infer_da3_depth
+
+
 if "/mnt/nas/wangdongwei/workspace/uni-robot-agent" not in sys.path:
     sys.path.insert(0, "/mnt/nas/wangdongwei/workspace/uni-robot-agent")
 
@@ -52,11 +59,12 @@ def _fit_circle_center_xy(pts_xy: np.ndarray):
 
 
 def perceive_pour_scene(env, preview_dir=None):
-    frames = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=True, calibration_enabled=True)
+    frames = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=True)
     _resume_all_cameras(env)
     f = frames["head"]
     rgb = np.asarray(f["rgb"])[..., :3]
-    depth = np.asarray(f["depth"], dtype=np.float32)
+    rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
+    depth = infer_da3_depth(rgb_cam)
     K = np.asarray(f["intrinsic"], dtype=np.float64)
     T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
     pts_w, valid = backproject_world_points(depth, K, T_w_c)
@@ -134,11 +142,12 @@ def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
     """Use close-up wrist RGB-D at pre_pos to refine yellow cup XY to sub-mm accuracy before grasping."""
     cam_key = f"{side}_wrist"
     try:
-        frames = capture_geometry(env, slot=0, cameras=[cam_key], depth_enabled=True, calibration_enabled=True)
+        frames = capture_geometry(env, slot=0, cameras=[cam_key], depth_enabled=False, calibration_enabled=True)
         _resume_all_cameras(env)
         f = frames[cam_key]
         rgb = np.asarray(f["rgb"])[..., :3]
-        depth = np.asarray(f["depth"], dtype=np.float32)
+        rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
+        depth = infer_da3_depth(rgb_cam)
         K = np.asarray(f["intrinsic"], dtype=np.float64)
         T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
         pts_w, valid = backproject_world_points(depth, K, T_w_c)
@@ -176,11 +185,12 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
     est_xy = np.asarray(est_vase["pos"][:2], dtype=float)
     est_zmax = float(est_vase["z_max"])
     try:
-        frames = capture_geometry(env, slot=0, cameras=[cam_key], depth_enabled=True, calibration_enabled=True)
+        frames = capture_geometry(env, slot=0, cameras=[cam_key], depth_enabled=False, calibration_enabled=True)
         _resume_all_cameras(env)
         f = frames[cam_key]
         rgb = np.asarray(f["rgb"])[..., :3]
-        depth = np.asarray(f["depth"], dtype=np.float32)
+        rgb_cam = np.asarray(f["rgb"], dtype=np.uint8)
+        depth = infer_da3_depth(rgb_cam)
         K = np.asarray(f["intrinsic"], dtype=np.float64)
         T_w_c = np.asarray(f["extrinsic"], dtype=np.float64)
         pts_w, valid = backproject_world_points(depth, K, T_w_c)
