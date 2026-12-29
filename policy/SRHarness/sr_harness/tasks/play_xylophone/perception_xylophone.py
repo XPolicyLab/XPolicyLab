@@ -182,7 +182,7 @@ def perceive_xylophone_scene(env):
                 continue
             p = pts_w[m_cc]
             cx, cy, w_mm, h_mm, ang = _fit_rect(p[:, :2])
-            if 105.0 <= w_mm <= 245.0 and h_mm <= 75.0:
+            if 155.0 <= w_mm <= 245.0 and h_mm <= 75.0:
                 sam_mal_cands.append((float(d["score"]), {"cnt": cnt, "pts": p, "cx": cx, "cy": cy, "w_mm": w_mm, "h_mm": h_mm, "ang": ang}, pname))
     if sam_mal_cands:
         sam_mal_cands.sort(key=lambda x: (-x[0], -x[1]["cnt"]))

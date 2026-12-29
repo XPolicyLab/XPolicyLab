@@ -177,7 +177,7 @@ def run_vision_fasten_screws(env, preview_dir: Path):
                 cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_cur, q_s], 1.0, 7, writers, preview_dir)
                 cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_cur, q_s], 0.0, 6, writers, preview_dir)
             z_next = z_cur - 0.0025
-            cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_next, q_e], 0.0, 12, writers, preview_dir)
+            cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_next, q_e], 0.0, 15, writers, preview_dir)
             z_cur = z_next
             cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[bolt_xy[0], bolt_xy[1], z_cur, q_e], 1.0, 5, writers, preview_dir)
 

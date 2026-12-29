@@ -548,7 +548,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
     cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pre_pour"], q_g], g_hold, 8, writers, preview_dir, record_list=pour_traj)
     cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pour_start"], q_g], g_hold, 8, writers, preview_dir, record_list=pour_traj)
 
-    n_tilt = 54
+    n_tilt = 90
     for k in range(1, n_tilt + 1):
         frac = k / n_tilt
         R_k = R_g * Rotation.from_euler("x", np.deg2rad(plan["pour_deg"] * frac * pour_sign))
@@ -558,14 +558,14 @@ def run_vision_pour_balls(env, preview_dir: Path):
         pour_traj.append(cur_p.copy())
 
     # Gentle shake to empty all 7 balls
-    for k in range(14):
+    for k in range(22):
         dz = 0.004 * np.sin(2.0 * np.pi * k / 10.0)
         p_sh = cur_p.copy()
         p_sh[2] += dz
         _safe_step(env, side, robot, other, oth_p, oth_g, p_sh, g_hold, cur_p, writers, preview_dir)
 
     # Exact reverse trajectory return!
-    rev_traj = list(reversed(pour_traj))[::3]
+    rev_traj = list(reversed(pour_traj))[::2]
     if pour_traj and (not rev_traj or not np.allclose(rev_traj[-1], pour_traj[0])):
         rev_traj.append(pour_traj[0])
     for pose_rev in rev_traj:

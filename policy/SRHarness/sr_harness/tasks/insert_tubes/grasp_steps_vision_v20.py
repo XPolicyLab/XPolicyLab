@@ -145,17 +145,17 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
     # Respect official RoboDojo env.step_lim (500)
     writers = {}
 
-    # 1. Global RGB-D perception from cam_head (ZERO get_label_pose!)
+    home_state = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+    home_poses = {
+        "left": _val(home_state["left_ee_pose"]).copy(),
+        "right": _val(home_state["right_ee_pose"]).copy(),
+    }
+
+    # 1. Global RGB-D perception from Route-A calibrated canvas + SAM3
     rack, tubes, debug = perceive_scene(env)
     holes = _compute_holes(rack)
     (preview_dir / "vision_perception.json").write_text(json.dumps(debug, indent=2))
     print("VISION_PERCEPTION", json.dumps(debug), flush=True)
-
-    home_state = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
-    home_poses = {
-        "left": _val(home_state["left_ee_pose"]),
-        "right": _val(home_state["right_ee_pose"]),
-    }
 
     results = []
     occupied = set()
@@ -213,9 +213,9 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
 
         # Phase 1: Grasp tube
         for name, xyz, goal_g, count in [
-            ("approach", pre_pos, 1.0, 10),
-            ("descend", grasp_pos, 1.0, 8),
-            ("close", grasp_pos, 0.25, 8),
+            ("approach", pre_pos, 1.0, 9),
+            ("descend", grasp_pos, 1.0, 7),
+            ("close", grasp_pos, 0.25, 7),
         ]:
             cur_pose, cur_g = _move_arm(
                 env, side, other, other_pose, other_g, cur_pose, cur_g,
@@ -234,7 +234,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
 
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[lift_pos, q], 0.25, 9, decode_image_bit, writers, preview_dir
+            np.r_[lift_pos, q], 0.25, 8, decode_image_bit, writers, preview_dir
         )
 
         # Phase 2: Rotate tube upright AND spin around vertical Z-axis to canonical forward wrist pose (+Y)
@@ -257,7 +257,7 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         q_up = R_ee_canon.as_quat()[[3, 0, 1, 2]]
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[cur_pose[:3], q_up], 0.25, 14, decode_image_bit, writers, preview_dir
+            np.r_[cur_pose[:3], q_up], 0.25, 16, decode_image_bit, writers, preview_dir
         )
 
         observer_moved = False
@@ -297,11 +297,11 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         # Move to above_hole first
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[above_hole_ee, q_up], 0.25, 16, decode_image_bit, writers, preview_dir
+            np.r_[above_hole_ee, q_up], 0.25, 18, decode_image_bit, writers, preview_dir
         )
 
         for name, xyz, count in [
-            ("at_rim", rim_hole_ee, 12),
+            ("at_rim", rim_hole_ee, 13),
             ("insert", seat_hole_ee, 22),
         ]:
             cur_pose, cur_g = _move_arm(
@@ -316,17 +316,19 @@ def run_vision_insert_tubes(env, preview_dir: Path, decode_image_bit):
         )
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            cur_pose, 1.0, 6, decode_image_bit, writers, preview_dir
+            cur_pose, 1.0, 5, decode_image_bit, writers, preview_dir
         )
         retreat_ee = cur_pose[:3] + 0.10 * up
         cur_pose, cur_g = _move_arm(
             env, side, other, other_pose, other_g, cur_pose, cur_g,
-            np.r_[retreat_ee, q_up], 1.0, 8, decode_image_bit, writers, preview_dir
+            np.r_[retreat_ee, q_up], 1.0, 7, decode_image_bit, writers, preview_dir
         )
-        cur_pose, cur_g = _move_arm(
-            env, side, other, other_pose, other_g, cur_pose, cur_g,
-            home_poses[side], 1.0, 12, decode_image_bit, writers, preview_dir
-        )
+        next_side = ("left" if tubes[idx + 1]["pos"][0] < 0.0 else "right") if (idx + 1 < len(tubes)) else None
+        if next_side != side:
+            cur_pose, cur_g = _move_arm(
+                env, side, other, other_pose, other_g, cur_pose, cur_g,
+                home_poses[side], 1.0, 16 if next_side is None else 12, decode_image_bit, writers, preview_dir
+            )
         if observer_moved:
             other_pose, other_g = _move_arm(
                 env, other, side, cur_pose, cur_g, other_pose, other_g,
