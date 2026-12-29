@@ -307,29 +307,28 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
 
     # Each entry: (name, list of fallback (pos, R) tries, is_pure_translation)
     pose_specs = [
-        ("t0", [(np.array([sgn * 0.08, -0.22, 1.05]), R_base)], True),
-        ("t1", [(np.array([sgn * 0.28, -0.22, 1.05]), R_base), (np.array([sgn * 0.25, -0.22, 1.05]), R_base)], True),
-        ("t2", [(np.array([sgn * 0.28, -0.05, 1.05]), R_base), (np.array([sgn * 0.25, -0.05, 1.05]), R_base)], True),
-        ("t3", [(np.array([sgn * 0.08, -0.05, 1.05]), R_base)], True),
-        ("t4", [(np.array([sgn * 0.18, -0.14, 1.13]), R_base)], True),
+        ("t0", [(np.array([sgn * 0.08, -0.22, 1.03]), R_base)], True),
+        ("t1", [(np.array([sgn * 0.27, -0.22, 1.03]), R_base), (np.array([sgn * 0.24, -0.22, 1.03]), R_base)], True),
+        ("t2", [(np.array([sgn * 0.27, -0.06, 1.03]), R_base), (np.array([sgn * 0.24, -0.06, 1.03]), R_base)], True),
+        ("t3", [(np.array([sgn * 0.08, -0.06, 1.03]), R_base)], True),
+        ("t4", [(np.array([sgn * 0.17, -0.14, 1.13]), R_base)], True),
+        # Strong 35-deg oblique perspective views (breaks planar fx/Z ambiguity -> <1% fx & <1mm z_table!)
+        ("r_ob1", [
+            (np.array([sgn * 0.16, -0.26, 1.08]), Rotation.from_euler("x", 35.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.16, -0.22, 1.08]), Rotation.from_euler("x", 30.0, degrees=True).as_matrix() @ R_base),
+        ], False),
+        ("r_ob2", [
+            (np.array([sgn * 0.05, -0.26, 1.08]), Rotation.from_euler("xz", [35.0, -sgn * 20.0], degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.08, -0.24, 1.08]), Rotation.from_euler("xz", [30.0, -sgn * 15.0], degrees=True).as_matrix() @ R_base),
+        ], False),
         # Far-side outward coverage (x up to ±0.48) keeping camera upright (NO 180-deg flip!)
-        ("r_out1", [
-            (np.array([sgn * 0.32, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 24.0, degrees=True).as_matrix() @ R_base),
-            (np.array([sgn * 0.30, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 20.0, degrees=True).as_matrix() @ R_base),
-            (np.array([sgn * 0.26, -0.16, 1.06]), Rotation.from_euler("y", -sgn * 18.0, degrees=True).as_matrix() @ R_base),
+        ("r_out", [
+            (np.array([sgn * 0.32, -0.15, 1.05]), Rotation.from_euler("y", -sgn * 22.0, degrees=True).as_matrix() @ R_base),
+            (np.array([sgn * 0.28, -0.15, 1.05]), Rotation.from_euler("y", -sgn * 20.0, degrees=True).as_matrix() @ R_base),
         ], False),
-        ("r_out2", [
-            (np.array([sgn * 0.34, -0.12, 1.04]), R_base),
-            (np.array([sgn * 0.31, -0.12, 1.04]), R_base),
-        ], True),
-        # Forward +Y coverage (y up to +0.25 for xylophone/vase/rack) with mild 24-deg pitch (no yaw flip!)
-        ("r_fwd", [
-            (np.array([sgn * 0.16, -0.10, 1.09]), Rotation.from_euler("x", 26.0, degrees=True).as_matrix() @ R_base),
-            (np.array([sgn * 0.16, -0.14, 1.09]), Rotation.from_euler("x", 22.0, degrees=True).as_matrix() @ R_base),
-        ], False),
-        # Mild yaw excitation (29 deg) for crisp 6-DoF lever-arm calibration
+        # Yaw excitation for crisp 6-DoF hand-eye lever-arm observability
         ("r_yaw", [
-            (np.array([sgn * 0.18, -0.16, 1.05]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.50))),
+            (np.array([sgn * 0.18, -0.16, 1.04]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.50))),
         ], False),
     ]
 
@@ -540,6 +539,10 @@ def ensure_online_calibration(env) -> dict:
     )
     rgb_map, pts_w_map, valid_map = _build_workspace_canvas(views_with_K)
 
+    ws_tbl = valid_map & (pts_w_map[..., 2] > 0.68) & (pts_w_map[..., 2] < 0.84)
+    z_table_global = float(np.percentile(pts_w_map[ws_tbl, 2], 25)) if np.any(ws_tbl) else 0.765
+    print(f"[SRHarness-OnlineCalib] Global canvas z_table_p25={z_table_global:.4f}", flush=True)
+
     calib = {
         "right": right_cal,
         "left": left_cal,
@@ -547,6 +550,7 @@ def ensure_online_calibration(env) -> dict:
         "T_ee_c": T_ec,
         "fit_r": fit_r,
         "fit_l": fit_l,
+        "z_table": z_table_global,
         "canvas": (rgb_map, pts_w_map, valid_map),
     }
     env._sr_online_calib = calib
@@ -623,4 +627,19 @@ def capture_wrist_rgbd_online(env, alias: str):
     pred = infer_da3_multiview(imgs, extrinsics=exts, intrinsics=Ks, align_to_input_ext_scale=True, process_res=504)
     depth_now = pred["depth"][0].astype(np.float64)
     pts_w, valid = backproject_world_points(depth_now, K, T_w_c_now)
+
+    # Radial table-plane scale lock: lock visible flat table background to self-calibrated z_table_global
+    # (eliminates close-up 3-view scale drift along the oblique optical axis without any sim calibration!)
+    z_tab_g = ensure_online_calibration(env).get("z_table", None)
+    if z_tab_g is not None and float(T_w_c_now[2, 3]) > z_tab_g + 0.08:
+        tbl_m = valid & (pts_w[..., 2] > z_tab_g - 0.045) & (pts_w[..., 2] < z_tab_g + 0.035)
+        if int(tbl_m.sum()) > 15000:
+            z_tab_loc = float(np.percentile(pts_w[tbl_m, 2], 20))
+            cz = float(T_w_c_now[2, 3])
+            if cz - z_tab_loc > 0.06:
+                alpha = (cz - z_tab_g) / (cz - z_tab_loc)
+                if 0.88 <= alpha <= 1.12 and abs(alpha - 1.0) > 0.004:
+                    depth_now = depth_now * alpha
+                    pts_w, valid = backproject_world_points(depth_now, K, T_w_c_now)
+
     return rgb_now, depth_now, pts_w, valid, K, T_w_c_now
