@@ -70,7 +70,7 @@ def _largest_cc(mask: np.ndarray):
 
 
 def perceive_pour_scene(env, preview_dir=None):
-    rgb, pts_w, valid = perceive_workspace_canvas(env, include_oblique=True)
+    rgb, pts_w, valid = perceive_workspace_canvas(env, include_oblique=False)
 
     ws_mask = valid & (pts_w[..., 0] > -0.48) & (pts_w[..., 0] < 0.48) & (pts_w[..., 1] > -0.28) & (pts_w[..., 1] < 0.16) & (pts_w[..., 2] > 0.70) & (pts_w[..., 2] < 0.80)
     z_table = float(np.percentile(pts_w[ws_mask][:, 2], 15)) if np.any(ws_mask) else 0.765
@@ -108,7 +108,7 @@ def perceive_pour_scene(env, preview_dir=None):
     else:
         cup_mask = in_xy & yellow_mask & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.088)
         m_cc, a_cc = _largest_cc(cup_mask)
-        if m_cc is None or a_cc < 50:
+        if m_cc is None or a_cc < 35:
             return None, None, {"z_table": z_table, "num_cands": 0, "err": "NO_YELLOW_CUP"}
         pts_c = pts_w[m_cc]
         c_cup = {"area": a_cc, "pts": pts_c, "z_max": float(np.percentile(pts_c[:, 2], 98))}
@@ -140,7 +140,7 @@ def perceive_pour_scene(env, preview_dir=None):
         cands = []
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area < 40:
+            if area < 30:
                 continue
             pts = pts_w[labels == lbl]
             z_max = float(np.percentile(pts[:, 2], 98))
@@ -220,7 +220,7 @@ def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
         # Overhead view (c_z[2] ~ -0.96): top 26mm cup rim is visible all 360 deg (unbiased center!)
         # Horizontal view (c_z[2] ~ -0.50): only front wall visible -> refine ONLY cross-ray lateral axis!
         is_horiz = float(T_w_c[2, 2]) > -0.75
-        body = pts[pts[:, 2] > z_hi - (0.045 if is_horiz else 0.026)]
+        body = pts[pts[:, 2] > z_hi - (0.045 if is_horiz else 0.022)]
         ref_xy, rad = _fit_circle_center_xy(body[:, :2] if len(body) >= 50 else pts[:, :2])
         if is_horiz:
             ray_xy = np.array([float(T_w_c[0, 2]), float(T_w_c[1, 2])], dtype=float)
@@ -263,11 +263,11 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
         sam_score = 0.0
         try:
             vase_prompts = ["vase", "ceramic vase", "pot", "bottle", "jar", "pitcher", "vessel", "container"]
-            sam = segment_sam3(rgb, vase_prompts, score_thresh=0.28)
+            sam = segment_sam3(rgb, vase_prompts, score_thresh=0.22)
             cands = []
             for pname in vase_prompts:
                 for d in sam.get(pname, []):
-                    if d["area"] < 600:
+                    if d["area"] < 500:
                         continue
                     # Gentle 3x3 erode strips edge flying pixels while preserving the thin far vase rim!
                     m_er = cv2.erode(d["mask"].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
@@ -277,9 +277,9 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
                     p_v = pts_w[m_v]
                     med_xy = np.median(p_v[:, :2], axis=0)
                     dist_est = float(np.linalg.norm(med_xy - est_xy))
-                    if dist_est < 0.16:
-                        # Prefer close match + high SAM3 score
-                        rank = float(d["score"]) - 2.0 * dist_est
+                    if dist_est < 0.14 and float(np.percentile(p_v[:, 2], 98)) > z_table + 0.095:
+                        # Strongly prefer high SAM3 score + tall vase near est_xy
+                        rank = float(d["score"]) - 1.5 * dist_est
                         cands.append((rank, float(d["score"]), p_v, pname, dist_est))
             if cands:
                 cands.sort(key=lambda x: -x[0])
@@ -293,9 +293,9 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
             z_max = float(np.percentile(pts[:, 2], 98.5))
             # Protect against any under-estimate below physical vase height (~13..20cm)
             z_max = max(z_max, z_table + 0.130)
-            rim = pts[pts[:, 2] > z_max - 0.022]
+            rim = pts[pts[:, 2] > z_max - 0.016]
             if len(rim) < 80:
-                rim = pts[pts[:, 2] > z_max - 0.032]
+                rim = pts[pts[:, 2] > z_max - 0.025]
             ref_xy, rad = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 50 else pts[:, :2])
             max_shift = 0.080 if sam_score >= 0.35 else 0.060
         else:

@@ -302,7 +302,7 @@ def _plan_obs_45deg_pose(env, side, target_xy, target_z, home_pose):
     z_ee = np.cross(x_ee, y_ee)
     R_obs = Rotation.from_matrix(np.column_stack([x_ee, y_ee, z_ee]))
     q_obs = R_obs.as_quat()[[3, 0, 1, 2]]
-    for d_xy, dz in [(0.17, 0.17), (0.14, 0.16), (0.20, 0.18), (0.12, 0.14)]:
+    for d_xy, dz in [(0.08, 0.21), (0.10, 0.20), (0.13, 0.19), (0.17, 0.17), (0.14, 0.16), (0.20, 0.18)]:
         pos = np.array([
             float(target_xy[0]) - d_xy * dir_xy[0],
             float(target_xy[1]) - d_xy * dir_xy[1],
