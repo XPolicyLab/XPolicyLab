@@ -1,7 +1,3 @@
-import os as _os, sys as _sys
-_sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."))
-if _sr_root not in _sys.path:
-    _sys.path.insert(0, _sr_root)
 """Vision-driven 3-tube insertion controller v5 (ZERO privileged object pose reads).
 
 Dual-arm active perception:
@@ -16,8 +12,11 @@ import sys
 from pathlib import Path
 import numpy as np
 
-import sys as _sys, os as _os
-_sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."))
+import os as _os, sys as _sys
+_base_dir = str(PREVIEW_DIR) if "PREVIEW_DIR" in globals() else _os.path.dirname(_os.path.abspath(__file__))
+_sr_root = _os.path.abspath(_os.path.join(_base_dir, "../../.."))
+if not _os.path.isdir(_os.path.join(_sr_root, "sr_harness")):
+    _sr_root = "/mnt/nas/wangdongwei/workspace/XPolicyLab/policy/SRHarness"
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
 from sr_harness.da3_depth import infer_da3_depth
