@@ -686,10 +686,10 @@ def _calibrate_head_camera_blink(env, home_poses: dict) -> dict:
 
     blink_specs = [
         ("b1_lo_in",  0.13, -0.24, 0.85,   0.0,   0.0),
-        ("b2_lo_far", 0.25, -0.07, 0.86,   0.0,  -8.0),
-        ("b3_lo_mid", 0.13, -0.08, 0.87, -30.0, -10.0),
-        ("b4_hi_out", 0.27, -0.24, 1.03,   0.0,   0.0),
-        ("b5_hi_far", 0.15, -0.13, 1.03, +30.0, -10.0),
+        ("b2_lo_far", 0.26, -0.06, 0.86,   0.0,  -8.0),
+        ("b3_md_yaw", 0.17, -0.18, 0.94, -24.0,  -8.0),
+        ("b4_hi_out", 0.27, -0.24, 1.04,   0.0,   0.0),
+        ("b5_hi_far", 0.15, -0.08, 1.04, +28.0, -10.0),
     ]
 
     cur_r, cur_l, g_cur = home_r.copy(), home_l.copy(), 1.0
@@ -718,7 +718,7 @@ def _calibrate_head_camera_blink(env, home_poses: dict) -> dict:
             if mode == "closed":
                 lum_o = im_o.astype(np.float32).mean(axis=-1)
                 lum_c = im_c.astype(np.float32).mean(axis=-1)
-                mask_src = (diff > 22.0) & (lum_c < lum_o - 15.0) & (lum_c < 75.0)
+                mask_src = (diff > 20.0) & (lum_c < lum_o - 12.0) & (lum_c < 90.0)
             else:
                 mask_src = (diff > 22.0)
             lr = {}
@@ -727,10 +727,10 @@ def _calibrate_head_camera_blink(env, home_poses: dict) -> dict:
                 sub[:, x0:x1] = mask_src[:, x0:x1].astype(np.uint8) * 255
                 sub = cv2.morphologyEx(sub, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
                 ys, xs = np.where(sub > 0)
-                if len(xs) >= 80:
+                if len(xs) >= 50:
                     mx, my = float(np.median(xs)), float(np.median(ys))
                     keep = np.hypot(xs - mx, ys - my) < 55.0
-                    if int(keep.sum()) >= 60:
+                    if int(keep.sum()) >= 40:
                         lr[side] = (float(np.mean(xs[keep])), float(np.mean(ys[keep])), T_we, int(keep.sum()))
             if "left" in lr and "right" in lr:
                 cl, cr = lr["left"], lr["right"]
@@ -777,8 +777,10 @@ def _calibrate_head_camera_blink(env, home_poses: dict) -> dict:
             Pc = (np.einsum("nij,j->ni", R_wes, p_t) + t_wes) @ R_t.T + t_t
             uv = np.column_stack([f_t * Pc[:, 0] / Pc[:, 2] + cx0, f_t * Pc[:, 1] / Pc[:, 2] + cy0])
             er = np.linalg.norm(uv - Us, axis=-1)
-            cand = np.where(er < 4.5)[0]
-            if len(cand) >= 8:
+            # Only trim genuine gross outliers (> 7.5 px) while keeping high-Z/yawed lever-arm poses!
+            min_keep = max(8, len(obs) - 2)
+            cand = np.where(er < 7.5)[0]
+            if len(cand) >= min_keep:
                 inl = cand
                 x = _fit(inl, x)
         f_e = float(np.exp(x[0])); R_cw = Rotation.from_rotvec(x[1:4]).as_matrix(); t_cw = x[4:7]
@@ -800,8 +802,8 @@ def _calibrate_head_camera_blink(env, home_poses: dict) -> dict:
             K_h, T_wh, med_px, n_inl, n_tot, p_loc = _solve_blink(obs)
             cands.append((mode_nm, K_h, T_wh, med_px, n_inl, n_tot, p_loc))
     assert cands, f"Head blink calibration failed (full={len(obs_full)}, closed={len(obs_closed)})"
-    # Prefer closed fingertips (exact pinch center!) whenever >=10 inliers & crisp reprojection
-    cands.sort(key=lambda c: (0 if (c[0] == "closed" and c[4] >= 10 and c[3] < 2.8) else 1, -c[4], c[3]))
+    # ALWAYS prefer closed fingertips (exact pinch center, zero open-finger Y shift!) whenever >=8 inliers
+    cands.sort(key=lambda c: (0 if (c[0] == "closed" and c[4] >= 8 and c[3] < 3.5) else 1, -c[4], c[3]))
     mode_nm, K_h, T_wh, med_px, n_inl, n_tot, p_loc = cands[0]
     print(
         f"[SRHarness-OnlineCalib] HEAD blink calib ({mode_nm}): f={K_h[0,0]:.1f} "
@@ -865,8 +867,8 @@ def ensure_online_calibration(env, need_head: bool = False) -> dict:
             & (np.abs(pw_v[..., 0]) < 0.42) & (pw_v[..., 1] > -0.26) & (pw_v[..., 1] < 0.15)
         )
         if int(m_t.sum()) > 800:
-            zt_wrist_views.append(float(np.percentile(pw_v[m_t, 2], 10)))
-    z_table_clean = float(np.percentile(zt_wrist_views, 25)) if zt_wrist_views else z_table_global
+            zt_wrist_views.append(float(np.percentile(pw_v[m_t, 2], 15)))
+    z_table_clean = float(np.median(zt_wrist_views)) if zt_wrist_views else z_table_global
     print(f"[SRHarness-OnlineCalib] Clean wrist z_table={z_table_clean:.4f} (canvas={z_table_global:.4f})", flush=True)
 
     calib = {

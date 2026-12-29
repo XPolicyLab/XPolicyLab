@@ -73,10 +73,10 @@ def _measure_rack_top_z(calib: dict, z_table: float) -> float:
             pw, val = backproject_world_points(d_v, K_w, v["T_w_c"])
             m = val & blue & (d_v > 0.16) & (np.abs(pw[..., 0]) < 0.22) & (np.abs(pw[..., 1]) < 0.18) & (pw[..., 2] > z_table + 0.035) & (pw[..., 2] < z_table + 0.085)
             if int(m.sum()) >= 150:
-                zs.append(float(np.percentile(pw[m, 2], 70)))
+                zs.append(float(np.percentile(pw[m, 2], 88)))
     if zs:
-        return float(np.clip(np.median(zs), z_table + 0.052, z_table + 0.064))
-    return z_table + 0.058
+        return float(np.clip(np.median(zs), z_table + 0.0555, z_table + 0.0605))
+    return z_table + 0.0575
 
 
 def perceive_scene(env):
