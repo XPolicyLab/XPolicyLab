@@ -1,6 +1,6 @@
 # HWM0
 
-**Contributor:** Horizon Robotics | **Paper:** Coming soon | **arXiv:** Coming soon | **Original code:** Inference implementation included here
+**Contributor:** Horizon Robotics | [Technical report (PDF)](https://arxiv.org/pdf/2612.24933) | [arXiv:2612.24933](https://arxiv.org/abs/2612.24933) | [Official code](https://github.com/HorizonRobotics/HWM)
 
 HWM0 combines a vision-language planner with joint video and action denoising.
 This evaluation adapter supports RoboDojo's dual ARX X5 arms in absolute
@@ -39,11 +39,19 @@ dependencies and checks the compiled extensions.
 
 ## Data Processing
 
-Dataset preparation is not included; this is an eval-only adapter.
+Evaluation does not require training data. For RoboDojo post-training, combine
+the [RoboDojo-Subtask](https://huggingface.co/datasets/HorizonRobotics/RoboDojo-Subtask)
+annotations with the official RoboDojo videos as described in the
+[dataset preparation guide](https://github.com/HorizonRobotics/HWM/tree/v1.0.0/examples/benchmarks/robodojo#prepare-the-dataset).
 
 ## Training
 
-Training is not included; this is an eval-only adapter.
+This adapter is for evaluation only. Both post-training recipes run in the
+[official HWM repository](https://github.com/HorizonRobotics/HWM) and start from the
+[HWM-0 mid-training checkpoint](https://huggingface.co/HorizonRobotics/HWM-0).
+
+- [RoboDojo](https://github.com/HorizonRobotics/HWM/tree/v1.0.0/examples/benchmarks/robodojo#fine-tuning): Jointly fine-tune the video and action models with a pretrained planner that uses up to 20 seconds of compressed head-camera history. Standalone planner fine-tuning is optional.
+- [RoboTwin](https://github.com/HorizonRobotics/HWM/tree/v1.0.0/examples/benchmarks/robotwin#post-training): Fine-tune HWM-0 for ALOHA joint control.
 
 ## Evaluation
 
