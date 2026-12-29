@@ -70,14 +70,14 @@ def _largest_cc(mask: np.ndarray):
 
 
 def perceive_pour_scene(env, preview_dir=None):
-    rgb, pts_w, valid = perceive_workspace_canvas(env)
+    rgb, pts_w, valid = perceive_workspace_canvas(env, include_oblique=True)
 
     ws_mask = valid & (pts_w[..., 0] > -0.48) & (pts_w[..., 0] < 0.48) & (pts_w[..., 1] > -0.28) & (pts_w[..., 1] < 0.16) & (pts_w[..., 2] > 0.70) & (pts_w[..., 2] < 0.80)
     z_table = float(np.percentile(pts_w[ws_mask][:, 2], 15)) if np.any(ws_mask) else 0.765
 
     sam = {}
     try:
-        sam = segment_sam3(rgb, ["vase", "pot", "bottle", "yellow cup", "cup"], score_thresh=0.20)
+        sam = segment_sam3(rgb, ["vase", "ceramic vase", "pot", "bottle", "jar", "pitcher", "vessel", "container", "yellow cup", "cup"], score_thresh=0.20)
     except Exception as e:
         print(f"WARN SAM3 pour canvas failed: {e}", flush=True)
 
@@ -118,11 +118,11 @@ def perceive_pour_scene(env, preview_dir=None):
     c_vase = None
     vase_src = "fallback"
     sam_vase_cands = []
-    for pname in ("vase", "pot", "bottle"):
+    for pname in ("vase", "ceramic vase", "pot", "bottle", "jar", "pitcher", "vessel", "container"):
         for d in sam.get(pname, []):
-            m = d["mask"] & in_xy & (~cup_excl) & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.012) & (pts_w[..., 2] < z_table + 0.24)
+            m = d["mask"] & in_xy & (~cup_excl) & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.25)
             m_cc, a_cc = _largest_cc(m)
-            if m_cc is None or a_cc < 150:
+            if m_cc is None or a_cc < 50:
                 continue
             pts = pts_w[m_cc]
             zm = float(np.percentile(pts[:, 2], 98))
@@ -135,12 +135,12 @@ def perceive_pour_scene(env, preview_dir=None):
         c_vase = {"area": a_v, "pts": pts_v, "z_max": zm_v}
         vase_src = f"SAM3({pname}:{sc_v:.2f})"
     else:
-        vase_mask = in_xy & (~cup_excl) & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.015) & (pts_w[..., 2] < z_table + 0.21)
+        vase_mask = in_xy & (~cup_excl) & (~yellow_mask) & (pts_w[..., 2] > z_table + 0.010) & (pts_w[..., 2] < z_table + 0.24)
         num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(vase_mask.astype(np.uint8), connectivity=8)
         cands = []
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area < 150:
+            if area < 40:
                 continue
             pts = pts_w[labels == lbl]
             z_max = float(np.percentile(pts[:, 2], 98))
@@ -263,11 +263,11 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
         sam_score = 0.0
         try:
             vase_prompts = ["vase", "ceramic vase", "pot", "bottle", "jar", "pitcher", "vessel", "container"]
-            sam = segment_sam3(rgb, vase_prompts, score_thresh=0.18)
+            sam = segment_sam3(rgb, vase_prompts, score_thresh=0.28)
             cands = []
             for pname in vase_prompts:
                 for d in sam.get(pname, []):
-                    if d["area"] < 400:
+                    if d["area"] < 600:
                         continue
                     # Gentle 3x3 erode strips edge flying pixels while preserving the thin far vase rim!
                     m_er = cv2.erode(d["mask"].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0

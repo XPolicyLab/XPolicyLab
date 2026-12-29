@@ -90,14 +90,11 @@ def perceive_scene(env):
     if sam_rack_cands:
         sam_rack_cands.sort(key=lambda x: (-x[0], -x[1]))
         sc_r, _, m_sam_r, pname = sam_rack_cands[0]
-        # Keep crisp flat upper top face ONLY, then close 22mm circular holes (19x19) into ONE solid rectangle
-        # BEFORE gentle 3x3 perimeter trim so holes can NEVER split the rack in half!
-        blue_top = m_sam_r & (b_ch > 140) & ((b_ch - r_ch) > 25)
-        m_use = blue_top if int(blue_top.sum()) >= 800 else m_sam_r
-        z_rack_top = float(np.percentile(pts_w[m_use, 2], 70))
-        m_flat = m_use & (pts_w[..., 2] > z_rack_top - 0.008) & (pts_w[..., 2] < z_rack_top + 0.012)
-        if int(m_flat.sum()) >= 600:
-            m_use = m_flat
+        # On nadir-only canvas there are NO oblique side-wall skirts -> keep full symmetric SAM3 blue top face
+        # without slicing tilted corners, bridge all 10 circular holes into one solid rectangle, and trim 1px outer fringe.
+        blue_top = m_sam_r & (b_ch > 120) & ((b_ch - r_ch) > 15) & (pts_w[..., 2] > z_table + 0.032) & (pts_w[..., 2] < z_table + 0.088)
+        m_use = blue_top if int(blue_top.sum()) >= 1500 else m_sam_r
+        z_rack_top = float(np.percentile(pts_w[m_use, 2], 80))
         m_clean = cv2.morphologyEx((m_use.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         rack_solid = cv2.morphologyEx(m_clean, cv2.MORPH_CLOSE, np.ones((19, 19), np.uint8))
         cnts_r, _ = cv2.findContours(rack_solid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -106,10 +103,10 @@ def perceive_scene(env):
             filled_r = np.zeros_like(rack_solid)
             cv2.drawContours(filled_r, [big_c], -1, 255, thickness=-1)
             filled_er = cv2.erode(filled_r, np.ones((3, 3), np.uint8))
-            if int((filled_er > 0).sum()) >= 1500:
+            if int((filled_er > 0).sum()) >= 2000:
                 filled_r = filled_er
             rack_u8 = np.where((filled_r > 0) & (m_clean > 0), 255, 0).astype(np.uint8)
-            if int((rack_u8 > 0).sum()) < 800:
+            if int((rack_u8 > 0).sum()) < 1200:
                 rack_u8 = filled_r & (valid.astype(np.uint8) * 255)
         else:
             rack_u8 = m_clean

@@ -611,9 +611,22 @@ def ensure_online_calibration(env) -> dict:
     return calib
 
 
-def perceive_workspace_canvas(env):
+def perceive_workspace_canvas(env, include_oblique: bool = False):
     """Return fused metric top-down workspace `(rgb, pts_w, valid)` with ZERO sim depth/calib."""
     calib = ensure_online_calibration(env)
+    if include_oblique:
+        if "canvas_oblique" not in calib:
+            K_shared = calib["K"]
+            _LOW_OBLIQUE = {"r_back", "r_in", "r_lo"}
+            views_ob = [
+                (v, K_shared)
+                for v in (calib["right"]["views"] + calib["left"]["views"])
+                if v["name"] not in _LOW_OBLIQUE
+            ]
+            rgb_m, pts_m, val_m, _ = _build_workspace_canvas(views_ob)
+            calib["canvas_oblique"] = (rgb_m, pts_m, val_m)
+        rgb_map, pts_w_map, valid_map = calib["canvas_oblique"]
+        return rgb_map.copy(), pts_w_map.copy(), valid_map.copy()
     rgb_map, pts_w_map, valid_map = calib["canvas"]
     return rgb_map.copy(), pts_w_map.copy(), valid_map.copy()
 
