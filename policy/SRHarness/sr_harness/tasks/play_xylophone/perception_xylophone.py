@@ -14,7 +14,7 @@ _sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
 
-from sr_harness.online_calib import perceive_head_camera_online, pose7_to_mat
+from sr_harness.online_calib import perceive_head_camera_online, pose7_to_mat, backproject_world_points
 from sr_harness.sam3_seg import segment_sam3
 
 if "/mnt/nas/wangdongwei/workspace/uni-robot-agent" not in _sys.path:
@@ -140,14 +140,14 @@ def _fit_mallet_from_pts(pts_xy: np.ndarray, z_table: float, prior_y_mal: np.nda
 
 def perceive_xylophone_scene(env):
     """Scheme 1: Detect xylophone + mallet directly on clean frame-0 self-calibrated `cam_head` RGB."""
-    rgb, K_h, T_w_h, z_table, _ = perceive_head_camera_online(env)
+    rgb, K_h, T_w_h, z_table, calib = perceive_head_camera_online(env)
     H, W = rgb.shape[:2]
     cam_pos = T_w_h[:3, 3]
     rays_w = _compute_world_rays(H, W, K_h, T_w_h)
 
     sam = {}
     try:
-        sam = segment_sam3(rgb, ["xylophone", "mallet", "drumstick", "wooden stick"], score_thresh=0.18)
+        sam = segment_sam3(rgb, ["xylophone", "mallet", "drumstick"], score_thresh=0.16)
     except Exception as e:
         print(f"WARN SAM3 head xylophone failed: {e}", flush=True)
 
@@ -187,6 +187,45 @@ def perceive_xylophone_scene(env):
     cx_rob, cy_rob = (0.5 * (np.percentile(loc_x, 2, axis=0) + np.percentile(loc_x, 98, axis=0))) @ R2x
     # CAD center is [-0.00111, -0.01332, 0.0115]
     origin_x_xy = np.array([cx_rob, cy_rob]) - rot_x.apply([-0.00111, -0.01332, 0.0])[:2]
+
+    # Recompute z_table strictly from bare table pixels OUTSIDE the wooden xylophone footprint!
+    # (Prevents the large wooden xylophone frame at z+23mm from biasing z_table up by +8..14mm!)
+    K_w = calib["K"]
+    rot_x_inv = rot_x.inv()
+    zt_clean_views = []
+    for side_v in ("right", "left"):
+        for v in calib[side_v]["views"]:
+            d_v = v["depth"].astype(np.float64)
+            pw_v, val_v = backproject_world_points(d_v, K_w, v["T_w_c"])
+            rv = v["rgb"][..., 0].astype(np.int16)
+            bv = v["rgb"][..., 2].astype(np.int16)
+            wood_v = (rv > 70) & ((rv - bv) > 25) & (bv < 115)
+            m_t = (
+                val_v & wood_v & (d_v > 0.16)
+                & (pw_v[..., 2] > 0.70) & (pw_v[..., 2] < 0.81)
+                & (np.abs(pw_v[..., 0]) < 0.44) & (pw_v[..., 1] > -0.28) & (pw_v[..., 1] < 0.18)
+            )
+            if int(m_t.sum()) < 500:
+                continue
+            pts_t = pw_v[m_t]
+            rel_t = pts_t[:, :2] - origin_x_xy[None, :]
+            loc_t = rel_t @ R2x.T
+            off_xyl = (np.abs(loc_t[:, 0]) > 0.24) | (np.abs(loc_t[:, 1]) > 0.14)
+            pts_bare = pts_t[off_xyl]
+            if len(pts_bare) >= 400:
+                zt_clean_views.append(float(np.percentile(pts_bare[:, 2], 20)))
+    if zt_clean_views:
+        z_table_old = z_table
+        z_table = float(np.median(zt_clean_views))
+        # Re-intersect xylophone with refined bare-table z_table for sub-2mm Y accuracy!
+        z_xyl_top = float(z_table) + 0.020
+        pts_re, _ = _intersect_plane_z(rays_w, cam_pos, m_use, z_xyl_top)
+        if len(pts_re) >= 800:
+            loc_x = pts_re[:, :2] @ R2x.T
+            cx_rob, cy_rob = (0.5 * (np.percentile(loc_x, 2, axis=0) + np.percentile(loc_x, 98, axis=0))) @ R2x
+            origin_x_xy = np.array([cx_rob, cy_rob]) - rot_x.apply([-0.00111, -0.01332, 0.0])[:2]
+        print(f"XYL_BARE_TABLE_Z z_table={z_table:.4f} (was {z_table_old:.4f}, n_views={len(zt_clean_views)})", flush=True)
+
     xyl_pos = np.array([origin_x_xy[0], origin_x_xy[1], z_table], dtype=float)
     hits_world = np.array([xyl_pos + rot_x.apply(h) for h in HIT_LOCAL], dtype=float)
     xylophone = {
@@ -200,7 +239,7 @@ def perceive_xylophone_scene(env):
     # 2. Mallet on clean cam_head RGB intersected with z_table + 0.015 (strictly outside xylophone)
     z_mal_surf = float(z_table) + 0.015
     mal_cands = []
-    for pname in ("mallet", "drumstick", "wooden stick"):
+    for pname in ("mallet", "drumstick"):
         for d in sam.get(pname, []):
             m0 = d["mask"] & (~xyl_mask_excl)
             m0[:70, :] = False
@@ -267,7 +306,7 @@ def refine_mallet_wrist_rgb_closed_loop(env, side: str, mal: dict, z_table: floa
     H, W = rgb.shape[:2]
 
     try:
-        sam = segment_sam3(rgb, ["mallet", "drumstick", "wooden stick"], score_thresh=0.18)
+        sam = segment_sam3(rgb, ["mallet", "drumstick"], score_thresh=0.16)
     except Exception:
         return None
 
@@ -282,7 +321,7 @@ def refine_mallet_wrist_rgb_closed_loop(env, side: str, mal: dict, z_table: floa
 
     best = None
     best_dist = 0.08
-    for pname in ("mallet", "drumstick", "wooden stick"):
+    for pname in ("mallet", "drumstick"):
         for d in sam.get(pname, []):
             # Exclude black gripper fingers at image bottom/sides
             not_blk = rgb.max(axis=-1) > 45
@@ -321,9 +360,6 @@ def refine_mallet_wrist_rgb_closed_loop(env, side: str, mal: dict, z_table: floa
             proj = (pts - mu) @ axis
             s_lo, s_hi = float(np.percentile(proj, 1)), float(np.percentile(proj, 99))
             d_along = 0.0
-            if (not cropped) and (0.175 <= (s_hi - s_lo) <= 0.235):
-                ball_along = float((mu + (s_lo + 0.013) * axis - p_ref) @ axis)
-                d_along = float(np.clip(ball_along, -0.015, 0.015))
             p_xy_new = (grasp_xy_new - grasp_y_local * axis) + d_along * axis
             yaw_new = float(np.arctan2(-axis[0], axis[1]))
             best_dist = abs(err_perp)
