@@ -81,7 +81,7 @@ def _detect_vase_from_cached_multiview(env, cup_xy: np.ndarray, z_table: float):
     Completely eliminates top-down canvas clipping on 16-20cm tall vases with ZERO extra robot motion!"""
     calib = ensure_online_calibration(env)
     K = calib["K"]
-    scan_names = ("r_ob1", "r_ob2", "r_far", "t4")
+    scan_names = ("r_ob1", "r_far", "t4", "r_in")
     dets = []
     for side in ("left", "right"):
         for v in calib[side]["views"]:
@@ -99,7 +99,7 @@ def _detect_vase_from_cached_multiview(env, cup_xy: np.ndarray, z_table: float):
             B_v = rgb_v[..., 2].astype(np.int16)
             yel_v = (R_v > 115) & (G_v > 95) & (B_v < 110) & (((R_v + G_v) // 2 - B_v) > 35)
             ws_v = (
-                val_v & (d_v > 0.14) & (dist_self > 0.13) & (dist_other > 0.16) & (~yel_v)
+                val_v & (d_v > 0.14) & (d_v < 0.56) & (dist_self > 0.14) & (dist_other > 0.17) & (~yel_v)
                 & (pts_v[..., 0] > -0.46) & (pts_v[..., 0] < 0.46)
                 & (pts_v[..., 1] > -0.24) & (pts_v[..., 1] < 0.16)
                 & (pts_v[..., 2] > z_table + 0.025) & (pts_v[..., 2] < z_table + 0.25)
@@ -144,6 +144,57 @@ def _detect_vase_from_cached_multiview(env, cup_xy: np.ndarray, z_table: float):
                 dets.append(best_v)
 
     if not dets:
+        # Pure 3D tall-object fallback on UNCLIPPED high oblique views (r_ob1 + r_far):
+        # The vase is the ONLY non-yellow object taller than 9.5cm above table (cup is 7.2cm & yellow)!
+        tall_pts_list = []
+        for side in ("left", "right"):
+            for v in calib[side]["views"]:
+                if v["name"] not in ("r_ob1", "r_far"):
+                    continue
+                rgb_v = v["rgb"]
+                d_v = v["depth"].astype(np.float64)
+                pts_v, val_v = _oc_backproject(d_v, K, v["T_w_c"])
+                t_ee = v["T_we"][:3, 3]
+                oth_ee = v["other_ee"]
+                dist_self = np.linalg.norm(pts_v - t_ee[None, None, :], axis=-1)
+                dist_other = np.linalg.norm(pts_v - oth_ee[None, None, :], axis=-1)
+                R_v, G_v, B_v = rgb_v[..., 0].astype(np.int16), rgb_v[..., 1].astype(np.int16), rgb_v[..., 2].astype(np.int16)
+                yel_v = (R_v > 115) & (G_v > 95) & (B_v < 110) & (((R_v + G_v) // 2 - B_v) > 35)
+                tbl_m = val_v & (d_v > 0.18) & (pts_v[..., 2] > z_table - 0.04) & (pts_v[..., 2] < z_table + 0.04)
+                dz = 0.0
+                if int(tbl_m.sum()) > 1000:
+                    dz_c = z_table - float(np.percentile(pts_v[tbl_m, 2], 15))
+                    if abs(dz_c) < 0.025:
+                        dz = dz_c
+                z_adj = pts_v[..., 2] + dz
+                # Strictly inside table interior, outside cup, tall (>9.5cm), away from both arms!
+                d_cup = np.hypot(pts_v[..., 0] - cup_xy[0], pts_v[..., 1] - cup_xy[1])
+                m_tall = (
+                    val_v & (d_v > 0.18) & (d_v < 0.56) & (dist_self > 0.16) & (dist_other > 0.19)
+                    & (~yel_v) & (d_cup > 0.075)
+                    & (pts_v[..., 0] > -0.42) & (pts_v[..., 0] < 0.42)
+                    & (pts_v[..., 1] > -0.22) & (pts_v[..., 1] < 0.14)
+                    & (z_adj > z_table + 0.095) & (z_adj < z_table + 0.24)
+                )
+                m_cc, a_cc = _largest_cc(m_tall)
+                if m_cc is not None and a_cc >= 250:
+                    p = pts_v[m_cc].copy()
+                    p[:, 2] += dz
+                    tall_pts_list.append((a_cc, p, f"{side}/{v['name']}"))
+        if tall_pts_list:
+            tall_pts_list.sort(key=lambda x: -x[0])
+            a_t, p_t, vname = tall_pts_list[0]
+            z_max = float(np.percentile(p_t[:, 2], 98.5))
+            rim_t = p_t[p_t[:, 2] > z_max - 0.018]
+            v_xy, v_rad = _fit_circle_center_xy(rim_t[:, :2] if len(rim_t) >= 40 else p_t[:, :2])
+            print(f"MV_TALL_VASE view={vname} n={a_t} xy={[round(float(v_xy[0]),4), round(float(v_xy[1]),4)]} z_max={z_max:.4f}", flush=True)
+            return {
+                "pos": np.array([v_xy[0], v_xy[1], z_max], dtype=float),
+                "z_max": z_max,
+                "rad": float(np.clip(v_rad, 0.020, 0.024)),
+                "src": f"MV_TALL({vname})",
+                "from_mv_sam3": False,
+            }
         return None
     # Group detections within 9cm of each other and pick the highest total-score consensus cluster!
     best_grp = []
@@ -366,7 +417,7 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
         yellow = (R_ch > 115) & (G_ch > 95) & (B_ch < 110) & (((R_ch + G_ch) // 2 - B_ch) > 35)
         dx = pts_w[..., 0] - est_xy[0]
         dy = pts_w[..., 1] - est_xy[1]
-        near_r = 0.085 if from_mv else 0.12
+        near_r = 0.11 if from_mv else 0.13
         near = (dx * dx + dy * dy) < (near_r * near_r)
 
         sam_pts = None
@@ -405,7 +456,7 @@ def refine_vase_with_wrist(env, side: str, est_vase: dict, z_table: float):
             if len(rim) < 80:
                 rim = pts[pts[:, 2] > z_max - 0.025]
             ref_xy, rad = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 50 else pts[:, :2])
-            max_shift = 0.040 if from_mv else 0.080
+            max_shift = 0.095 if sam_score >= 0.45 else (0.060 if from_mv else 0.085)
         else:
             mask = valid & (depth > 0.13) & (~yellow) & near & (pts_w[..., 2] > z_table + 0.05) & (pts_w[..., 2] < z_table + 0.25)
             pts = pts_w[mask]
