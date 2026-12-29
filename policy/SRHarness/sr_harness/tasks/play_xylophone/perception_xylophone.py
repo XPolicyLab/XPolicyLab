@@ -1,19 +1,24 @@
-import sys
+"""Scheme 1 Pure-RGB Zero-Calibration perception for RoboDojo play_Xylophone.
+
+Uses online self-calibrated `cam_head` (frozen-arm gripper-blink E2H + bare-wood z_table,
+ZERO simulator depth/intrinsics/extrinsics) + SAM3 directly on clean frame-0 `cam_head` RGB
++ exact ray-plane intersection, plus zero-depth pure-RGB wrist pixel closed-loop mallet refinement.
+"""
+import os as _os
+import sys as _sys
 import cv2
 import numpy as np
+from scipy.spatial.transform import Rotation
 
-import sys as _sys, os as _os
 _sr_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "../../.."))
 if _sr_root not in _sys.path:
     _sys.path.insert(0, _sr_root)
-from sr_harness.online_calib import perceive_workspace_canvas
+
+from sr_harness.online_calib import perceive_head_camera_online, pose7_to_mat
 from sr_harness.sam3_seg import segment_sam3
 
-from scipy.spatial.transform import Rotation
-
-if "/mnt/nas/wangdongwei/workspace/uni-robot-agent" not in sys.path:
-    sys.path.insert(0, "/mnt/nas/wangdongwei/workspace/uni-robot-agent")
-
+if "/mnt/nas/wangdongwei/workspace/uni-robot-agent" not in _sys.path:
+    _sys.path.insert(0, "/mnt/nas/wangdongwei/workspace/uni-robot-agent")
 from uni_robot_agent.integrations.robodojo.environment.geometry import capture_geometry
 
 HIT_LOCAL = np.array([
@@ -45,18 +50,19 @@ def _resume_all_cameras(env):
         pass
 
 
-def backproject_world_points(depth: np.ndarray, K: np.ndarray, T_w_c: np.ndarray):
-    H, W = depth.shape
+def _compute_world_rays(H: int, W: int, K: np.ndarray, T_w_c: np.ndarray):
     u, v = np.meshgrid(np.arange(W, dtype=np.float64), np.arange(H, dtype=np.float64))
-    z = depth.astype(np.float64)
-    valid = np.isfinite(z) & (z > 0.05) & (z < 3.0)
-    x = (u - K[0, 2]) * z / K[0, 0]
-    y = (v - K[1, 2]) * z / K[1, 1]
-    pts_c = np.stack([x, y, z], axis=-1)
-    R = T_w_c[:3, :3]
-    t = T_w_c[:3, 3]
-    pts_w = np.einsum("ij,hwj->hwi", R, pts_c) + t
-    return pts_w, valid
+    rays_c = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones_like(u)], axis=-1)
+    return np.einsum("ij,hwj->hwi", T_w_c[:3, :3], rays_c)
+
+
+def _intersect_plane_z(rays_w: np.ndarray, cam_pos: np.ndarray, mask: np.ndarray, z_plane: float):
+    r = rays_w[mask]
+    rz = np.where(np.abs(r[:, 2]) > 1e-4, r[:, 2], -1.0)
+    d = (z_plane - cam_pos[2]) / rz
+    ok = (d > 0.08) & (d < 2.20)
+    pts = cam_pos[None, :] + r[ok] * d[ok, None]
+    return pts, ok
 
 
 def _fit_rect(pts_xy: np.ndarray):
@@ -84,166 +90,251 @@ def _largest_cc_mask(m: np.ndarray):
     return best_m, best_n
 
 
-def perceive_xylophone_scene(env):
-    rgb, pts_w, valid = perceive_workspace_canvas(env)
+def _fit_mallet_from_pts(pts_xy: np.ndarray, z_table: float, prior_y_mal: np.ndarray = None):
+    """Fit mallet ball origin + handle +Y axis purely from 2D world XY silhouette points."""
+    mu_m = pts_xy.mean(axis=0)
+    _, _, vt_m = np.linalg.svd(pts_xy - mu_m, full_matrices=False)
+    v_ax = vt_m[0].copy()
+    v_perp = vt_m[1].copy()
+    proj = (pts_xy - mu_m) @ v_ax
+    perp = (pts_xy - mu_m) @ v_perp
+    s_lo, s_hi = float(np.percentile(proj, 1)), float(np.percentile(proj, 99))
+    length_mm = float((s_hi - s_lo) * 1000.0)
 
-    # Run SAM3 once on top-down workspace canvas for crisp xylophone + mallet masks
+    if prior_y_mal is not None:
+        # Preserve global ball-vs-handle orientation from cam_head SAM3
+        if float(v_ax @ prior_y_mal) < 0.0:
+            v_ax = -v_ax
+            proj = -proj
+            s_lo, s_hi = -s_hi, -s_lo
+    else:
+        # Beater ball end (~26mm wide) is >2x wider than thin wooden handle (~9mm wide)
+        m_lo = proj < s_lo + 0.032
+        m_hi = proj > s_hi - 0.032
+        w_lo = float(np.percentile(perp[m_lo], 96) - np.percentile(perp[m_lo], 4)) if int(m_lo.sum()) >= 8 else 0.0
+        w_hi = float(np.percentile(perp[m_hi], 96) - np.percentile(perp[m_hi], 4)) if int(m_hi.sum()) >= 8 else 0.0
+        n_lo = int(m_lo.sum())
+        n_hi = int(m_hi.sum())
+        # Combined width + pixel density score for the spherical beater ball
+        sc_lo = w_lo * 1000.0 + 0.02 * n_lo
+        sc_hi = w_hi * 1000.0 + 0.02 * n_hi
+        if sc_hi > sc_lo:
+            v_ax = -v_ax
+            proj = -proj
+            s_lo, s_hi = -s_hi, -s_lo
+
+    ball_strip = pts_xy[proj < s_lo + 0.028]
+    if len(ball_strip) >= 8:
+        ball_xy = np.median(ball_strip, axis=0)
+        s_ball = s_lo + 0.013
+        ball_xy = ball_xy + (s_ball - float((ball_xy - mu_m) @ v_ax)) * v_ax
+    else:
+        ball_xy = mu_m + (s_lo + 0.013) * v_ax
+
+    y_mal = v_ax / (np.linalg.norm(v_ax) + 1e-8)
+    yaw_m = float(np.arctan2(-y_mal[0], y_mal[1]))
+    rot_m = Rotation.from_euler("z", yaw_m)
+    mal_pos = np.array([ball_xy[0], ball_xy[1], float(z_table) + 0.013], dtype=float)
+    return {"pos": mal_pos, "yaw": yaw_m, "rot": rot_m, "y_mal": y_mal, "size": [round(length_mm, 1), 26.0]}
+
+
+def perceive_xylophone_scene(env):
+    """Scheme 1: Detect xylophone + mallet directly on clean frame-0 self-calibrated `cam_head` RGB."""
+    rgb, K_h, T_w_h, z_table, _ = perceive_head_camera_online(env)
+    H, W = rgb.shape[:2]
+    cam_pos = T_w_h[:3, 3]
+    rays_w = _compute_world_rays(H, W, K_h, T_w_h)
+
     sam = {}
     try:
-        sam = segment_sam3(rgb, ["xylophone", "mallet", "drumstick"], score_thresh=0.20)
+        sam = segment_sam3(rgb, ["xylophone", "mallet", "drumstick", "wooden stick"], score_thresh=0.18)
     except Exception as e:
-        print(f"WARN SAM3 xylophone failed: {e}", flush=True)
+        print(f"WARN SAM3 head xylophone failed: {e}", flush=True)
 
-    # Coarse table Z first, then exclude SAM3 xylophone mask so large xylophone never biases z_table up!
-    ws_mask = valid & (pts_w[..., 0] > -0.45) & (pts_w[..., 0] < 0.45) & (pts_w[..., 1] > -0.30) & (pts_w[..., 1] < 0.25) & (pts_w[..., 2] > 0.70) & (pts_w[..., 2] < 0.82)
-    z_table_rough = float(np.percentile(pts_w[ws_mask, 2], 12))
-
-    # 1. Xylophone via SAM3 (fallback to largest depth cluster)
+    # 1. Xylophone on clean cam_head RGB intersected with top-bar plane z_table + 0.020
+    z_xyl_top = float(z_table) + 0.020
     c_xyl = None
-    xyl_mask_excl = np.zeros(rgb.shape[:2], dtype=bool)
+    xyl_mask_excl = np.zeros((H, W), dtype=bool)
     xyl_src = "fallback"
-    for d in sam.get("xylophone", []):
-        m0 = d["mask"] & valid & (pts_w[..., 0] > -0.55) & (pts_w[..., 0] < 0.45) & (pts_w[..., 1] > -0.35) & (pts_w[..., 1] < 0.25)
-        m_cc, cnt = _largest_cc_mask(m0)
-        if m_cc is None or cnt < 2500:
+    for d in sorted(sam.get("xylophone", []), key=lambda x: -float(x["score"])):
+        m_cc, cnt = _largest_cc_mask(d["mask"])
+        if m_cc is None or cnt < 1200:
             continue
-        p = pts_w[m_cc]
-        cx, cy, w_mm, h_mm, ang = _fit_rect(p[:, :2])
-        if 300.0 <= w_mm <= 520.0 and 140.0 <= h_mm <= 280.0:
-            xyl_mask_excl = cv2.dilate(m_cc.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
-            # Recompute clean z_table strictly outside xylophone!
-            tbl_clean = ws_mask & (~xyl_mask_excl)
-            z_table = float(np.percentile(pts_w[tbl_clean, 2], 12)) if int(tbl_clean.sum()) > 500 else z_table_rough
-            # Erode 1px to drop boundary depth-flying smear
-            m_er = cv2.erode(m_cc.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-            m_use = m_er & (pts_w[..., 2] > z_table + 0.004) & (pts_w[..., 2] < z_table + 0.070)
-            if int(m_use.sum()) < 2000:
-                m_use = m_cc
-            p = pts_w[m_use]
-            cx, cy, w_mm, h_mm, ang = _fit_rect(p[:, :2])
-            c_xyl = {"cnt": int(m_use.sum()), "pts": p, "cx": cx, "cy": cy, "w_mm": w_mm, "h_mm": h_mm, "ang": ang}
-            xyl_src = f"SAM3({d['score']:.2f})"
+        m_er = cv2.erode(m_cc.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        m_use = m_er if int(m_er.sum()) >= 800 else m_cc
+        pts, _ = _intersect_plane_z(rays_w, cam_pos, m_use, z_xyl_top)
+        if len(pts) < 800:
+            continue
+        cx, cy, w_mm, h_mm, ang = _fit_rect(pts[:, :2])
+        if 310.0 <= w_mm <= 520.0 and 140.0 <= h_mm <= 280.0 and -0.45 < cx < 0.45 and -0.35 < cy < 0.25:
+            c_xyl = {"cnt": len(pts), "pts": pts, "cx": cx, "cy": cy, "w_mm": w_mm, "h_mm": h_mm, "ang": ang}
+            xyl_mask_excl = cv2.dilate(m_cc.astype(np.uint8), np.ones((11, 11), np.uint8)) > 0
+            xyl_src = f"HEAD_SAM3({d['score']:.2f})"
             break
 
     if c_xyl is None:
-        z_table = z_table_rough
+        return None, None, {"z_table": z_table, "err": "NO_XYLOPHONE"}
 
-    # Legacy depth clusters (needed as fallback for xylophone and/or mallet)
-    obj_mask = valid & (pts_w[..., 0] > -0.55) & (pts_w[..., 0] < 0.35) & (pts_w[..., 1] > -0.35) & (pts_w[..., 1] < 0.25) & (pts_w[..., 2] > z_table + 0.008) & (pts_w[..., 2] < z_table + 0.060)
-    num_labels, labels = cv2.connectedComponents(obj_mask.astype(np.uint8), connectivity=8)
-    cands = []
-    for lbl in range(1, num_labels):
-        m = labels == lbl
-        cnt = int(m.sum())
-        if cnt < 120:
-            continue
-        p = pts_w[m]
-        cx, cy, w_mm, h_mm, ang = _fit_rect(p[:, :2])
-        cands.append({"cnt": cnt, "pts": p, "cx": cx, "cy": cy, "w_mm": w_mm, "h_mm": h_mm, "ang": ang, "mask": m})
-    cands.sort(key=lambda c: c["cnt"], reverse=True)
-
-    if c_xyl is None:
-        if len(cands) < 1:
-            return None, None, {"z_table": z_table, "num_cands": 0}
-        c_xyl = cands[0]
-        xyl_mask_excl = cv2.dilate(c_xyl["mask"].astype(np.uint8), np.ones((11, 11), np.uint8)) > 0
-
-    # Long axis of xylophone: local +X points LEFT (x_dir[0] < 0) so hit_0 is leftmost, hit_7 is rightmost!
+    # Long axis of xylophone: local +X points LEFT (x_dir[0] < 0) so hit_0 is leftmost, hit_7 is rightmost
     yaw_x = np.deg2rad(c_xyl["ang"])
     x_dir = np.array([np.cos(yaw_x), np.sin(yaw_x)])
     if x_dir[0] > 0:
         yaw_x += np.pi
     rot_x = Rotation.from_euler("z", yaw_x)
-    # Robust trimmed center in xylophone local frame (p2..p98)
     c_y, s_y = np.cos(-yaw_x), np.sin(-yaw_x)
     R2x = np.array([[c_y, -s_y], [s_y, c_y]])
     loc_x = c_xyl["pts"][:, :2] @ R2x.T
     cx_rob, cy_rob = (0.5 * (np.percentile(loc_x, 2, axis=0) + np.percentile(loc_x, 98, axis=0))) @ R2x
-    # CAD center is [-0.0011, -0.0133, 0.0115]
+    # CAD center is [-0.00111, -0.01332, 0.0115]
     origin_x_xy = np.array([cx_rob, cy_rob]) - rot_x.apply([-0.00111, -0.01332, 0.0])[:2]
     xyl_pos = np.array([origin_x_xy[0], origin_x_xy[1], z_table], dtype=float)
     hits_world = np.array([xyl_pos + rot_x.apply(h) for h in HIT_LOCAL], dtype=float)
-    xylophone = {"pos": xyl_pos, "yaw": float(yaw_x), "rot": rot_x, "hits": hits_world, "size": [round(c_xyl["w_mm"], 1), round(c_xyl["h_mm"], 1)]}
+    xylophone = {
+        "pos": xyl_pos,
+        "yaw": float(yaw_x),
+        "rot": rot_x,
+        "hits": hits_world,
+        "size": [round(c_xyl["w_mm"], 1), round(c_xyl["h_mm"], 1)],
+    }
 
-    # 2. Mallet via SAM3 ("mallet" / "drumstick"), strictly outside xylophone & inside table front
-    c_mal = None
-    mal_src = "fallback"
-    sam_mal_cands = []
-    for pname in ("mallet", "drumstick"):
+    # 2. Mallet on clean cam_head RGB intersected with z_table + 0.015 (strictly outside xylophone)
+    z_mal_surf = float(z_table) + 0.015
+    mal_cands = []
+    for pname in ("mallet", "drumstick", "wooden stick"):
         for d in sam.get(pname, []):
-            m0 = (
-                d["mask"] & valid & (~xyl_mask_excl)
-                & (pts_w[..., 0] > -0.55) & (pts_w[..., 0] < 0.35)
-                & (pts_w[..., 1] > -0.35) & (pts_w[..., 1] < 0.12)
-                & (pts_w[..., 2] > z_table + 0.003) & (pts_w[..., 2] < z_table + 0.065)
-            )
+            m0 = d["mask"] & (~xyl_mask_excl)
+            m0[:70, :] = False
+            m0[380:, :] = False
             m_cc, cnt = _largest_cc_mask(m0)
-            if m_cc is None or cnt < 70:
+            if m_cc is None or cnt < 90:
                 continue
-            p = pts_w[m_cc]
-            cx, cy, w_mm, h_mm, ang = _fit_rect(p[:, :2])
-            if 155.0 <= w_mm <= 245.0 and h_mm <= 75.0:
-                sam_mal_cands.append((float(d["score"]), {"cnt": cnt, "pts": p, "cx": cx, "cy": cy, "w_mm": w_mm, "h_mm": h_mm, "ang": ang}, pname))
-    if sam_mal_cands:
-        sam_mal_cands.sort(key=lambda x: (-x[0], -x[1]["cnt"]))
-        sc_m, c_mal, pname = sam_mal_cands[0]
-        mal_src = f"SAM3({pname}:{sc_m:.2f})"
-    else:
-        rem = [c for c in cands if np.hypot(c["cx"] - c_xyl["cx"], c["cy"] - c_xyl["cy"]) > 0.08]
-        if not rem:
-            return None, None, {"z_table": z_table, "num_cands": len(cands), "err": "NO_MALLET"}
-        mal_cands = [c for c in rem if c["cy"] < 0.05 and 110.0 <= c["w_mm"] <= 230.0 and c["h_mm"] <= 70.0]
-        c_mal = max(mal_cands if mal_cands else rem, key=lambda c: c["w_mm"])
+            pts, _ = _intersect_plane_z(rays_w, cam_pos, m_cc, z_mal_surf)
+            if len(pts) < 80:
+                continue
+            cx, cy, w_mm, h_mm, ang = _fit_rect(pts[:, :2])
+            if not (-0.52 < cx < 0.40 and -0.34 < cy < 0.14):
+                continue
+            if 130.0 <= w_mm <= 265.0 and h_mm <= 75.0:
+                mal_cands.append((float(d["score"]), len(pts), pts, pname))
 
-    # Exact mallet localization via PCA + combined height & width ball-vs-handle disambiguation!
-    m_pts = c_mal["pts"]
-    xy_m = m_pts[:, :2]
-    mu_m = xy_m.mean(axis=0)
-    _, _, vt_m = np.linalg.svd(xy_m - mu_m, full_matrices=False)
-    v_ax = vt_m[0]
-    v_perp = vt_m[1]
-    proj = (xy_m - mu_m) @ v_ax
-    perp = (xy_m - mu_m) @ v_perp
-    s_lo, s_hi = float(np.percentile(proj, 1)), float(np.percentile(proj, 99))
-    mask_lo = proj < s_lo + 0.032
-    mask_hi = proj > s_hi - 0.032
-    end_lo = m_pts[mask_lo]
-    end_hi = m_pts[mask_hi]
-    z_lo = float(np.percentile(end_lo[:, 2], 90)) if len(end_lo) >= 5 else z_table
-    z_hi = float(np.percentile(end_hi[:, 2], 90)) if len(end_hi) >= 5 else z_table
-    w_lo = float(np.percentile(perp[mask_lo], 95) - np.percentile(perp[mask_lo], 5)) if len(end_lo) >= 5 else 0.0
-    w_hi = float(np.percentile(perp[mask_hi], 95) - np.percentile(perp[mask_hi], 5)) if len(end_hi) >= 5 else 0.0
-    # Beater ball is BOTH taller (~22mm vs 10mm) AND wider (~22mm vs 8mm handle)
-    score_lo = (z_lo - z_table) * 1000.0 + 0.8 * (w_lo * 1000.0)
-    score_hi = (z_hi - z_table) * 1000.0 + 0.8 * (w_hi * 1000.0)
-    if score_hi > score_lo:
-        v_ax = -v_ax
-        proj = -proj
-        s_lo, s_hi = -s_hi, -s_lo
+    if not mal_cands:
+        return xylophone, None, {"z_table": z_table, "xyl_src": xyl_src, "err": "NO_MALLET"}
 
-    ball_strip = m_pts[proj < s_lo + 0.030]
-    if len(ball_strip) >= 10:
-        ball_top = ball_strip[ball_strip[:, 2] >= np.percentile(ball_strip[:, 2], 50)]
-        ball_xy = np.median(ball_top[:, :2], axis=0)
-        s_ball = s_lo + 0.011
-        ball_xy = ball_xy + (s_ball - float((ball_xy - mu_m) @ v_ax)) * v_ax
-    else:
-        ball_xy = mu_m + (s_lo + 0.011) * v_ax
-    y_mal = v_ax / (np.linalg.norm(v_ax) + 1e-8)
-    length_mm = float((s_hi - s_lo) * 1000.0)
-    yaw_m = float(np.arctan2(-y_mal[0], y_mal[1]))
-    rot_m = Rotation.from_euler("z", yaw_m)
-    mal_z = float(z_table + 0.014)
-    mal_pos = np.array([ball_xy[0], ball_xy[1], mal_z], dtype=float)
-    mallet = {"pos": mal_pos, "yaw": yaw_m, "rot": rot_m, "size": [round(length_mm, 1), 26.0]}
+    mal_cands.sort(key=lambda x: (-x[0], -x[1]))
+    sc_m, _, m_pts, pname = mal_cands[0]
+    mal_src = f"HEAD_SAM3({pname}:{sc_m:.2f})"
+    mallet = _fit_mallet_from_pts(m_pts[:, :2], z_table)
 
-    print(f"SAM3_XYLOPHONE xyl_src={xyl_src} mal_src={mal_src} z_table={z_table:.4f} (rough={z_table_rough:.4f}) mal_len={length_mm:.1f}mm", flush=True)
+    print(
+        f"HEAD_SAM3_XYLOPHONE xyl_src={xyl_src} mal_src={mal_src} z_table={z_table:.4f} "
+        f"xyl_sz={xylophone['size']} mal_len={mallet['size'][0]:.1f}mm",
+        flush=True,
+    )
     debug = {
         "z_table": z_table,
         "xyl_src": xyl_src,
         "mal_src": mal_src,
-        "num_cands": len(cands),
         "xylophone": {"pos": xyl_pos.tolist(), "yaw_deg": float(np.rad2deg(yaw_x)), "size": xylophone["size"]},
-        "mallet": {"pos": mal_pos.tolist(), "yaw_deg": float(np.rad2deg(yaw_m)), "size": mallet["size"]},
+        "mallet": {"pos": mallet["pos"].tolist(), "yaw_deg": float(np.rad2deg(mallet["yaw"])), "size": mallet["size"]},
     }
     return xylophone, mallet, debug
+
+
+def refine_mallet_wrist_rgb_closed_loop(env, side: str, mal: dict, z_table: float, grasp_y_local: float = 0.135):
+    """Zero-depth Pure-RGB wrist pixel closed-loop mallet localizer.
+
+    Captures 1 wrist RGB frame (depth_enabled=False, calibration_enabled=False), runs SAM3 for mallet,
+    intersects pixels with z = z_table + 0.015, and computes border-invariant lateral (err_perp) + yaw
+    correction so the parallel-jaw gripper closes dead-center on the thin wooden handle (< 1 mm)!
+    """
+    calib = getattr(env, "_sr_online_calib", None)
+    if calib is None or side not in calib:
+        return None
+    K_w = calib[side]["K"]
+    T_ee_c = calib[side]["T_ee_c"]
+    alias = f"{side}_wrist"
+
+    st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
+    ee_raw = st[f"{side}_ee_pose"]
+    if hasattr(ee_raw, "detach"):
+        ee_raw = ee_raw.detach().cpu()
+    ee_pose = np.asarray(ee_raw, dtype=np.float64).reshape(-1)
+    T_w_c = pose7_to_mat(ee_pose) @ T_ee_c
+
+    f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=False)[alias]
+    _resume_all_cameras(env)
+    rgb = np.asarray(f["rgb"])[..., :3].astype(np.uint8)
+    H, W = rgb.shape[:2]
+
+    try:
+        sam = segment_sam3(rgb, ["mallet", "drumstick", "wooden stick"], score_thresh=0.18)
+    except Exception:
+        return None
+
+    cam_pos = T_w_c[:3, 3]
+    rays_w = _compute_world_rays(H, W, K_w, T_w_c)
+    z_surf = float(z_table) + 0.013
+
+    p_ref = mal["pos"][:2].copy()
+    ax_ref = mal["rot"].as_matrix()[:2, 1].copy()
+    ax_ref /= np.linalg.norm(ax_ref) + 1e-8
+    target_grasp_xy = p_ref + grasp_y_local * ax_ref
+
+    best = None
+    best_dist = 0.08
+    for pname in ("mallet", "drumstick", "wooden stick"):
+        for d in sam.get(pname, []):
+            # Exclude black gripper fingers at image bottom/sides
+            not_blk = rgb.max(axis=-1) > 45
+            m_cc, cnt = _largest_cc_mask(d["mask"] & not_blk)
+            if m_cc is None or cnt < 250:
+                continue
+            ys, xs = np.where(m_cc)
+            cropped = (int(ys.min()) <= 6 or int(ys.max()) >= H - 7 or int(xs.min()) <= 6 or int(xs.max()) >= W - 7)
+            if len(xs) > 3500:
+                step = max(1, len(xs) // 3500)
+                ys_s, xs_s = ys[::step], xs[::step]
+            else:
+                ys_s, xs_s = ys, xs
+            rv = rays_w[ys_s, xs_s]
+            rz = np.where(np.abs(rv[:, 2]) > 1e-4, rv[:, 2], -1.0)
+            dd = (z_surf - cam_pos[2]) / rz
+            ok = (dd > 0.06) & (dd < 0.70)
+            if int(ok.sum()) < 150:
+                continue
+            pts = (cam_pos[None, :] + rv[ok] * dd[ok, None])[:, :2]
+            mu = pts.mean(axis=0)
+            _, _, vt = np.linalg.svd(pts - mu, full_matrices=False)
+            axis = vt[0].copy()
+            if float(axis @ ax_ref) < 0.0:
+                axis = -axis
+            ang_deg = float(np.rad2deg(np.arccos(np.clip(axis @ ax_ref, -1.0, 1.0))))
+            if ang_deg > 25.0:
+                continue
+            perp = np.array([-axis[1], axis[0]], dtype=np.float64)
+            err_perp = float((mu - target_grasp_xy) @ perp)
+            if abs(err_perp) >= best_dist:
+                continue
+            d_perp = float(np.clip(err_perp, -0.030, 0.030))
+            grasp_xy_new = target_grasp_xy + d_perp * perp
+            # If uncropped full mallet visible, also update ball origin along axis (clamped +-15mm)
+            proj = (pts - mu) @ axis
+            s_lo, s_hi = float(np.percentile(proj, 1)), float(np.percentile(proj, 99))
+            d_along = 0.0
+            if (not cropped) and (0.175 <= (s_hi - s_lo) <= 0.235):
+                ball_along = float((mu + (s_lo + 0.013) * axis - p_ref) @ axis)
+                d_along = float(np.clip(ball_along, -0.015, 0.015))
+            p_xy_new = (grasp_xy_new - grasp_y_local * axis) + d_along * axis
+            yaw_new = float(np.arctan2(-axis[0], axis[1]))
+            best_dist = abs(err_perp)
+            best = {
+                "pos": np.array([p_xy_new[0], p_xy_new[1], float(z_table) + 0.013], dtype=float),
+                "yaw": yaw_new,
+                "rot": Rotation.from_euler("z", yaw_new),
+                "y_mal": axis,
+                "err_perp": d_perp,
+                "err_along": d_along,
+                "cropped": cropped,
+                "len_mm": (s_hi - s_lo) * 1000.0,
+            }
+    return best

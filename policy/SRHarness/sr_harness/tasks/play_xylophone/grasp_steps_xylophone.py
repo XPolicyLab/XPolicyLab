@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from perception_xylophone import perceive_xylophone_scene, _resume_all_cameras
+from perception_xylophone import perceive_xylophone_scene, refine_mallet_wrist_rgb_closed_loop, _resume_all_cameras
 
 
 def _val(x):
@@ -75,43 +75,65 @@ def run_vision_play_xylophone(env, preview_dir: Path):
     other_g = float(_val(st[f"{other}_ee_joint_state"]).reshape(-1)[0])
     robot = next(r for r in env.robot_manager.robot_list if r.type == "target" and r.arm_name.startswith(side))
 
-    # Step 1: Grasp mallet handle at y_local = 0.135 (top-down across handle)
-    p_m = mal["pos"].copy()
-    R_m = mal["rot"]
-    y_axis = R_m.as_matrix()[:, 1].copy()
-    y_axis[2] = 0.0
-    y_axis /= np.linalg.norm(y_axis) + 1e-8
-    x_down = np.array([0.0, 0.0, -1.0])
-    y_perp = np.cross(x_down, y_axis)
-    y_perp /= np.linalg.norm(y_perp) + 1e-8
+    # Step 1: Grasp mallet handle at y_local = 0.135 with ZERO-DEPTH Pure-RGB wrist pixel closed-loop!
+    z_table_est = float(debug["z_table"])
     reference = Rotation.from_quat(np.array([-0.3814, 0.3238, 0.66, 0.5604]))
 
-    grasp_pt = p_m + R_m.apply([0.0, 0.135, 0.0])
-    q_g, grasp_pos, pre_pos, lift_pos = None, None, None, None
-    for tilt_deg in (10.0, 20.0, 0.0, 30.0):
-        tilt = np.deg2rad(tilt_deg)
-        x_grasp = np.cos(tilt) * x_down - np.sin(tilt) * y_axis
-        x_grasp /= np.linalg.norm(x_grasp)
-        cands = [Rotation.from_matrix(np.column_stack((x_grasp, s * y_perp, np.cross(x_grasp, s * y_perp)))) for s in (1, -1)]
-        cands.sort(key=lambda rr: (rr.inv() * reference).magnitude())
-        cand_grasp = grasp_pt - 0.150 * x_grasp
-        cand_pre = cand_grasp + np.array([0.0, 0.0, 0.08])
-        cand_lift = cand_grasp + np.array([0.0, 0.0, 0.10])
-        for rr in cands:
-            cq = rr.as_quat()[[3, 0, 1, 2]]
-            if (env.robot_manager.solve_ik(target_pose=[*cand_pre, *cq], env_idx=0, robot=robot)["status"] == "Success"
-                and env.robot_manager.solve_ik(target_pose=[*cand_grasp, *cq], env_idx=0, robot=robot)["status"] == "Success"
-                and env.robot_manager.solve_ik(target_pose=[*cand_lift, *cq], env_idx=0, robot=robot)["status"] == "Success"):
-                q_g, grasp_pos, pre_pos, lift_pos = cq, cand_grasp, cand_pre, cand_lift
-                break
-        if q_g is not None:
-            break
+    def _plan_mallet_grasp(mal_cur):
+        pm = mal_cur["pos"].copy()
+        Rm = mal_cur["rot"]
+        ya = Rm.as_matrix()[:, 1].copy()
+        ya[2] = 0.0
+        ya /= np.linalg.norm(ya) + 1e-8
+        xd = np.array([0.0, 0.0, -1.0])
+        yp = np.cross(xd, ya)
+        yp /= np.linalg.norm(yp) + 1e-8
+        gpt = pm + Rm.apply([0.0, 0.135, 0.0])
+        for tilt_deg in (10.0, 20.0, 0.0, 30.0):
+            tilt = np.deg2rad(tilt_deg)
+            xg = np.cos(tilt) * xd - np.sin(tilt) * ya
+            xg /= np.linalg.norm(xg)
+            cands = [Rotation.from_matrix(np.column_stack((xg, s * yp, np.cross(xg, s * yp)))) for s in (1, -1)]
+            cands.sort(key=lambda rr: (rr.inv() * reference).magnitude())
+            cg = gpt - 0.150 * xg
+            cp = cg + np.array([0.0, 0.0, 0.09])
+            cl = cg + np.array([0.0, 0.0, 0.10])
+            for rr in cands:
+                cq = rr.as_quat()[[3, 0, 1, 2]]
+                if (env.robot_manager.solve_ik(target_pose=[*cp, *cq], env_idx=0, robot=robot)["status"] == "Success"
+                    and env.robot_manager.solve_ik(target_pose=[*cg, *cq], env_idx=0, robot=robot)["status"] == "Success"
+                    and env.robot_manager.solve_ik(target_pose=[*cl, *cq], env_idx=0, robot=robot)["status"] == "Success"):
+                    return cq, cg, cp, cl, gpt
+        return None, None, None, None, gpt
 
+    p_m = mal["pos"].copy()
+    R_m = mal["rot"]
+    q_g, grasp_pos, pre_pos, lift_pos, grasp_pt = _plan_mallet_grasp(mal)
     if q_g is None:
         print("MALLET_GRASP_IK_FAILED", flush=True)
         return
 
-    for xyz, gg, cnt in [(pre_pos, 1.0, 12), (grasp_pos, 1.0, 10), (grasp_pos, 0.0, 14)]:
+    cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[pre_pos, q_g], 1.0, 10, writers, preview_dir)
+
+    # Zero-depth Pure-RGB wrist pixel closed-loop refinement of mallet handle (1-2 iters)
+    for ibvs_it in range(2):
+        ref = refine_mallet_wrist_rgb_closed_loop(env, side, mal, z_table_est, grasp_y_local=0.135)
+        if ref is None:
+            print(f"MALLET [WRIST-RGB-IBVS] it={ibvs_it} no_det", flush=True)
+            break
+        dyaw = float(np.rad2deg((ref["yaw"] - mal["yaw"] + np.pi) % (2.0 * np.pi) - np.pi))
+        print(f"MALLET [WRIST-RGB-IBVS] it={ibvs_it} perp={ref['err_perp']*1000:+.1f}mm along={ref['err_along']*1000:+.1f}mm dyaw={dyaw:+.1f}deg crop={ref['cropped']}", flush=True)
+        q2, g2, p2_pos, l2, gp2 = _plan_mallet_grasp(ref)
+        if q2 is None:
+            break
+        mal = ref
+        p_m, R_m = mal["pos"].copy(), mal["rot"]
+        q_g, grasp_pos, pre_pos, lift_pos, grasp_pt = q2, g2, p2_pos, l2, gp2
+        if abs(ref["err_perp"]) < 0.002 and abs(ref["err_along"]) < 0.003 and abs(dyaw) < 2.5:
+            break
+        cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[pre_pos, q_g], 1.0, 5, writers, preview_dir)
+
+    for xyz, gg, cnt in [(grasp_pos, 1.0, 9), (grasp_pos, 0.0, 12)]:
         cur_pose, cur_g = _move_arm(env, side, other, other_pose, other_g, cur_pose, cur_g, np.r_[xyz, q_g], gg, cnt, writers, preview_dir)
 
     # Record rigid transform from EE to mallet beat point ([0, -0.001, -0.01])
@@ -152,7 +174,7 @@ def run_vision_play_xylophone(env, preview_dir: Path):
         ok = True
         for h in hits:
             p_hov = h + np.array([0.0, 0.0, 0.10]) - off_beat
-            p_hit = h + np.array([0.0, 0.0, 0.004]) - off_beat
+            p_hit = h + np.array([0.0, 0.0, 0.000]) - off_beat
             if (env.robot_manager.solve_ik(target_pose=[*p_hov, *q_try], env_idx=0, robot=robot)["status"] != "Success"
                 or env.robot_manager.solve_ik(target_pose=[*p_hit, *q_try], env_idx=0, robot=robot)["status"] != "Success"):
                 ok = False
@@ -173,7 +195,7 @@ def run_vision_play_xylophone(env, preview_dir: Path):
                 R_ee_try = R_m_try * R_ee_to_mal.inv()
                 q_try = R_ee_try.as_quat()[[3, 0, 1, 2]]
                 off_beat = R_ee_try.apply(t_ee_to_beat)
-                p_hit = h + np.array([0.0, 0.0, 0.004]) - off_beat
+                p_hit = h + np.array([0.0, 0.0, 0.000]) - off_beat
                 if env.robot_manager.solve_ik(target_pose=[*p_hit, *q_try], env_idx=0, robot=robot)["status"] == "Success":
                     for hdz in (0.10, 0.08, 0.065):
                         p_hov = h + np.array([0.0, 0.0, hdz]) - off_beat
