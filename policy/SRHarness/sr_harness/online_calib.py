@@ -326,6 +326,10 @@ def _sweep_arm_rgb(env, side: str, home_poses: dict):
             (np.array([sgn * 0.32, -0.15, 1.05]), Rotation.from_euler("y", -sgn * 22.0, degrees=True).as_matrix() @ R_base),
             (np.array([sgn * 0.28, -0.15, 1.05]), Rotation.from_euler("y", -sgn * 20.0, degrees=True).as_matrix() @ R_base),
         ], False),
+        ("r_out2", [
+            (np.array([sgn * 0.34, -0.12, 1.04]), R_base),
+            (np.array([sgn * 0.31, -0.12, 1.04]), R_base),
+        ], True),
         # Yaw excitation for crisp 6-DoF hand-eye lever-arm observability
         ("r_yaw", [
             (np.array([sgn * 0.18, -0.16, 1.04]), _look_down_R(yaw=sgn * (np.pi / 2.0 + 0.50))),
