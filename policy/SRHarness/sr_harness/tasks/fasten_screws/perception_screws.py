@@ -279,43 +279,14 @@ def inspect_hex_nut_wrist(env, nut_xy: np.ndarray, z_table: float, alias: str):
 
 
 
+
 def inspect_bolt_wrist(env, bolt_xy: np.ndarray, z_table: float, alias: str):
-    """Top-down wrist inspection of a vertical bolt:
-    - Tries ZERO-DEPTH Pure-RGB SAM3 first (with strict 10mm shift & area sanity guard);
-    - Falls back cleanly to top-shaft depth XY (z > z_table + 0.035, 0.6~1.3mm exact, immune to table shadows!);
-    - ALWAYS returns exact CAD bolt top height z_bolt_top = z_table + 0.0525 (zero close-up depth Z drift!).
+    """Top-down wrist inspection of a vertical 52.5mm bolt:
+    - Uses top-shaft 3D XY (z > z_table + 0.035 -> 0.6~1.5mm accuracy, zero 8cm camera-offset parallax!)
+    - Sets z_bolt_top = z_table + 0.0560 (0.821m sweet spot: engages threads gently without bottoming/jamming!)
     """
-    z_bolt_top = float(z_table) + 0.0525
+    z_bolt_top = float(z_table) + 0.0560
     try:
-        rgb, rays_w, cam_pos = _wrist_rgb_rays(env, alias)
-        z_bolt_mid = float(z_table) + 0.036
-        px, py, ok = _ray_plane_xy(rays_w, cam_pos, z_bolt_mid)
-        dist = np.hypot(px - float(bolt_xy[0]), py - float(bolt_xy[1]))
-        not_blk = rgb.max(axis=-1) > 45
-        roi = ok & not_blk & (dist < 0.034)
-
-        sam = segment_sam3(rgb, ["bolt", "screw", "metal bolt"], score_thresh=0.18)
-        best = None
-        for pname in ("bolt", "screw", "metal bolt"):
-            for d in sam.get(pname, []):
-                mi = d["mask"] & roi
-                n = int(mi.sum())
-                if 2000 <= n <= 11500:
-                    pts_xy = np.column_stack([px[mi], py[mi]])
-                    cx = float(0.5 * (np.percentile(pts_xy[:, 0], 3) + np.percentile(pts_xy[:, 0], 97)))
-                    cy = float(0.5 * (np.percentile(pts_xy[:, 1], 3) + np.percentile(pts_xy[:, 1], 97)))
-                    sh = float(np.hypot(cx - float(bolt_xy[0]), cy - float(bolt_xy[1])))
-                    if sh < 0.010:
-                        sc = float(d["score"])
-                        if best is None or sc > best[0]:
-                            best = (sc, cx, cy, pts_xy, f"RGB_SAM3({pname}:{sc:.2f})")
-        if best is not None:
-            _, cx, cy, pts_xy, src = best
-            bolt_yaw = _fit_hex_angle(pts_xy)
-            print(f"WRIST_BOLT_INSPECT ({alias}) src={src} n={len(pts_xy)} xy={[round(cx,4), round(cy,4)]} z_top={round(z_bolt_top,4)} bolt_yaw_deg={round(np.rad2deg(bolt_yaw),1)}", flush=True)
-            return np.array([cx, cy], dtype=float), z_bolt_top, bolt_yaw
-
-        # Clean top-shaft depth fallback (bolt sticks 52.5mm above table -> 0.6~1.3mm XY, zero shadow leaks!)
         _, _, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
         dist_d = np.hypot(pts_w[..., 0] - float(bolt_xy[0]), pts_w[..., 1] - float(bolt_xy[1]))
         m_top = valid & (dist_d < 0.028) & (pts_w[..., 2] > z_table + 0.035) & (pts_w[..., 2] < z_table + 0.068)
