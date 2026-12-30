@@ -1,0 +1,5 @@
+{
+  "method": "median of RGB stereo support heights, rounded to nearest millimetre",
+  "table_z_m": 0.767,
+  "pair_estimates_m": [0.7666630545560977, 0.7656419716107201, 0.7679717159069317]
+}

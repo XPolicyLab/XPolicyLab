@@ -1,0 +1,13 @@
+{
+  "case_length": 0.049,
+  "blade_length": 0.014,
+  "case_mid_z": 0.777,
+  "socket_top": 0.784,
+  "case_top": 0.788,
+  "table_z": 0.766,
+  "slot_spacing": 0.007,
+  "slit_half": 0.003,
+  "strip_length": 0.156,
+  "strip_width": 0.036,
+  "case_width": 0.042
+}

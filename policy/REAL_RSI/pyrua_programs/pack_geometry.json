@@ -1,0 +1,32 @@
+{
+  "table": 0.768,
+  "height": 0.098,
+  "width": 0.166,
+  "length": 0.188,
+  "flap_half_span": 0.145,
+  "flap_rise": 0.082,
+  "aperture_fit": {
+    "openings": [
+      0.0,
+      0.118,
+      0.7,
+      1.0
+    ],
+    "tip_radius_m": [
+      0.0008624763771556436,
+      0.007929009870061569,
+      0.03287775408298792,
+      0.04286076064036698
+    ],
+    "margin_m": 0.008
+  },
+  "observed_pickup_height_m": {
+    "brush": 0.013,
+    "hammer": 0.013,
+    "car": 0.013
+  },
+  "observed_shoe_height_bounds_m": [
+    0.023,
+    0.035
+  ]
+}

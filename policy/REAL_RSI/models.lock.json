@@ -1,0 +1,38 @@
+{
+  "facebook__sam3": {
+    "repo_id": "facebook/sam3",
+    "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+    "files": {
+      "sam3.pt": {
+        "sha256": "9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e",
+        "size": 3450062241
+      }
+    }
+  },
+  "facebook__sam2.1-hiera-small": {
+    "repo_id": "facebook/sam2.1-hiera-small",
+    "revision": "ee5bba1d82bb8749febdf90f45e84b687142ba03",
+    "files": {
+      "config.json": {
+        "sha256": "97ff9f65b76d107acda4247885f0a5555d0048850ae3c5f97183df289aaecde9",
+        "size": 5698
+      },
+      "model.safetensors": {
+        "sha256": "0a4067b11ce1e23d5229203f11c718a823060d15a4b23fa2372a7d4b77cbbc60",
+        "size": 184305280
+      },
+      "preprocessor_config.json": {
+        "sha256": "6ebf229ee259368ce4a8d4f2fe893a72b053023710853e257253939e601f583d",
+        "size": 683
+      },
+      "processor_config.json": {
+        "sha256": "f8a68e865cfad115c1c2763f3d93eca7b1c622da06da2a9273eb437fb2389b6d",
+        "size": 95
+      },
+      "video_preprocessor_config.json": {
+        "sha256": "9fccfe5f464ec38c2f236d0e6a68e95511c80c22132fc2fa4b9f7b65f24fad95",
+        "size": 705
+      }
+    }
+  }
+}
