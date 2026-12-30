@@ -1,0 +1,47 @@
+training:
+  steps: 100000
+  batch_size: 8
+  gradient_accumulation_steps: 1
+  num_workers: 10
+  lr: 1.0e-05
+  min_lr: 5.0e-06
+  warmup_steps: 500
+  weight_decay: 0.05
+  betas:
+  - 0.9
+  - 0.95
+  eps: 1.0e-08
+  max_grad_norm: 0.75
+  save_every: 5000
+  log_every: 50
+  beta_a: 1.2
+  beta_b: 1.0
+  history_dropout_full: 0.05
+  history_dropout_partial: 0.05
+  seed: 42
+dataset:
+  source: robodojo_lerobot
+  image_aug: true
+  camera_randomcrop_aug: false
+  img_history_size: 9
+  img_history_size_per_view:
+  - 9
+  - 1
+  - 1
+  img_history_interval: 40
+  img_history_random_sample: false
+  action_chunk_size: 25
+  action_target_source: action
+  command_pose_clip_zscore: 20.0
+  state_dim: 32
+  image_size: 224
+  auto_adjust_image_brightness: true
+  mean_std_chunk_slice: 25
+  action_normalization: zscore
+  gripper_local_minimum_offset: 0.05
+  gripper_local_minimum_prominence: 0.01
+  act_type: relative_chunk_ee_RT
+  downsample_rate: 1
+  umi_coord_frame: true
+  umi_gripper_space: false
+  deterministic: true

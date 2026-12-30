@@ -2,6 +2,8 @@
 # Wait until policy server process is listening on TCP port or the process exits.
 # Prefer LISTEN-state checks to avoid websocket handshake errors; fall back to a
 # plain TCP connect on minimal images without ss/lsof/netstat.
+# The listener must be the server process or one below it. Another evaluation's
+# server on the same port would answer with its own model and task.
 # Usage: wait_for_policy_server.sh <host> <port> <server_pid> [label] [timeout_sec]
 set -euo pipefail
 
@@ -147,6 +149,56 @@ PY
     return 1
 }
 
+# Fails only if the listener is certainly not the server.
+_server_holds_port() {
+    local server_pid=$1
+    local listen_port=$2
+
+    [[ -r /proc/net/tcp ]] && command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "${server_pid}" "${listen_port}" <<'PY'
+import os
+import sys
+
+server, port_hex = int(sys.argv[1]), f"{int(sys.argv[2]):04X}"
+
+listeners = set()
+for proc_path in ("/proc/net/tcp", "/proc/net/tcp6"):
+    if os.path.exists(proc_path):
+        with open(proc_path, "r", encoding="utf-8") as handle:
+            for parts in map(str.split, handle):
+                if len(parts) > 9 and parts[3] == "0A" and parts[1].endswith(f":{port_hex}"):
+                    listeners.add(f"socket:[{parts[9]}]")
+if not listeners:
+    raise SystemExit(0)  # gone since the last look
+
+children = {}
+for name in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        with open(f"/proc/{name}/stat", "r", encoding="utf-8", errors="replace") as handle:
+            parent = int(handle.read().rpartition(")")[2].split()[1])
+    except OSError:  # it has ended
+        continue
+    children.setdefault(parent, []).append(int(name))
+
+processes = [server]
+for process in processes:
+    processes += children.get(process, [])
+    try:
+        files = os.listdir(f"/proc/{process}/fd")
+    except PermissionError:  # such as a container's, so it could be the listener
+        raise SystemExit(0)
+    except OSError:
+        continue
+    for file in files:
+        try:
+            if os.readlink(f"/proc/{process}/fd/{file}") in listeners:
+                raise SystemExit(0)
+        except OSError:
+            continue
+raise SystemExit(1)
+PY
+}
+
 echo -e "${BLUE}${BOLD}[CONNECTING]${RESET} ${label} -> ${host}:${port} (PID=${pid}, timeout=${timeout_sec}s)"
 
 # Carriage-return progress bars flood redirected logs; only animate on a TTY.
@@ -166,6 +218,10 @@ for elapsed in $(seq 0 "${timeout_sec}"); do
     if _port_is_listening "${host}" "${port}"; then
         if (( stdout_is_tty )); then
             printf '\n'
+        fi
+        if ! _server_holds_port "${pid}" "${port}"; then
+            echo -e "${RED}${BOLD}[ERROR]${RESET} ${label} (PID=${pid}) cannot open port ${port}: another process listens on it. Start this evaluation again." >&2
+            exit 1
         fi
         echo -e "${GREEN}${BOLD}[CONNECTED]${RESET} ${label} ready on ${host}:${port} (PID=${pid})"
         exit 0

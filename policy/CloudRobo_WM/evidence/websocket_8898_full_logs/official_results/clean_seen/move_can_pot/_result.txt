@@ -1,5 +1,0 @@
-Timestamp: 2026-11-11_13-34-17_083621
-
-Instruction Type: seen
-
-1.0

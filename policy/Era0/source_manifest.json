@@ -1,0 +1,163 @@
+{
+  "model_name": "Era0",
+  "note": "Era0 training and evaluation package. File hashes cover the packaged sources; third-party notices are retained.",
+  "packaged_files": {
+    ".gitignore": "673541d4bae5c4e5414ecfb0dfde4746d3d74d092723a38ff3157b808fd6b39b",
+    "DEBUG_VERIFICATION.md": "345673c0bbb55de925deedc283db5d7b50ab88ba37179c1b206e594e611e8ec1",
+    "EVALUATION_RESULTS.md": "1743cff758c6590ba33e5bd9f7ed818ed4705ab98db018994a6fb421503bf444",
+    "PREPARATION_CHECKS.md": "11eee66266cdde221873fcf927c479bd3b682a1d0c10586ed1fe1c0464008efc",
+    "README.md": "3ceb1614382ae830cc30749df1f8fe2d10b2b156ca2a51994c447909149a70f4",
+    "SDK_COMPATIBILITY.md": "f6ab8fc49d66efae949c37786d44add70b2f02ec3fe55556612faa11ce58fac0",
+    "SIMULATOR_SMOKE_TEST.md": "64ad416d264652a859065255de33f1f8710f484ca3d192145d6bf83e0df717c4",
+    "SUBMISSION.md": "2a8d85d8377fad9f5ae0542c6e4279bbb54d38d211b7a256000e4ef6fa2d66ec",
+    "THIRD_PARTY_NOTICES.md": "e8d8755f3cef1b64986bd96a7b85d2c92bc3835a0d096ecf8e03e42a8cf1c4b0",
+    "__init__.py": "daf518f1abe58b40b45e4c1e625514982fd4a427efcbc0857e971d47c5eb0c66",
+    "asset_compat.py": "b5d2ceb1a01bec148ff628098e3aafe66bad457f25fe50237612b73b1d832867",
+    "checkpoint.py": "8c82c6160b0ddfcf642a55910f9d3494aacf4367d0b1a25c48ffef0e7a958808",
+    "checkpoint_release.json": "26daad8a4171f262988308cc1de6df657da5d055604dc5f165cb18316833b82c",
+    "checkpoint_release_previous.json": "1634874136db12642294d8d880f85dd6d766c09f8bfef3d70b225e6f85a65757",
+    "checkpoint_release_published.json": "004c6c77f6cc77581f875edfd463329e327ec79b872bbffb932a155baa150f2a",
+    "common.sh": "ad2c06e3fff62d3e32c7b59f1a651aa0c1b0140a976cde24728d032c7e6723e9",
+    "deploy.py": "38821ae07832f700b0a87d4cb21ed5d213c11b97410a764612dd9660bff0a3c0",
+    "deploy.yml": "401b684b29b6fdb5dcb71a48c5fd9fc59bd0b955c3319ff02ed49c3d32424e23",
+    "download_checkpoint.sh": "dd3e832102b7e4c889b49e01f9a64932a2696821466e57452277a3b9ef5c5ce3",
+    "eval.sh": "b6ca89052497515556dcf9b359e192bcb23e30762ecf89000094c8a3efd3308e",
+    "eval_three_seeds.sh": "fcf7484a215affae2fd931e72aabc8386329e41732ed993705367be2691e123f",
+    "evaluate.py": "b7daa2b42430f5f7943203d961f869ac9e407674294f20849170f50da0707d01",
+    "install.sh": "3894306a5f3e469d24f2de8fee829b7130cfba57c5a443a9cc39d17619f62541",
+    "model.py": "4cc3a3816c9b6755a8dc161823f3c9e6c8523284349b60ac4ed67efc9721aa62",
+    "native_protocol.py": "001bf92480b19b93a8aa739a948eee489a57ab497af47b11361806e9f047d094",
+    "process_data.sh": "733a81df5c0014ff5985501a8b4bcc147f33e7b7fee4d9e0b5f8b79dbaa89cbb",
+    "requirements.txt": "655e929b83602da9ef1aa8a4dc8e2202990b6d8b747fd394d26dec9dfc7aba90",
+    "runtime/__init__.py": "daf518f1abe58b40b45e4c1e625514982fd4a427efcbc0857e971d47c5eb0c66",
+    "runtime/era0/__init__.py": "daf518f1abe58b40b45e4c1e625514982fd4a427efcbc0857e971d47c5eb0c66",
+    "runtime/era0/modeling_era0_adapter.py": "630598047f7e96f74eb78eb80ff1cd712e04d3c6e611b5064b185f56e1911b22",
+    "runtime/era0/utils/__init__.py": "daf518f1abe58b40b45e4c1e625514982fd4a427efcbc0857e971d47c5eb0c66",
+    "runtime/era0/utils/transform_utils.py": "ef3ec5b641a3554f5ad8777ef2b95e336260d486cfab8ef841b1ee7f7fcbaf7b",
+    "runtime/models/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "runtime/models/action_conditioning.py": "7a9ca228e2b70c63fb0640ef069166ab251f543cd748720cf4235917a10a1045",
+    "runtime/models/action_hub.py": "e768dd552f219576505df7c0eaa70f5b9a9f7de7cb838398c63db8ec9a2a44b5",
+    "runtime/models/architecture_contract.py": "65945ea612bbb26090d00c158d2655999830c2cf2c1bf0a0b40c9e1958907185",
+    "runtime/models/configuration_era0.py": "2394cb2274a35f829f44628f2750b371319c2e91fb7afbcdcad93de080c2627c",
+    "runtime/models/configuration_florence2.py": "077c694eca194c9ec1f784caae22cca1d1fbf179a3a15699a4546a3ca87e2698",
+    "runtime/models/image_preprocessing.py": "c06fd632473285b3f3d5c7f3e915374dfeb800cebfda47a446b60be924999928",
+    "runtime/models/modeling_era0.py": "e2b0ae43dac5683d84d7b71fb755676c132ac3dfa186d98765064b9d77439343",
+    "runtime/models/processing_era0.py": "e9362f3bd0b24cf699055b4cae5677ba777d9aeeb100503d447669386fc9596b",
+    "runtime/models/qwen_fixed_vision.py": "3fad3f00306d85a88ff6f7674ae7a623218379f9b4f3a9cc7019ca75334cfd60",
+    "runtime/models/qwen_history_time_rope.py": "51b39a8d1b079fd80af830a6ff5748f522919c255023f64f5c2bd5f37554f8c7",
+    "runtime/models/qwen_history_value.py": "ee53e9d35487c9952fc4e8c3931772022b9d80934bc7ebfe35010e860810515c",
+    "runtime/models/qwen_image_attention.py": "097aaba51c29082a10c2d31e21fd01a8bc17a3583e961ed034e27156e50a0277",
+    "runtime/models/qwen_spacetime.py": "3655ffbb8b9ddec818a77881f4f11f47a06ef239fe62374ed8fdee9b74d7ae1c",
+    "runtime/models/transformer.py": "5c58bb726b755d85538090b30ce79aef3163d43075bc3d73f4d7f9ebc7d0fbb6",
+    "runtime/models/vlm_backends/__init__.py": "81dd5db8c6c2db645686182aed2a7a59eb599b7bf54d33df913cdbe500f38e63",
+    "runtime/models/vlm_backends/base.py": "79f94c55f0c8736d7cb37bfc0f5624bba6551197a7fbea81308a87e43a76851b",
+    "runtime/models/vlm_backends/qwen3_5.py": "3d22a47512a3c4ea09704bdd77133d3776057422bff31450a0ad19d4bf9b6f88",
+    "runtime/models/vlm_backends/registry.py": "98f5e65ccd96f07e93ccf30f44cdcb96d840f15e5eec19f2ec1dec8871e65679",
+    "runtime/models/vlm_lora.py": "88495499280c03bf2bc5d64393c84b34746449a59f01ff2faeb95c4b42186075",
+    "runtime/robodojo_eval/__init__.py": "daf518f1abe58b40b45e4c1e625514982fd4a427efcbc0857e971d47c5eb0c66",
+    "runtime/robodojo_eval/gripper_control.py": "d6515bc87aec15cd47928720a15047d0f937b2f93fca29697ec900bb6330171b",
+    "runtime/robodojo_eval/io.py": "b138f96e6c124b5f9c730f8bac54a0b19f1f4f3bab5af29d3a595e47c207ee4e",
+    "runtime/robotwin_eval/__init__.py": "daf518f1abe58b40b45e4c1e625514982fd4a427efcbc0857e971d47c5eb0c66",
+    "runtime/robotwin_eval/transforms.py": "06cd222f935c37f8b84fdb0f4ced3163ec7bf89774b86f6f92fbd30f82b657c2",
+    "sdk_compat.py": "c05f4a52e15617f81762823a1ab6b41d69a7013ae2fd4daf2af752ac0d4e1581",
+    "sdk_sources/LICENSE.RoboDojo": "4f2b6958d25115c1bc461044e022889852d9e3a9bb854ab581c416514b9984a0",
+    "sdk_sources/audit_patches/src/eval_client/eval_env.py.patch": "0cefda1a38371faca16f84d048a521c4fe792f109dbbbd2b91cf4705b627e068",
+    "sdk_sources/base/src/eval_client/eval_env.py": "3ae75304d8a840ede2589441f987824f50b2a89cc2ef37f4d43ce0a8dbc4fd88",
+    "sdk_sources/base/src/eval_client/main.py": "ca6ba652b6f123506370f1907b1d88060d83f56c9e91ce6e6930f63d9f2b71a8",
+    "sdk_sources/base/utils/pipeline_utils.py": "d5d8da29e6ca84ab04323a2f79130f930572785b4399634e06a42834ed4087ae",
+    "sdk_sources/change_inventory.json": "d5751b1def43cbaa2a79f50300d7149328df5237d3c58346d50776cb8b2db7a8",
+    "sdk_sources/local/src/eval_client/eval_env.py": "08a49bafda13dc186993c36950fc1f81decfaf3837ab8395872b72e973687d0c",
+    "sdk_sources/local/src/eval_client/ik_guard.py": "f3e499e71b21d8e9281f1ac2b2ddcc152e7a2df1af4cb3bcc882c8a167a3bc46",
+    "sdk_sources/local/src/eval_client/main.py": "ca6ba652b6f123506370f1907b1d88060d83f56c9e91ce6e6930f63d9f2b71a8",
+    "sdk_sources/local/utils/pipeline_utils.py": "d5d8da29e6ca84ab04323a2f79130f930572785b4399634e06a42834ed4087ae",
+    "sdk_sources/manifest.json": "7c84040b189eed4fcd38fbab3d96547e9525fa7de3d7b7a2ffb10e58860e6ab1",
+    "sdk_sources/official/src/eval_client/eval_env.py": "3ae75304d8a840ede2589441f987824f50b2a89cc2ef37f4d43ce0a8dbc4fd88",
+    "sdk_sources/official/src/eval_client/main.py": "ca6ba652b6f123506370f1907b1d88060d83f56c9e91ce6e6930f63d9f2b71a8",
+    "sdk_sources/official/utils/pipeline_utils.py": "d5d8da29e6ca84ab04323a2f79130f930572785b4399634e06a42834ed4087ae",
+    "setup_eval_env_client.sh": "793cd4e0334ebe32a6ec360d12da0ba9b2d7dcde9f5b6746234c31e03a405d6d",
+    "setup_eval_policy_server.sh": "7e487e0917af8f4cb5fed27085886ddffc4a636d47b7ccdaf41781a7e565da96",
+    "simulator_entry.py": "a1633416e2eafc1af33f37a9be728cf960c5f9c21540f7612413e7e8cd200272",
+    "train.sh": "0b5598ab0ecbe525573431cf7d4868dbb60e502fa4903fc81db3e146cac915d1",
+    "training/README.md": "750332cee30c01c98cbee8d14b658bd71f4fe300227dd68fdc5921c7be48e3ad",
+    "training/__init__.py": "03f4b78f93ae31fa7380bf0370e276ee172109577cb8efc678050f67f3ce5086",
+    "training/config.yaml": "4127f8d981fae78e3ec5829b39b761c147b5f75eceb4ed5c9fc476cd6af6f0fd",
+    "training/convert_hdf5.py": "9854c05016ab598914e4d7473a453ae8c454618d580c58f804268cfb65b210b5",
+    "training/data.py": "53e5d6a7fb7d88ddff11a42b40f6f28abc95e6564f33c5e252639786478e4e91",
+    "training/data_utils.py": "d4d4c05aece8f6ba4f7b96ad809d73a422e8b0edf35898917838a15082ee3292",
+    "training/history_dropout.py": "3664ef70d4224f03c91eadc95ec0f1fa70455809d15c404bfad78e08ff59d10b",
+    "training/image_corrupt.py": "546619c218128b0b11344e05947e1439c57af56879b7e5039da7af0a87f31b27",
+    "training/lerobot_dataset.py": "be1bca2dbda4bbeab3af45102279cbf13d34ef436555a54670907a28f9d324bd",
+    "training/model.py": "5b6567449fa3a13e0b6abd7318c4e1420c02e543b06beeffec50f7593aff8357",
+    "training/prepare.py": "3f81d8d9ffe51e1c12ce092a97a2f9b58c9dc5bbc71e6fc0251019de6ade6ba4",
+    "training/requirements.txt": "65bbf3d6b031a50817c5fa5db1db868c6ab229db4dda7b68b483502d913e6f96",
+    "training/train.py": "ba1f7a2ba2a2cfeab1b477b8f97899bc3da8cf7a074adfcb50f9acaec2f5f03b",
+    "training/zero2.json": "17e2210caa03e069005c2319b6a0d77e60caf0e1e0d4c458595676ebec980157"
+  },
+  "sdk_compatibility": {
+    "official_revision": "f57e1633ffed59761bc8e568cfe7530c4b33381c",
+    "host_files": {
+      "src/eval_client/main.py": [
+        "ca6ba652b6f123506370f1907b1d88060d83f56c9e91ce6e6930f63d9f2b71a8"
+      ],
+      "src/eval_client/eval_env.py": [
+        "3ae75304d8a840ede2589441f987824f50b2a89cc2ef37f4d43ce0a8dbc4fd88"
+      ],
+      "utils/pipeline_utils.py": [
+        "d5d8da29e6ca84ab04323a2f79130f930572785b4399634e06a42834ed4087ae"
+      ],
+      "src/eval_client/ik_guard.py": [
+        null,
+        "f3e499e71b21d8e9281f1ac2b2ddcc152e7a2df1af4cb3bcc882c8a167a3bc46"
+      ]
+    },
+    "profiles": {
+      "local": {
+        "src/eval_client/main.py": {
+          "file": "sdk_sources/local/src/eval_client/main.py",
+          "sha256": "ca6ba652b6f123506370f1907b1d88060d83f56c9e91ce6e6930f63d9f2b71a8"
+        },
+        "src/eval_client/eval_env.py": {
+          "file": "sdk_sources/local/src/eval_client/eval_env.py",
+          "sha256": "08a49bafda13dc186993c36950fc1f81decfaf3837ab8395872b72e973687d0c"
+        },
+        "utils/pipeline_utils.py": {
+          "file": "sdk_sources/local/utils/pipeline_utils.py",
+          "sha256": "d5d8da29e6ca84ab04323a2f79130f930572785b4399634e06a42834ed4087ae"
+        },
+        "src/eval_client/ik_guard.py": {
+          "file": "sdk_sources/local/src/eval_client/ik_guard.py",
+          "sha256": "f3e499e71b21d8e9281f1ac2b2ddcc152e7a2df1af4cb3bcc882c8a167a3bc46"
+        }
+      },
+      "official": {
+        "src/eval_client/main.py": {
+          "file": "sdk_sources/official/src/eval_client/main.py",
+          "sha256": "ca6ba652b6f123506370f1907b1d88060d83f56c9e91ce6e6930f63d9f2b71a8"
+        },
+        "src/eval_client/eval_env.py": {
+          "file": "sdk_sources/official/src/eval_client/eval_env.py",
+          "sha256": "3ae75304d8a840ede2589441f987824f50b2a89cc2ef37f4d43ce0a8dbc4fd88"
+        },
+        "utils/pipeline_utils.py": {
+          "file": "sdk_sources/official/utils/pipeline_utils.py",
+          "sha256": "d5d8da29e6ca84ab04323a2f79130f930572785b4399634e06a42834ed4087ae"
+        }
+      }
+    },
+    "local_profile": "Audited SDK with IK protection only"
+  },
+  "checkpoint_release": {
+    "model_name": "Era0",
+    "repo_id": "roboterax/Era0-5B-RoboDojo",
+    "url": "https://huggingface.co/roboterax/Era0-5B-RoboDojo",
+    "revision": "27025bd718566fce2d3e6f9bedd8d32b3c46e84a",
+    "release_state": "published",
+    "layout": "flat",
+    "norm_filename": "norm_stats.pkl",
+    "norm_sha256": "f0d1a21fc63e778ef5d75799073a719470b507f96f3822a905b4195ed755b285",
+    "weights_filename": "model.safetensors",
+    "weights_size_bytes": 11885672542,
+    "weights_sha256": "5fbc5431a7efe08192b3ad2642bdc99930da9b3afc4e78031e587c32d93a8abb",
+    "revision_url": "https://huggingface.co/roboterax/Era0-5B-RoboDojo/tree/27025bd718566fce2d3e6f9bedd8d32b3c46e84a"
+  }
+}

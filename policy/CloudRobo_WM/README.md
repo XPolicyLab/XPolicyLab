@@ -63,10 +63,10 @@ The completed evaluation contains 50 tasks × 100 frozen trials per profile, wit
 | Equal-profile average | 8898 / 10000 | **88.98%** |
 
 
-Inference used the main BF16 checkpoint below, four denoising steps and 32-action replans. The evidence includes all 100 scored task executions and all 10,000 inputs/outcomes, simulator evaluation logs, policy event logs, native per-task results and a file integrity manifest.
-Separate WebSocket checks through [`eval.sh`](eval.sh) completed raw and encoded debug loops (10 episodes / 200 actions each), plus an official online `stack_bowls_two` simulator smoke test: clean/seen 1/1 in 313 actions, with expert checking enabled. All three checks exited with code 0, with no tracebacks. Full commands, logs and exit records are included in [`runtime_validation_20261112`](evidence/runtime_validation_20261112/).
+Inference used the main BF16 checkpoint below, four denoising steps and 32-action replans.
+Separate WebSocket checks through [`eval.sh`](eval.sh) completed raw and encoded debug loops (10 episodes / 200 actions each), plus an official online `stack_bowls_two` simulator smoke test: clean/seen 1/1 in 313 actions, with expert checking enabled. All three checks exited with code 0, with no tracebacks.
 
-Per-task results: [Markdown](results/evaluation_results.md), [JSON](results/evaluation_results.json). Evidence: [manifest](evidence/PUBLIC_LOG_MANIFEST.json), [archive](evidence/websocket_8898_full_logs.tar.gz), [SHA256](evidence/websocket_8898_full_logs.tar.gz.sha256).
+Per-task results: [Markdown](results/evaluation_results.md), [JSON](results/evaluation_results.json).
 
 
 ## Model Assets
