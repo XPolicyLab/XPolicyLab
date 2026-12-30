@@ -86,7 +86,8 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/claude_code_harness
   - `auth: api_key` launches with `--bare`, stripping hooks, plugins, `CLAUDE.md`, auto-memory, OAuth/keychain reads, and environment reminders. Ambient `CLAUDE_CODE_OAUTH_TOKEN` is cleared.
   - `auth: subscription` launches with `--setting-sources ""` (since `--bare` disables OAuth and `--safe-mode` disables `--mcp-config`), isolating user/project/local settings and `CLAUDE.md` inside private `HOME`/`CLAUDE_CONFIG_DIR` while keeping OAuth and the `robot` MCP server active. When using `auth_file`, the credentials file is **symlinked** (not copied) into the private `CLAUDE_CONFIG_DIR/.credentials.json` so token refreshes update the operator's own login file. Ambient `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, and `CLAUDE_CODE_SIMPLE` are cleared. Note that without `--bare`, Claude Code still prepends brief `<system-reminder>` environment/date notes to the initial user message.
 - **Secrets.** API keys and OAuth tokens are read only from environment variables or `auth_file` and are never written to command lines, setup files, or episode records.
-- **Compaction.** `auto_compact_tokens`, by default `200000` and at least `100000`, is passed as `--autocompact <tokens>`. `null` sets `DISABLE_AUTO_COMPACT=1`.
+- **Compaction.** `auto_compact_tokens`, by default `512000` and at least `100000`, is passed as `--autocompact <tokens>`. `null` sets `DISABLE_AUTO_COMPACT=1`.
+- **Output limit.** `max_output_tokens`, by default `128000`, is passed as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. For a model with a context window below 640,000 tokens, lower both values. See [Compaction](CONFIGURATION.md#compaction).
 
 ### A shell for calculations
 

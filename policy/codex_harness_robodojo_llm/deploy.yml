@@ -75,12 +75,12 @@ chat_timeout_s: 1800
 end_wait_s: 30
 # At how many tokens Codex has the model summarize the conversation and goes on with the summary alone.
 # Earlier images, documents and tool results are then gone from the conversation. Codex does not know
-# the context window of another vendor's model. If it is below 250000, set about 80 % of it. Null never
+# the context window of another vendor's model. If it is below 640000, set about 80 % of it. Null never
 # compacts, and a conversation that outgrows the window ends the turn.
-auto_compact_tokens: 200000
+auto_compact_tokens: 512000
 # When a model request fails for good, such as at a rate limit, how often Codex is asked to go
 # on, and the seconds before each time. The wait does not count toward time_limit_s.
-retries: 5
+retries: 20
 retry_wait_s: 30
 
 # Control steps and waypoints that one take_action call may have.
