@@ -71,7 +71,7 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/claude_code_harness
 
 ## Configuration
 
-[deploy.yml](deploy.yml) documents every setting. The evaluation client reads its local copy because it spawns Claude Code and holds the credentials; the policy server validates its copy before the simulator starts.
+[deploy.yml](deploy.yml) holds every setting with its value. [CONFIGURATION.md](CONFIGURATION.md) lists them all with the launch arguments, explains the defaults for effort, compaction, retries, sampling and time, and says what to report with a result. The evaluation client reads its local copy because it spawns Claude Code and holds the credentials; the policy server validates its copy before the simulator starts.
 
 ### Claude Code and model access
 
@@ -86,7 +86,8 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/claude_code_harness
   - `auth: api_key` launches with `--bare`, stripping hooks, plugins, `CLAUDE.md`, auto-memory, OAuth/keychain reads, and environment reminders. Ambient `CLAUDE_CODE_OAUTH_TOKEN` is cleared.
   - `auth: subscription` launches with `--setting-sources ""` (since `--bare` disables OAuth and `--safe-mode` disables `--mcp-config`), isolating user/project/local settings and `CLAUDE.md` inside private `HOME`/`CLAUDE_CONFIG_DIR` while keeping OAuth and the `robot` MCP server active. When using `auth_file`, the credentials file is **symlinked** (not copied) into the private `CLAUDE_CONFIG_DIR/.credentials.json` so token refreshes update the operator's own login file. Ambient `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, and `CLAUDE_CODE_SIMPLE` are cleared. Note that without `--bare`, Claude Code still prepends brief `<system-reminder>` environment/date notes to the initial user message.
 - **Secrets.** API keys and OAuth tokens are read only from environment variables or `auth_file` and are never written to command lines, setup files, or episode records.
-- **Compaction.** `auto_compact_tokens: null` sets `DISABLE_AUTO_COMPACT=1`. Setting an integer >= `100000` passes `--autocompact <tokens>`.
+- **Compaction.** `auto_compact_tokens`, by default `512000` and at least `100000`, is passed as `--autocompact <tokens>`. `null` sets `DISABLE_AUTO_COMPACT=1`.
+- **Output limit.** `max_output_tokens`, by default `128000`, is passed as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. For a model with a context window below 640,000 tokens, lower both values. See [Compaction](CONFIGURATION.md#compaction).
 
 ### A shell for calculations
 

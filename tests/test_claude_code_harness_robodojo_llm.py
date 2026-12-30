@@ -7,6 +7,7 @@ Code binary, or network is needed.
 
 import atexit
 from contextlib import redirect_stdout
+from dataclasses import fields
 import importlib.util
 import io
 import json
@@ -113,6 +114,7 @@ FAKE_CLAUDE = textwrap.dedent(
                 "HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
                 "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SIMPLE",
                 "DISABLE_AUTO_COMPACT", "NO_PROXY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
             )
         },
     })
@@ -175,12 +177,18 @@ FAKE_CLAUDE = textwrap.dedent(
             exit_code = step.get("exit_code", 1)
             break
 
+        if step.get("rollout_entries"):
+            with open(rollout, "a") as r:
+                for entry in step["rollout_entries"]:
+                    r.write((entry if isinstance(entry, str) else json.dumps(entry)) + "\\n")
+
         if step.get("sends"):
             for message in step["sends"]:
                 send(message)
             if step.get("stall"):
-                signal.signal(signal.SIGINT, signal.SIG_IGN)
-                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                if not step.get("allow_signals"):
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
                 time.sleep(60)
             continue
 
@@ -815,7 +823,6 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(started["env"]["ANTHROPIC_API_KEY"], "sk-ant-test-secret-value")
         self.assertEqual(started["env"]["ANTHROPIC_BASE_URL"], "https://api.example.test")
         self.assertIsNone(started["env"]["CLAUDE_CODE_OAUTH_TOKEN"])
-        self.assertEqual(started["env"]["DISABLE_AUTO_COMPACT"], "1")
         self.assertIn("127.0.0.1", started["env"]["NO_PROXY"])
         self.assertIn("localhost", started["env"]["NO_PROXY"])
         self.assertNotIn(os.environ["HOME"], (started["env"]["HOME"], started["env"]["CLAUDE_CONFIG_DIR"]))
@@ -1072,7 +1079,35 @@ class PolicyTests(unittest.TestCase):
             self.assertIn("timed out after 0.5 s", stderr)
             self.assertLess(time.monotonic() - started, 15)
 
-    def test_a_conversation_is_summarized_only_when_asked(self):
+        # Interrupting exec_argv (e.g. parent SIGTERM -> SystemExit) kills its child process group immediately.
+        pid_file = folder / "child.pid"
+        orig_join = shell._Output.join
+        raised = False
+
+        def abort_once(self_out, timeout=None):
+            nonlocal raised
+            if raised:
+                return orig_join(self_out, timeout=timeout)
+            raised = True
+            deadline = time.monotonic() + 5
+            while not pid_file.is_file() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            raise SystemExit(143)
+
+        with patch.object(shell._Output, "join", abort_once), self.assertRaises(SystemExit):
+            box.run_command(f"echo $$ > {shlex.quote(str(pid_file))}; exec sleep 60", timeout_s=30.0)
+        child_pid = int(pid_file.read_text().strip())
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.02)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid, 0)
+
+    def test_a_conversation_is_summarized_unless_switched_off(self):
         self.script({"tool": "get_obs", "compact": True}, FINISH)
         report = self.play(auto_compact_tokens=150_000)
         self.assertEqual(report["compactions"], 1)
@@ -1080,6 +1115,17 @@ class PolicyTests(unittest.TestCase):
         (started,) = self.log("started")
         self.assertEqual(started["autocompact"], "150000")
         self.assertIsNone(started["env"]["DISABLE_AUTO_COMPACT"])
+        self.script(FINISH)
+        self.play(auto_compact_tokens=None)
+        started = self.log("started")[-1]
+        self.assertEqual((started["autocompact"], started["env"]["DISABLE_AUTO_COMPACT"]), (None, "1"))
+
+    def test_the_output_limit_of_the_settings_goes_before_the_variable(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "50000"}):
+            for value, sent in ((64_000, "64000"), (None, "50000")):
+                self.script(FINISH)
+                self.play(max_output_tokens=value)
+                self.assertEqual(self.log("started")[-1]["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], sent)
 
     def test_only_the_models_own_time_counts(self):
         simulated = 0.0
@@ -1233,13 +1279,22 @@ class PolicyTests(unittest.TestCase):
             self.play(retries=2, retry_wait_s=0)
         self.assertEqual((self.report()["stop_reason"], self.report()["retries"]), ("refused", 0))
 
-        # Model not found and auth failures do not retry.
-        for fatal in ("not_found_error: model not found", "Not logged in · Please run /login"):
+        # Model not found and auth failures do not retry (including Claude Code's rewritten 404/400 messages).
+        for fatal in (
+            "not_found_error: model not found",
+            "There's an issue with the selected model (bad-model). It may not exist or you may not have access to it.",
+            "Not logged in · Please run /login",
+        ):
             with self.subTest(fatal=fatal):
                 self.script({"fail": fatal}, FINISH)
                 with self.assertRaisesRegex(ClaudeFailed, re.escape(fatal.split(":")[0])):
                     self.play(retries=2, retry_wait_s=0)
                 self.assertEqual(self.report()["retries"], 0)
+
+        self.script({"fail": "API Error: 400 bad parameter"}, FINISH)
+        with self.assertRaisesRegex(ClaudeFailed, "API Error: 400"):
+            self.play(retries=2, retry_wait_s=0)
+        self.assertEqual((self.report()["stop_reason"], self.report()["retries"]), ("refused", 0))
 
     def test_time_limit_during_retry_vs_during_answer(self):
         self.script({"sends": [RETRYING], "stall": True})
@@ -1255,6 +1310,197 @@ class PolicyTests(unittest.TestCase):
         })
         self.assertEqual(self.play(time_limit_s=1.5, end_wait_s=0.5)["stop_reason"], "time_limit")
 
+    def test_tokens_are_read_from_rollout_when_time_limit_cuts_turn_short(self):
+        # Reproduce Kimi-style zero placeholder usage in stream-json stdout while Claude Code's
+        # session rollout JSONL holds the merged per-message usage (with duplicate message.id
+        # blocks, a synthetic error row, a cost-state row, and a truncated final line on kill).
+        zero_usage = {
+            "input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 0,
+        }
+        msg1_usage = {
+            "input_tokens": 1200,
+            "cache_creation_input_tokens": 300,
+            "cache_read_input_tokens": 500,
+            "output_tokens": 88,
+            "output_tokens_details": {"thinking_tokens": 25},
+        }
+        msg2_usage = {
+            "input_tokens": 400,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 1800,
+            "output_tokens": 42,
+            "output_tokens_details": {"thinking_tokens": 10},
+        }
+        self.script({
+            "rollout_entries": [
+                {"type": "assistant", "message": {"id": "msg_1", "model": "kimi-k2.5", "usage": msg1_usage}},
+                {"type": "assistant", "message": {"id": "msg_1", "model": "kimi-k2.5", "usage": msg1_usage}},
+                {"type": "assistant", "message": {"id": "msg_2", "model": "kimi-k2.5", "usage": msg2_usage}},
+                {"type": "assistant", "message": {"id": "msg_syn", "model": "<synthetic>", "usage": zero_usage}},
+                {"type": "cost-state", "sessionId": "sess-1", "totalCostUSD": 0.042},
+                '{"type": "assistant", "truncated',
+            ],
+            "sends": [
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg_1",
+                        "model": "kimi-k2.5",
+                        "content": [{"type": "text", "text": "Working."}],
+                        "usage": zero_usage,
+                    },
+                },
+            ],
+            "stall": True,
+        })
+        report = self.play(time_limit_s=1.5, end_wait_s=0.5)
+        self.assertEqual(report["stop_reason"], "time_limit")
+        self.assertEqual(
+            report["tokens"],
+            {
+                "input_tokens": 1600,
+                "cache_creation_input_tokens": 300,
+                "cache_read_input_tokens": 2300,
+                "output_tokens": 130,
+                "thinking_tokens": 35,
+                "total_tokens": 4330,
+            },
+        )
+        self.assertEqual(report["total_cost_usd"], 0.042)
+
+    def test_auth_failure_in_api_retry_stops_immediately(self):
+        auth_retry_1 = {
+            "type": "system",
+            "subtype": "api_retry",
+            "attempt": 1,
+            "max_retries": 10,
+            "retry_delay_ms": 515,
+            "error_status": 401,
+            "error": "authentication_failed",
+        }
+        auth_retry_2 = {**auth_retry_1, "attempt": 2}
+
+        # Static API key fails immediately on attempt 1 without waiting for Claude Code's ~3 min retry loop.
+        self.script({"sends": [auth_retry_1], "stall": True, "allow_signals": True})
+        started = time.monotonic()
+        with self.assertRaisesRegex(ClaudeFailed, "HTTP 401: authentication_failed"):
+            self.play(retries=3, retry_wait_s=10, time_limit_s=60, end_wait_s=1.0)
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(self.report()["retries"], 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.log("started")[-1]["pid"], 0)
+
+        # Subscription mode allows attempt 1 to refresh an expired OAuth token, then fails fast on attempt 2.
+        self.script({"sends": [auth_retry_1]}, FINISH)
+        ok_report = self.play(auth="subscription", auth_file=str(self.login), api_base=None)
+        self.assertEqual(ok_report["stop_reason"], "episode_ended")
+
+        self.script({"sends": [auth_retry_1, auth_retry_2], "stall": True, "allow_signals": True})
+        started = time.monotonic()
+        with self.assertRaisesRegex(ClaudeFailed, "HTTP 401: authentication_failed"):
+            self.play(
+                auth="subscription",
+                auth_file=str(self.login),
+                api_base=None,
+                retries=3,
+                retry_wait_s=10,
+                time_limit_s=60,
+                end_wait_s=1.0,
+            )
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(self.report()["retries"], 0)
+
+    def _spawn_stalling_parent(self, runner_script: Path) -> tuple[subprocess.Popen, int]:
+        self.script({
+            "sends": [
+                {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "Busy."}]}},
+            ],
+            "stall": True,
+            "allow_signals": True,
+        })
+        rec_dir = self.work / "kill-record"
+        rec_dir.mkdir(exist_ok=True)
+        cfg_json = json.dumps(config(
+            claude_bin=str(self.claude),
+            auth="api_key",
+            api_key_env="TEST_ANTHROPIC_KEY",
+            api_base="https://api.example.test",
+            shell=False,
+            time_limit_s=60,
+            end_wait_s=1.0,
+            step_limit_scale=1,
+        ))
+        runner_script.write_text(textwrap.dedent(f"""
+            import json
+            from pathlib import Path
+            from types import SimpleNamespace
+            from XPolicyLab.policy.claude_code_harness_robodojo_llm import claude_runner
+            from XPolicyLab.policy.claude_code_harness_robodojo_llm.settings import Settings
+
+            cfg = json.loads({cfg_json!r})
+            s = Settings.from_deployment(cfg)
+            auth = claude_runner.resolve_auth(s)
+            tools = SimpleNamespace(specs=[], ended=False, scratch=None, call=lambda *a: ({{}}, {{}}))
+            claude_runner.run_turn(tools, "wait", s, auth=auth, instructions="test", record=Path({str(rec_dir)!r}))
+        """))
+        repo_root = str(POLICY.parents[1])
+        repo_parent = str(POLICY.parents[2])
+        env = {**os.environ, "PYTHONPATH": f"{repo_root}{os.pathsep}{repo_parent}"}
+        parent = subprocess.Popen([sys.executable, str(runner_script)], env=env)
+        self.addCleanup(lambda: (parent.kill(), parent.wait()) if parent.poll() is None else None)
+        deadline = time.monotonic() + 15
+        claude_pid = None
+        log_path = self.work / "claude.jsonl"
+        while time.monotonic() < deadline:
+            if log_path.is_file():
+                for line in log_path.read_text().splitlines():
+                    entry = json.loads(line)
+                    if entry["kind"] == "started":
+                        claude_pid = entry["value"]["pid"]
+                if claude_pid is not None:
+                    break
+            time.sleep(0.05)
+        self.assertIsNotNone(claude_pid, "fake claude did not start in time")
+        return parent, claude_pid
+
+    def test_parent_sigterm_kills_claude_process_group(self):
+        parent, claude_pid = self._spawn_stalling_parent(self.work / "parent_sigterm.py")
+        parent.terminate()
+        rc = parent.wait(timeout=10)
+        self.assertNotEqual(rc, 0)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(claude_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(claude_pid, 0)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux PR_SET_PDEATHSIG")
+    def test_linux_pdeathsig_kills_claude_when_parent_sigkilled(self):
+        parent, claude_pid = self._spawn_stalling_parent(self.work / "parent_sigkill.py")
+        parent.kill()
+        parent.wait(timeout=5)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(claude_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(claude_pid, 0)
+
+    def test_the_configuration_guide_lists_every_setting_with_its_default(self):
+        rows = re.findall(r"^\| `(\w+)` \| `([^`]*)` \|", (POLICY / "CONFIGURATION.md").read_text(), re.M)
+        listed = {name: yaml.safe_load(default) for name, default in rows}
+        self.assertEqual(listed, {item.name: config()[item.name] for item in fields(Settings)})
+
     def test_settings_validation(self):
         cases = [
             ({"auth": "token"}, ValueError, "auth must be subscription or api_key"),
@@ -1264,6 +1510,7 @@ class PolicyTests(unittest.TestCase):
             ({"api_base": "ftp://models.example"}, ValueError, "http\\(s\\) URL"),
             ({"auth": "api_key", "api_key_env": ""}, ValueError, "auth api_key needs an api_key_env"),
             ({"auto_compact_tokens": 50_000}, ValueError, "at least 100000"),
+            ({"max_output_tokens": 0}, ValueError, "max_output_tokens must be at least 1"),
             ({"eval_batch": True}, ValueError, "eval_batch: false"),
             ({"shell_python": None}, ValueError, "shell_python must be a path"),
             ({"shell_folder_mb": 0}, ValueError, "shell_folder_mb, view_image_pixels must be finite and positive"),

@@ -25,13 +25,30 @@ policy_server_ip="localhost"
 
 additional_info="ckpt_name=${ckpt_name},action_type=${action_type}"
 
+kill_tree() {
+    local root=$1
+    local child
+    for child in $(pgrep -P "${root}" 2>/dev/null || true); do
+        kill_tree "${child}"
+    done
+    kill "${root}" 2>/dev/null || true
+}
+
 cleanup() {
+    if [[ -n "${CLIENT_PID:-}" ]]; then
+        echo "[MAIN] kill client ${CLIENT_PID}"
+        kill_tree "${CLIENT_PID}"
+        CLIENT_PID=""
+    fi
     if [[ -n "${SERVER_PID:-}" ]]; then
         echo "[MAIN] kill server ${SERVER_PID}"
         kill "${SERVER_PID}" 2>/dev/null || true
+        SERVER_PID=""
     fi
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 echo "[MAIN] start server, policy_server_port=${policy_server_port}"
 
@@ -63,6 +80,10 @@ bash "${CLIENT_SCRIPT}" \
     "${eval_env_conda_env}" \
     "${additional_info}" \
     "${policy_server_port}" \
-    "${policy_server_ip}"
+    "${policy_server_ip}" &
+
+CLIENT_PID=$!
+wait "${CLIENT_PID}"
+CLIENT_PID=""
 
 echo "[MAIN] eval finished"

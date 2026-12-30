@@ -70,7 +70,7 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/codex_harness_robod
 
 ## Configuration
 
-[deploy.yml](deploy.yml) holds every setting with its value and an explanation. The evaluation client uses the copy on its own machine, because it runs Codex and holds the access to the model. In a split-machine deployment, edit it there. The policy server checks its copy and refuses a value of the wrong type or range before the simulator starts. The login, the key, the Codex executable and its settings file are checked when an episode starts, and so is the effort for one of Codex's own models with `api_format: responses`.
+[deploy.yml](deploy.yml) holds every setting with its value. [CONFIGURATION.md](CONFIGURATION.md) lists them all with the launch arguments, explains the defaults for effort, compaction, retries, sampling and time, and says what to report with a result. The evaluation client uses the copy on its own machine, because it runs Codex and holds the access to the model. In a split-machine deployment, edit it there. The policy server checks its copy and refuses a value of the wrong type or range before the simulator starts. The login, the key, the Codex executable and its settings file are checked when an episode starts, and so is the effort for one of Codex's own models with `api_format: responses`.
 
 ### Codex and model access
 
@@ -93,7 +93,7 @@ bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/codex_harness_robod
 
 ```yaml
 model: <the model's name at that API>
-effort: null              # or a level that the model has
+effort: high              # the highest level that the API has, or null for its default
 auth: api_key
 api_base: https://generativelanguage.googleapis.com/v1beta/openai
 api_format: chat
@@ -102,13 +102,13 @@ api_key_env: GEMINI_API_KEY
 
 Codex itself speaks only the Responses API. For `chat`, [chat_api.py](chat_api.py) converts its requests and the answers inside the evaluation client, on a local port that is open during the episode. Images follow the tool results in a user message, because a tool message can only hold text. Fields that a vendor adds to its tool calls, such as Gemini's thought signatures, are sent back unchanged. Answers are not streamed, so a model that only streams cannot be used with `chat`, and one answer may take `chat_timeout_s` at most.
 
-**Long conversations.** By default nothing is cut, and a conversation that outgrows the model's context window ends the turn. For a model with a small window, set `auto_compact_tokens` in `deploy.yml`. When a request reaches that many tokens, Codex has the model write a summary and goes on with the task and the summary alone, so earlier images and documents are gone. The request for the summary and the sentence before it are Codex's own texts. `compact_prompt` in [codex_config.toml](codex_config.toml) replaces the first one. `report.json` counts the `compactions`.
+**Long conversations.** When a request reaches `auto_compact_tokens`, by default 512,000, Codex has the model write a summary and goes on with the task and the summary alone, so earlier images and documents are gone. Lower the value for a model with a context window below 640,000 tokens. With `null` nothing is cut, and a conversation that outgrows the window ends the turn. The request for the summary and the sentence before it are Codex's own texts. `compact_prompt` in [codex_config.toml](codex_config.toml) replaces the first one. `report.json` counts the `compactions`.
 
 `model` overrides the third argument of `eval.sh`, which is then only a label. It is needed for names with a slash or a colon, because RoboDojo puts the argument into the path of the results. The name is not checked. If the API does not know it, the first request fails and the evaluation stops without a score.
 
 The key is only read from the environment. It is in no command line, file or record, and an `api_base` with a login or a query is refused. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. Settings for the whole machine in `/etc/codex` still do. [codex_config.toml](codex_config.toml) switches off Codex's web search and other tools, the plugins of the login's account and usage reports. `shell` in `deploy.yml` alone decides whether the model has Codex's shell.
 
-**What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), its tools, the task and the tool results. With `shell: true`, a note about it (`SHELL` in the same file), Codex's descriptions of its two shell tools and the time after each command are added, and Codex says which commands still run in the background. The task is RoboDojo's `instruction` followed by its `detailed_instruction`. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is its automatic compaction unless you set `auto_compact_tokens`. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
+**What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), its tools, the task and the tool results. With `shell: true`, a note about it (`SHELL` in the same file), Codex's descriptions of its two shell tools and the time after each command are added, and Codex says which commands still run in the background. The task is RoboDojo's `instruction` followed by its `detailed_instruction`. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is its automatic compaction with `auto_compact_tokens: null`. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
 
 ### A shell for calculations
 

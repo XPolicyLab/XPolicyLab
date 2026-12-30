@@ -220,21 +220,29 @@ class SandboxedShell:
         )
         deadline = time.monotonic() + max(timeout_s, 0.1)
         stdout, stderr = _Output(proc.stdout), _Output(proc.stderr)
-        for output in (stdout, stderr):
-            output.join(max(deadline - time.monotonic(), 0))
         try:
-            proc.wait(max(deadline - time.monotonic(), 0.1))
-            finished = not (stdout.is_alive() or stderr.is_alive())
-        except subprocess.TimeoutExpired:
-            finished = False
-        if finished:
-            return {"exitCode": proc.returncode, "stdout": stdout.text(), "stderr": stderr.text()}
-        _kill_group(proc)
-        proc.wait()
-        for output in (stdout, stderr):
-            output.join()
-        note = f"Command timed out after {timeout_s:.1f} s."
-        return {"exitCode": -1, "stdout": stdout.text(), "stderr": f"{stderr.text()}\n{note}".lstrip()}
+            for output in (stdout, stderr):
+                output.join(max(deadline - time.monotonic(), 0))
+            try:
+                proc.wait(max(deadline - time.monotonic(), 0.1))
+                finished = not (stdout.is_alive() or stderr.is_alive())
+            except subprocess.TimeoutExpired:
+                finished = False
+            if finished:
+                return {"exitCode": proc.returncode, "stdout": stdout.text(), "stderr": stderr.text()}
+            _kill_group(proc)
+            proc.wait()
+            for output in (stdout, stderr):
+                output.join()
+            note = f"Command timed out after {timeout_s:.1f} s."
+            return {"exitCode": -1, "stdout": stdout.text(), "stderr": f"{stderr.text()}\n{note}".lstrip()}
+        except BaseException:
+            if proc.poll() is None:
+                _kill_group(proc)
+                proc.wait()
+            for output in (stdout, stderr):
+                output.join(timeout=1.0)
+            raise
 
     def run_command(self, command: str, timeout_s: float) -> dict[str, Any]:
         """Execute a ``/bin/sh -c`` command inside the sandbox. One that cannot start is the model's mistake."""

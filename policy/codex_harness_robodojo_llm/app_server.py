@@ -263,9 +263,9 @@ def _private_codex(
     is rewritten so that Codex offers the dynamic tools directly rather than
     through its JavaScript tool, and leaves out the tools that it enables per
     model: sub-agents, patches, tool search, messages to the user and a clock.
-    Without a context window in the entry Codex never replaces the conversation
-    by a summary, for which it would add prompts of its own. A conversation that
-    outgrows the model then ends the turn.
+    Without a context window in the entry only ``settings.auto_compact_tokens``
+    decides when Codex replaces the conversation by a summary, for which it adds
+    prompts of its own.
 
     The model's name is not checked. One that Codex does not list, such as
     another vendor's behind ``api_base``, gets an entry of its own, and so does
