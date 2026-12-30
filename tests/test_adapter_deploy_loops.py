@@ -18,8 +18,8 @@ POLICIES = Path(__file__).resolve().parents[1] / "policy"
 
 # These use agent RPCs, a separate runtime, or checkpoint-specific action/history formats.
 CUSTOM_LOOPS = {
-    "claude_code_harness_robodojo_llm", "codex_harness_robodojo_llm", "GPT_6_Astra_Direct_EEF", "JoyAI_VL",
-    "ME_Brain_1", "Mem_0", "Mibot_RUA", "PhysicalRSI", "WallX", "Meituan_Robotics_0", "HexaShell_1_5",
+    "claude_code_harness_robodojo_llm", "codex_harness_robodojo_llm", "Galbot_RUA", "GPT_6_Astra_Direct_EEF",
+    "HexaShell_1_5", "JoyAI_VL", "ME_Brain_1", "Mem_0", "Mibot_RUA", "PhysicalRSI", "WallX", "Meituan_Robotics_0",
 }
 SINGLE_ONLY = {
     "CloudRobo_WM", "LingBot_VA", "ME_Dex_1_0", "Q0_Preview", "VPP2",
@@ -337,6 +337,28 @@ class AdapterDeployTests(unittest.TestCase):
         joy["eval_one_episode"](env, client)
         self.assertEqual(env.steps, [])
         self.assertEqual(client.calls, ["reset", "update_obs", "get_action", "get_action", "trial_end"])
+
+        galbot_env = Environment()
+        galbot_obs = {
+            "extra_info": {"detailed_instruction": "Stack the bowls."},
+            "vision": {name: {"color": np.zeros((2, 2, 3), np.uint8)}
+                       for name in ("cam_head", "cam_left_wrist", "cam_right_wrist")},
+            "state": {
+                "left_arm_joint_state": np.zeros(6, np.float32),
+                "left_ee_joint_state": np.zeros(1, np.float32),
+                "right_arm_joint_state": np.zeros(6, np.float32),
+                "right_ee_joint_state": np.zeros(1, np.float32),
+            },
+        }
+        galbot_env.get_obs = lambda env_idx=0: galbot_obs
+        galbot = runpy.run_path(str(POLICIES / "Galbot_RUA/deploy.py"))
+        galbot_client = Client([{"galbot_rua_runtime": "wait"}], [])
+        galbot["eval_one_episode"](galbot_env, galbot_client)
+        self.assertEqual(galbot_env.steps, [])
+        self.assertEqual(
+            galbot_client.calls,
+            ["reset", "update_obs", "get_action", "get_action", "trial_end"],
+        )
 
         mem = runpy.run_path(str(POLICIES / "Mem_0/deploy.py"))
         action = {"step": 1}

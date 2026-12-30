@@ -72,14 +72,20 @@ time_limit_s: 5400
 end_wait_s: 30
 # Auto-compact token window size (`--autocompact <tokens>`, at least 100000). Shortly before the
 # conversation reaches this limit, the model summarizes it and continues with only the summary. Earlier
-# images, documents, and tool results are dropped from the conversation. Claude Code assumes a large
-# context window for unknown models, so do not set this above the model's actual window. Null sets
-# DISABLE_AUTO_COMPACT=1, and a conversation that outgrows the window ends the turn.
-auto_compact_tokens: 200000
+# images, documents, and tool results are dropped from the conversation. Claude Code assumes a context
+# window of 1000000 tokens for unknown models. If the model's window is below 640000, lower this and
+# max_output_tokens until their sum fits within it. Null sets DISABLE_AUTO_COMPACT=1. A conversation
+# that exceeds the window ends the turn.
+auto_compact_tokens: 512000
+# Maximum tokens per response, including thinking (CLAUDE_CODE_MAX_OUTPUT_TOKENS). Longer responses are
+# truncated, and Claude Code asks the model to continue. 128000 is the highest value Claude Code sends. An
+# API with a lower limit may reject the first request. If that happens, set this to the API's limit. Null
+# leaves the value to Claude Code, which uses 32000 for unknown models.
+max_output_tokens: 128000
 # When a model request fails with a transient error (e.g. rate limit or network error), how often
 # Claude Code is resumed on the same session, and the seconds before each try. The wait does not count
 # toward time_limit_s.
-retries: 5
+retries: 20
 retry_wait_s: 30
 
 # Control steps and waypoints that one take_action call may have.

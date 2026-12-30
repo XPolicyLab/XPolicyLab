@@ -40,6 +40,7 @@ class Settings:
     time_limit_s: float
     end_wait_s: float
     auto_compact_tokens: int | None
+    max_output_tokens: int | None
     retries: int
     retry_wait_s: float
     max_steps_per_call: int
@@ -94,6 +95,8 @@ class Settings:
             raise ValueError("claude_bin must name the Claude Code executable")
         if self.auto_compact_tokens is not None and self.auto_compact_tokens < 100_000:
             raise ValueError("auto_compact_tokens must be at least 100000, or null")
+        if self.max_output_tokens is not None and self.max_output_tokens < 1:
+            raise ValueError("max_output_tokens must be at least 1, or null")
         if min(self.shell_cpus, self.max_steps_per_call, self.max_waypoints) < 1:
             raise ValueError("shell_cpus, max_steps_per_call and max_waypoints must be at least 1")
         if not 1 <= self.jpeg_quality <= 100:

@@ -47,7 +47,7 @@ Keep these the same for all models that you compare.
 | Setting | Default | Meaning | When to change it |
 | --- | --- | --- | --- |
 | `effort` | `max` | How much the model thinks. | If the API has no `max`. See [Effort](#effort). |
-| `auto_compact_tokens` | `200000` | Token threshold for replacing the conversation with a summary. | If the model's context window is below 250,000 tokens. See [Compaction](#compaction). |
+| `auto_compact_tokens` | `512000` | Token threshold for replacing the conversation with a summary. | If the model's context window is below 640,000 tokens. See [Compaction](#compaction). |
 | `time_limit_s` | `5400` | The model's own time per episode, in seconds. See [Time](#time). | To follow the rules of a benchmark. |
 | `step_limit_scale` | `2` | The factor on RoboDojo's step limits. | Set it to `1` if your RoboDojo does not read this setting. |
 | `shell` | `true` | Gives the model a sandboxed shell for calculations. | If the machine cannot run the sandbox. |
@@ -68,7 +68,7 @@ These do not change what the model can do in an episode that runs without failur
 
 | Setting | Default | Meaning | When to change it |
 | --- | --- | --- | --- |
-| `retries` | `5` | How many times to resume Codex after it gives up on a model request. | Raise it for an unstable API. See [Unstable APIs](#unstable-apis). |
+| `retries` | `20` | How many times to resume Codex after it gives up on a model request. | Raise it if API instability still causes episodes to fail. See [Unstable APIs](#unstable-apis). |
 | `retry_wait_s` | `30` | Seconds to wait before each of these attempts. | Raise it for an API with strict rate limits. |
 | `chat_timeout_s` | `1800` | The seconds that one answer may take with `api_format: chat`. | Raise it if the model thinks longer than that in one answer. |
 | `end_wait_s` | `30` | The seconds that Codex gets to exit after the episode. | |
@@ -89,16 +89,16 @@ Everything meant to help the model with a task is enabled by default: the shell 
 
 ### Compaction
 
-**Automatic compaction is enabled.** When a request reaches `auto_compact_tokens`, Codex asks the model to summarize the conversation and continues with only the task and the summary. Without compaction, a conversation that exceeds the context window ends the turn, and the robot holds still for the rest of the episode. This can happen in long episodes at high effort.
+**Automatic compaction is enabled.** When a request reaches `auto_compact_tokens`, Codex asks the model to summarize the conversation and continues with only the task and the summary. Without compaction, a conversation that exceeds the context window ends the turn, and the robot stays still for the rest of the episode. This can happen in long episodes at high effort or when `auto_compact_tokens` is too high for the model.
 
 The summary contains no images, and exact numbers can be lost. The model can still call `get_doc` and `get_robot_description` again, and with `shell_image_history: true` it can still find earlier images and states in its folder.
 
-The default is the same for every model because Codex does not know the context window of other vendors' models:
+The default suits models with a context window of about 1,000,000 tokens, such as [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra). Codex does not know the context window of other vendors' models, so look it up before a run:
 
 | Context window of the model | `auto_compact_tokens` |
 | --- | --- |
-| 250,000 tokens or more | Keep `200000`. A higher value, up to about 80% of the window, retains more of the conversation but makes each request more expensive. |
-| Less | About 80% of the window, such as `100000` for 128,000 tokens. |
+| 640,000 tokens or more | Keep `512000`. A lower value makes requests cheaper but keeps less of the conversation. OpenAI, for example, charges higher rates for requests above 272,000 input tokens. |
+| Less | About 80% of the window, such as `200000` for 256,000 tokens. |
 
 `null` switches compaction off. `report.json` counts the `compactions` of each episode.
 
@@ -116,7 +116,7 @@ Other vendors use different levels, and Codex passes the value through unchecked
 2. If Codex gives up, the policy waits `retry_wait_s` and resumes the same conversation, up to `retries` times per episode.
 3. After that, the evaluation stops without scoring the episode. Running the same command with the same `ROBODOJO_RUN_ID` plays it again.
 
-Waits in step 2 do not count toward `time_limit_s`. Time spent in step 1 does, so frequent short failures use up some of the model's time. The `retries` limit applies to the whole episode and does not reset after a success. For an unstable API, set a higher value, such as `20`. This gives the model no extra time. An invalid key also consumes these retries, so the evaluation reports it only after all waits finish.
+Waits in step 2 do not count toward `time_limit_s`. Time spent in step 1 does, so frequent short failures use up some of the model's time. The `retries` limit applies to the whole episode and does not reset after a success. The default is high because some APIs fail often. Retries do not give the model extra time. An invalid key also consumes these retries, so with the defaults, the evaluation takes more than ten minutes to report it.
 
 `retries` and `agent_time_s` in `report.json` show how much an episode was affected.
 

@@ -1,0 +1,29 @@
+Galbot-RUA
+Copyright 2026 Galbot-RUA Contributors
+
+This product includes software licensed under the Apache License, Version 2.0.
+See LICENSE and licenses/Apache-2.0.txt for the full license text.
+
+Third-Party Components and Attributions:
+
+- XPolicyLab launch and adapter templates:
+  Adapted from XPolicyLab (https://github.com/XPolicyLab/XPolicyLab),
+  licensed under the Apache License, Version 2.0. See licenses/XPolicyLab.txt.
+
+- RoboDojo ARX-X5 kinematic chain parameters:
+  The six joint definitions for the ARX-X5 arm are derived from RoboDojo's
+  public X5A robot description (https://github.com/RoboDojo-Benchmark/RoboDojo).
+  No 3D meshes or simulation scene assets are bundled. See licenses/RoboDojo.txt.
+
+- SAM 3.1 (facebook/sam3.1):
+  Distributed separately by Meta under its own license terms and downloaded
+  at setup time via policy/Galbot_RUA/download_assets.sh.
+
+- Upstream Apache-2.0 runtime foundations:
+  Portions of the robot control, visual geometry, and runtime abstractions
+  were adapted from open-source Apache-2.0 projects, including PyRUA-Lean
+  (https://github.com/DAGroup-PKU/PyRUA-Lean, arXiv:2610.01939, Copyright 2026
+  PyRUA-Lean Contributors) and RPent (https://github.com/RLinf/RPent,
+  arXiv:2607.08448, Copyright 2026 The RPent Authors), and modified for
+  Galbot-RUA's observation bridge, sandboxed cell worker, and general skill
+  library.
