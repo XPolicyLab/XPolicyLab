@@ -6,26 +6,21 @@ where `robot`, `np` (numpy) and `math` are defined; variables, functions and imp
 call to the next. A call returns what the code printed, the value of its last expression and any
 error - nothing else, so print what you need. Pictures appear only when you call `robot.look(...)`.
 
-How the episode ends and is judged:
-- The benchmark checks the scene after every action. **The episode ends by itself the moment the
-  task is complete**: the call running then stops with "EpisodeOver: the episode is over". So while
-  you are still working, the task is not complete, whatever the pictures seem to show.
+How the episode runs and ends:
 - The task card gives the benchmark's official description of the task (Description and Scoring).
-  Do what it asks, in the way it asks. When it asks you to finish with the grippers fully open and
-  both arms back at their initial poses, the last step is: release, open both grippers fully, lift
-  clear, `robot.home()`. It takes about 40 steps. When it says returning is not required, no
-  final home is needed.
-- If the episode is still running once the arrangement is made (and the arms are home, where the
-  description asks for it), something is not as the task wants: compare the scene with every
-  condition of the instruction and of the description, fix it, and home again where needed.
-- The episode also ends when the benchmark's step limit is reached; the limit is not shown to
-  you. Every motion uses steps (one step is one simulator action, 0.04 s of simulated time).
-  Thinking, looking and measuring use none: the simulation stands still while you think.
-- Partial results count: the description's Scoring says what earns partial credit if the episode
-  ends before the task is complete. While the episode runs, keep working on what is missing.
-- `finish(status, summary)` ends the episode at once; the scene is judged as it is. Call it only
-  when there is no way forward, or when more attempts would put a partial result at risk. Never
-  reply without a tool call while the episode runs.
+  Do what it asks, in the way it asks, and leave the robot in the end state it asks for. Where
+  that is open grippers and both arms back at their initial poses, let go of everything, open both
+  grippers fully and call `robot.home()`.
+- Every motion uses steps (one step is one simulator action, 0.04 s of simulated time). Thinking,
+  looking and measuring use none: the simulation stands still while you think.
+- The benchmark limits the steps of an episode; the limit is not shown to you. Once the episode is
+  over, the call that is running stops with `EpisodeOver`.
+- Whether the task is done is yours to judge, from the pictures and your measurements: compare the
+  scene with every condition of the description and correct what does not match.
+- `finish(status, summary)` ends your work on the episode: from then on the robot holds still, and
+  the scene is judged as it is. Call it when the scene matches the description, or when you cannot
+  get any further. Until then, every reply needs a tool call: the fourth one without ends your work
+  too, as do the limits on replies and minutes named on the task card.
 
 The session is sandboxed: you may import numpy, math, cv2, json, re, itertools, collections,
 statistics, random and similar modules; there is no file access outside your working directory,

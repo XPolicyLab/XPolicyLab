@@ -7,22 +7,23 @@ Motion - uses steps; each call returns when the motion is done:
 
 | call | what it does | returns |
 |---|---|---|
-| `robot.goto(arm, xyz, pitch=, yaw=, roll=, grip=, path='auto')` | moves the grasp point to `xyz` with those angles (`path`: 'auto' a straight line, else a joint swing close to it; 'line'; 'swing' any curve); `grip` ('open', 'close' or 0..1) starts as the move starts: open on the approach with it, but let go of a held object with `gripper` once there | Move |
+| `robot.goto(arm, xyz, pitch=, yaw=, roll=, grip=, path='auto')` | moves the grasp point to `xyz` with those angles; `path`: 'line' goes straight, 'swing' turns the joints straight to the pose (the grasp point moves on a curve), 'auto' goes straight and, where there is no straight line, swings; `grip` ('open', 'close' or 0..1) starts as the move starts | Move |
 | `robot.goto(arm, by=(dx, dy, dz))` | moves relative to where it is (with `xyz` too: relative to `xyz`) | Move |
-| `robot.goto(..., dry_run=True)` | only checks: reachable or not, path, steps, and whether it comes next to the other arm or goes into a measured Thing; nothing moves. `dry_run=` the result of an earlier dry run checks from where that one leaves the robot, as though it had run | Move |
-| `robot.goto(..., contact=True)` | for a press, push or insertion meant to meet resistance: it is not stopped early and raises neither `Blocked` nor `Dropped` | Move |
-| `robot.goto(..., gentle=True)` | no faster middle on long moves, for loads that slip or swing when moved fast (tall, top-heavy, hanging or loosely held); a 25 cm carry takes about 4 steps more - the default is faster | Move |
+| `robot.goto(..., dry_run=True)` | only checks: reachable or not, path and steps; nothing moves. `dry_run=` the result of an earlier dry run checks from where that one leaves the robot, as though it had run | Move |
 | `robot.gripper(arm, opening)` | 'open', 'close' or 0..1 (1 = 8.9 cm between the pads) | Grip |
 | `robot.gripper(arm, opening, dry_run=True)` | only plans it (`dry_run=` an earlier dry run: from where that one leaves the robot); after a planned close, the dry runs that go on from it carry what it is to catch; nothing moves | Grip |
-| `robot.home(arm='both')` | lifts (if low) and swings back to the start pose; grippers unchanged | Homing |
+| `robot.home(arm='both')` | swings back to the start pose, both arms at once, after a straight lift of up to 6 cm when low; grippers unchanged; never refused | Homing |
 | `robot.wait(n)` | holds everything still for n steps (n <= 200) | Waited |
+
+`goto` checks that the arm reaches the pose and that its way there is clear of the table. It does not look
+at objects or at the other arm. `home` says in a note when its way was not clear of the table.
 
 Seeing and measuring - no steps used:
 
 | call | what it does | returns |
 |---|---|---|
 | `robot.look(cams='head', grid=, marks=, masks=, crop=, zoom=, tile=)` | attaches the current picture(s) to this call's result (see section 4) | Picture |
-| `robot.find(cam, 'red cup')` | outlines every instance the words describe, best first | list of Mask |
+| `robot.find(cam, 'red cup')` | outlines what the words describe, best first, at most 8 | list of Mask |
 | `robot.find(cam, at=(x, y))` | outlines the object under that pixel | list of Mask |
 | `robot.find(cam, points=[(x, y), ...], labels=[1, 0, ...])`, `box=(x0, y0, x1, y1)` | outline from several points (1 = on the object, 0 = not on it) or a box | list of Mask |
 | `robot.measure(target)` | 3-D position, top, size and grasp angle of one object; `target` is words, a Mask, `(cam, (x, y))`, or a Thing measured before | Thing |
@@ -39,24 +40,27 @@ Reading - no steps used:
 | `robot.camera(cam)` | a camera's focal length, centre and pose now |
 | `robot.things` | every object measured so far (the latest measurement of each) |
 
-Results print as one line or a few, with problems first. Their fields can be used in code:
+Results print as one line or a few; `BLOCKED`, `short of target`, `⚠` and the notes below the line mark
+what is out of the ordinary. Their fields can be used in code:
 
 ```
 Move left: at (0.112, -0.083, 0.861) pitch 90 yaw 12 roll 0  ±1 mm 0°  14 steps (line)  [14 steps used]
 ```
-`.ok` (reached, not blocked, nothing slipped out), `.reached`, `.blocked`, `.lag_mm` (how far it
-ended behind its command), `.dropped` (what it held slipped out on the way; `Homing` has it too),
-`.at`, `.angles`, `.steps`. A pose that cannot be reached raises `NotExecuted` (`Move left: NOT
-executed` with the reason and `reachable instead: ...`): nothing moved, and the rest of the cell does
-not run. `BLOCKED`: the arm stopped short of the target - it is touching something (the note names a
-measured Thing at the hand, or the other arm when that one has moved too). A move that stalls against
-something stops early (`stopped after k of n actions`); it, and one that ends BLOCKED by more than
-25 mm, raises `Blocked` with the Move, so the rest of the cell does not run and you can look. What
-it holds slipping out stops the motion and raises `Dropped` (when the fingers end only nearly shut,
-`.dropped` and a note say so instead); in the last 2 cm of a descent it only says so.
-A note says when the planned path goes into a Thing measured so far, below its top (boxes are off by
-1-2 cm), and when what the hand holds has shifted in the fingers (its width changed by over 3 mm).
-A dry run's result goes on as `dry_run=` of the next check. Include each move's intended angles:
+`.ok` (reached, not blocked, not dropped), `.reached` (within 1 cm and 5° of the target; `±1 mm 0°` is
+what was left to it), `.blocked`, `.lag_mm` (how far the grasp point ended behind its command),
+`.dropped` (what the gripper had caught is gone: it closed fully, on this motion or before it; `Homing`
+has it too), `.at`, `.angles`, `.steps`, `.held_m` (the width between the pads while they hold
+something, printed as `holding ~3.4 cm`; else None). A pose out of reach, or without a way to it that is clear of
+the table, raises `NotExecuted` (`Move left: NOT executed` with the reason and, for a pose out of reach,
+any reachable ones near it: `reachable instead: ...`): nothing moved, and the rest of the cell does not
+run (another `python` call in the same reply does). A motion that starts runs to its end, also when the
+arm meets something. `BLOCKED` says that the grasp point ended more than 5 mm behind its command, as it
+does when something holds the arm back. Neither that nor `.dropped` stops the cell, so test `.ok` in
+code where the next motion depends on it. A Move does not say what a `grip=` on the way did:
+`robot.state()` does.
+
+A dry run's result can be the `dry_run=` of the next check, so that a grasp, the close and the carry
+are checked as one path. Include each move's intended angles:
 `d = robot.goto('left', p, **pick_angles, dry_run=True)`, `c = robot.gripper('left', 'close', dry_run=d)`,
 then `m = robot.goto('left', place, **place_angles, dry_run=c)`. A reachable carry's
 `m.down_at_grasp` is the world direction at the close that will point down at the destination
@@ -67,30 +71,28 @@ means above). A real motion invalidates earlier dry runs.
 ```
 Grip right: closed on something ~3.4 cm wide (holding)  6 steps  [20 steps used]
 ```
-`.holding` (True: the fingers stopped on something; False: open, or closed fully; None: they
-stayed about fully open - blocked), `.width_m`, `.opening`. An open that stops well short, less than
-2 cm wider than what it held, raises `Blocked` with the Grip: it may still be caught between the fingers.
-The first close after an open, empty descent held up over 10 mm short (the open fingertips rest on
-something) is not done (`NOT closed`) and raises `Blocked`: grasp another way, or close again.
+`.holding` (True: the fingers stopped on something; False: open, or closed fully; None: told to
+close, they stayed about fully open), `.width_m` (between the pads), `.opening`.
 
 ```
 Thing#3 'red cup'  center (0.112, -0.083, 0.801)  top 0.836  size 0.071×0.069×0.071 round  grip_yaw any  on table  2 views (head, left_wrist) ±3mm
 ```
 `.center` (x, y, z: the middle of the object), `.top`, `.size` (length, width, height), `.grip_yaw`
-(the yaw that closes down-pointing fingers across its narrow side; None when round: any yaw), `.on` and `.on_z` (what it
-stands on, and that surface's height), `.views`, `.err_mm`, `.masks`. A warning comes first when
-there is one (`⚠ 1 view: height guessed - ...`). When the object is not found it prints
-`NOT FOUND` with the reason and the candidates, and `.center` raises NotFound.
+(the yaw that closes down-pointing fingers across its narrow side; None when round: any yaw), `.on` and
+`.on_z` (what it stands on, and that surface's height), `.views`, `.err_mm`, `.masks` (by camera),
+`.found`, `.warning`. A warning comes first when there is one (`⚠ 1 view (head): height guessed`). When
+the object is not found it prints `NOT FOUND` with the reason and the candidates, and `.center` raises
+NotFound.
 
 ```
 Mask#7 head 'red cup' score 0.91  centroid (412, 233)  box (391, 210)-(433, 258)  1520 px
-Spot (0.112, -0.083, 0.836) from head (412, 220) on the same surface in head and left_wrist  (~1.6 mm per pixel)
+Spot (0.112, -0.083, 0.836) from head (412, 220) on the same surface in left_wrist  (~1.6 mm per pixel)
 ```
+Mask: `.cam`, `.centroid` (x, y), `.score`, `.box` (x0, y0, x1, y1), `.area`, `.pixels` (bool array,
+indexed [y, x]). Spot: `.xyz`, `.source`, `.warning`. A Spot or a Thing can stand for its point in `goto`.
 
 Errors are Python exceptions with a message saying what to change: `ValueError` (bad or impossible
-arguments; nothing happened), `NotExecuted` (a goto that cannot be done; nothing moved), `Blocked` and
-`Dropped` (a goto that ran and was stopped, or an open still on what it held; the message is the Move
-or the Grip), `NotFound`, `RobotError`
-(`NotExecuted`, `Blocked` and `Dropped` are ones); the names are defined in the session. Catch them
-in code when you have a plan B, or check a doubtful pose first with `dry_run=True`, which reports
-instead of raising.
+arguments; nothing happened), `NotExecuted` (a goto that cannot be done; nothing moved), `NotFound`,
+`RobotError` (`NotExecuted` is one); the names are defined in the session. Catch them in code when
+you have a plan B, or check a doubtful pose first with `dry_run=True`, which reports instead of
+raising.

@@ -13,7 +13,8 @@
 * ``states.jsonl``     the arms after every action (joints, link6 pose, gripper)
 * ``pictures/``        every picture the model was shown (JPEG)
 * ``frames/``          the three cameras after each cell that moved the robot (JPEG)
-* ``workspace/``       the cell's working directory
+* ``workspace/``       the cells' working directory (while the episode runs, a link to ``<result_dir>/.cells/<id>/``:
+  its path shows in the cells' error messages, so it names neither the task nor the seed)
 """
 
 from __future__ import annotations
@@ -21,8 +22,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -64,12 +67,9 @@ class Records:
         else:
             task = info.get("task_name") or "task"
             seed = info.get("eval_seed")
-            layout = info.get("layout")
             name = _clean(task)
             if seed is not None:
                 name += f"_s{seed}"
-            if layout is not None:
-                name += f"_l{layout}"
             name += f"-{stamp}"
         root.mkdir(parents=True, exist_ok=True)
         path = root / name
@@ -78,9 +78,14 @@ class Records:
             n += 1
             path = root / f"{name}-{n}"
         self.dir = path
-        for sub in ("cells", "pictures", "frames", "workspace"):
+        for sub in ("cells", "pictures", "frames"):
             (path / sub).mkdir(parents=True)
-        self.workspace = path / "workspace"
+        self.workspace = root.resolve() / ".cells" / uuid.uuid4().hex / "workspace"
+        self.workspace.mkdir(parents=True)
+        try:
+            (path / "workspace").symlink_to(self.workspace, target_is_directory=True)
+        except OSError:  # a file system without links: it is in the record once the episode is over
+            pass
         self._lock = threading.Lock()
         self._files: dict[str, Any] = {}
         self.t0 = time.time()
@@ -126,3 +131,19 @@ class Records:
             for f in self._files.values():
                 f.close()
             self._files.clear()
+            self._collect_workspace()
+
+    def _collect_workspace(self) -> None:
+        """Move the cells' working directory, and what the worker process wrote beside it, into the record."""
+        home = self.workspace.parent
+        if not self.workspace.is_dir():
+            return
+        try:
+            if (self.dir / "workspace").is_symlink():
+                (self.dir / "workspace").unlink()
+            for item in list(home.iterdir()):
+                shutil.move(str(item), str(self.dir / item.name))
+            home.rmdir()
+            home.parent.rmdir()  # fails while other episodes have theirs there
+        except OSError:
+            pass

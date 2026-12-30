@@ -16,6 +16,10 @@ from .. import world as W
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 
+#: Two gripper readings this close are the same (1% of the range).  PyRUA-Lean's open-source RoboDojo tools
+#: have the same bound for a gripper that closed fully (``robodojo_tools.HOLD_MIN_OPENING``).
+READING_TOL = 0.01
+
 
 @dataclass(frozen=True, eq=False)
 class GripperModel:
@@ -74,11 +78,11 @@ ROBODOJO = Rig(
     table_z=W.TABLE_Z,
     table_x=W.TABLE_X,
     table_y=W.TABLE_Y,
-    # The reading is the command RoboDojo applied, kept within W.GRIPPER_EPS of the fingers'
-    # position: after a close from fully open, a reading still at 1 - GRIPPER_EPS (less 0.02, about
-    # 1 mm of finger travel) means the fingers have not moved; a reading of 0 means they came within
-    # GRIPPER_EPS of closed, under W.GAP0 between the pads.
-    gripper=GripperModel(gap=W.finger_gap, closed=0.01, jammed=round(1.0 - W.GRIPPER_EPS - 0.02, 6),
+    # Both bounds follow from how RoboDojo reports the gripper: the reading is the command it applied,
+    # kept within W.GRIPPER_EPS (its public gripper_eps) of the fingers' position.  Told to close, fingers
+    # that cannot leave the open position read 1 - GRIPPER_EPS, and fingers that shut read 0.  Each bound
+    # allows READING_TOL.
+    gripper=GripperModel(gap=W.finger_gap, closed=READING_TOL, jammed=round(1.0 - W.GRIPPER_EPS - READING_TOL, 6),
                          leads=True, open_gap_m=W.OPEN_GAP),
     step_s=W.SECONDS_PER_ACTION,
     arms=W.ARMS,

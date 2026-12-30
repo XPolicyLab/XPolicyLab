@@ -5,9 +5,8 @@ RoboDojo's client asks for one action at a time.  While the model thinks, there 
 stands still and no step is used.  When the episode thread has an action, it parks it here and
 blocks until the observation that follows it arrives.
 
-Episode end: the client reports it (``trial_end``) when RoboDojo has ended the episode
-(success, step limit) or after we answered "no more actions" (``finish``).  A waiting episode
-thread then gets :class:`EpisodeOver`.
+Episode end: the client reports it (``trial_end``) when RoboDojo has ended the episode.  After we
+answered "no more actions" (``finish``) it holds the robot still until then.  A waiting episode thread then gets :class:`EpisodeOver`.
 """
 
 from __future__ import annotations
@@ -99,7 +98,7 @@ class Bridge:
             return self._obs_seq, self._obs
 
     def finish(self) -> None:
-        """No more actions: the client ends the episode and RoboDojo judges the scene as it stands."""
+        """No more actions: the client holds the robot still until RoboDojo ends the episode."""
         with self._cv:
             self._finished = True
             self._pending = None

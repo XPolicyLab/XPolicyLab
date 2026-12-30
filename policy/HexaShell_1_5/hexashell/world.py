@@ -33,8 +33,11 @@ ARM_BASES = {
     "right": ((0.30, -0.45, 0.765), _BASE_HEADING),
 }
 
-#: Joint ranges the motions keep to (radians), joint1..joint6.  RoboDojo's URDF and USD limit
-#: joints 1-5 only to +-10 rad and joint6 to +-3.14 rad; these ranges are narrower.
+#: Joint ranges the motions keep to (radians), joint1..joint6: those of the open-source RoboDojo
+#: kinematics of PyRUA-Lean (``robodojo_kinematics.JOINT_LIMITS``), which turned each joint alone in
+#: RoboDojo's simulator.  joint5 and the lower ends of joint2 and joint3 stopped at about these values; for
+#: the other ends it names no stop, only how far the joint turned.  RoboDojo's own X5A.urdf and the ARX.usd
+#: it loads limit joints 1-5 only to +-10 rad and joint6 to +-3.14 rad.
 JOINT_RANGES = (
     (-3.1, 3.1),
     (-0.2, 3.1),
@@ -62,9 +65,9 @@ PAD_GAP_AT_JOINT_ZERO = 0.0008
 FREE_GAP_PER_UNIT = round(2.0 * (GRIPPER_SCALE[1] - GRIPPER_SCALE[0]), 6)
 FREE_GAP_AT_ZERO = round(PAD_GAP_AT_JOINT_ZERO + 2.0 * GRIPPER_SCALE[0], 6)
 #: While squeezing (command 0) an object, the fingers stop on it and the reading RoboDojo reports
-#: sits GRIPPER_EPS below their position, so the object's width w ~ GAP0 + GAP_PER_UNIT * reading.
-GAP0 = round(FREE_GAP_AT_ZERO + GRIPPER_EPS * FREE_GAP_PER_UNIT, 6)
-GAP_PER_UNIT = FREE_GAP_PER_UNIT
+#: sits GRIPPER_EPS below their position, so the object is
+#: SQUEEZED_GAP_AT_ZERO + FREE_GAP_PER_UNIT * reading wide.
+SQUEEZED_GAP_AT_ZERO = round(FREE_GAP_AT_ZERO + GRIPPER_EPS * FREE_GAP_PER_UNIT, 6)
 #: The gap between the pads fully open (reading 1).
 OPEN_GAP = round(FREE_GAP_AT_ZERO + FREE_GAP_PER_UNIT, 6)
 
@@ -72,7 +75,7 @@ OPEN_GAP = round(FREE_GAP_AT_ZERO + FREE_GAP_PER_UNIT, 6)
 def finger_gap(reading: float, squeezing: bool) -> float:
     """Metres between the finger pads for a gripper reading (an estimate)."""
     if squeezing:
-        return max(0.0, GAP0 + GAP_PER_UNIT * reading)
+        return max(0.0, SQUEEZED_GAP_AT_ZERO + FREE_GAP_PER_UNIT * reading)
     return max(0.0, FREE_GAP_AT_ZERO + FREE_GAP_PER_UNIT * reading)
 
 #: One RoboDojo action: 1 / collect_freq = 10 physics steps of 0.004 s.

@@ -26,15 +26,11 @@ import cv2
 import numpy as np
 
 from ..errors import Refused
-from ..geometry import homogeneous
-from ..motion import ik
-from ..motion.chain import arm_chain
-from ..motion.pose import rotation_of
 from ..robot.results import Mask, MaskList, Spot, Thing
 from ..state import CAMERAS, ArmReading, Snapshot
-from ..world import ARM_BASES, ARMS, GRASP_REACH, GRIPPER_EPS, TABLE_Z
+from ..world import ARMS, GRASP_REACH, GRIPPER_EPS, TABLE_Z
 from . import hull
-from .cameras import HEIGHT, WIDTH, WRIST_FOCAL, WRIST_MOUNT, Camera, cameras_for, check_cam, wrist_pose
+from .cameras import Camera, cameras_for, check_cam
 from .depth import level_depth
 from .matching import (MAX_PICTURE_SHARE, MIN_PIXELS, Matcher, colour_gap, colour_of, iou, parts)
 from .robotmask import fingers_mask, label_name, robot_labels, robot_mask
@@ -66,17 +62,6 @@ ROBOT_SCORE = 0.5
 # covered by that arm.
 #: With three views, one whose outline the shape explains less than this is left out; with two, flagged.
 DISAGREE = 0.75
-#: When the first camera sees all of an object and every other one only part of it (cut off by the
-#: picture's edge or the robot), the others may not rule out the space the object hides from the first
-#: camera: the standing reading runs along it, and an object standing up reads as one lying low and long
-#: down the first camera's view.  Such a box is flagged when the others' outlines meet fewer than
-#: CONFIRMED_MIN of the first one's rays, its footprint is LONG_ALONG times longer down that camera's
-#: view than across it, and the first camera alone reads the object at least TALLER_RATIO times and
-#: TALLER_BY (m) taller.  The box stays, and the warning gives the first camera's reading.
-CONFIRMED_MIN = 0.5
-LONG_ALONG = 1.5
-TALLER_RATIO = 1.5
-TALLER_BY = 0.05
 #: A measured object whose outline overlaps a remembered one's place this much (and has its colour) is it.
 SAME_THING_IOU = 0.5
 SAME_THING_COLOUR = 25.0
@@ -85,9 +70,6 @@ SAME_THING_COLOUR = 25.0
 #: and have the remembered colour.
 REFIND_IOU = 0.25
 REFIND_COVER = 0.6
-#: A remembered object not found again, whose old place the robot covers more than REFIND_HIDDEN of in a
-#: picture (drawn without a margin), is reported with the arm that covers it.
-REFIND_HIDDEN = 0.5
 #: A re-measured object this far (m) from where it was has moved.
 MOVED = 0.015
 #: An outline whose footprint is longer than this (m) is a surface, not an object; one seen by one camera
@@ -106,37 +88,15 @@ RAISED = 0.005
 ON_TABLE = 0.006
 #: A stacked object's bottom is this close (m) to the top of what it rests on.
 STACK_GAP = 0.012
-#: A closed gripper whose grasp point is this close (m) to an object holds it.
+#: A closed gripper whose grasp point is this close (m) to an object holds it, and carries it until it
+#: opens (see Scene.grasped).
 HELD_GAP = 0.02
-#: A close that holds carries the measured object it caught (see Scene.grasped): the motion driver's pick
-#: when the grasp point is about there, else the one whose middle is nearest it - within CARRY_GAP (m) of
-#: its extent (half its length across, half its height up or down).  A re-measure looks where the hand set
-#: it down, and when nothing is there, takes the nearest outline of its words that shows no other Thing.
-CARRY_GAP = 0.03
 #: What a gripper holds fills the middle of its own wrist camera's picture and hides what lies under
 #: it, so those pixels say nothing about other objects.  SAM3 outlines it from a click at the grasp
 #: point; an outline covering more than HELD_MAX_SHARE of the picture is something else (the gripper
 #: with it, or the table), and without an outline the space between the fingers stands in for it.
 HELD_MAX_SHARE = 0.4
 HELD_PAD_PX = 3
-#: Hover advice: a wrist camera looking at the object's top from about 23 cm.  Best is the grasp point
-#: over the object at pitch 60, HOVER_ABOVE (m) above its top and at least HOVER_MIN_Z: the camera then
-#: looks straight down.  Poses are tried best first - over it, then LOOK_ASIDE (m) to the arm's own side,
-#: then the lower LOOK_PITCHES, which reach farther - and the first that the arm reaches while leaving
-#: LOOK_CLEAR of the object free in both the head and the wrist picture is advised.  (Over an object near
-#: the robot's middle, the arm hides it from the head.)
-HOVER_ABOVE = 0.15
-HOVER_MIN_Z = 0.95
-#: A big object is looked at from farther, where its top fills at most HOVER_SHARE of the wrist picture,
-#: when an arm reaches that: from closer its outline covers more than MAX_PICTURE_SHARE, is dropped as the
-#: table, and the object is matched by a part of it.
-HOVER_SHARE = 0.25
-LOOK_PITCHES = (60, 45, 30)
-LOOK_ASIDE = 0.08
-LOOK_CLEAR = 0.7
-#: Poses whose flange is farther than this (m) from the arm's base are not tried (a failing IK solve
-#: takes about 0.25 s).
-ARM_SPAN = 0.64
 #: An object that could reach this far (m) past a side no camera sees past gets a note, and a warning
 #: from HIDDEN_WARN.
 HIDDEN_NOTE = 0.01
@@ -237,32 +197,6 @@ def silhouette(camera: Camera, points: np.ndarray) -> tuple[np.ndarray | None, f
     return region > 0, float(inside.mean())
 
 
-def _free_share(camera: Camera, points: np.ndarray, robot: np.ndarray) -> float:
-    """Share of the points' convex hull that a picture shows clear of the robot (0 when some are behind
-    the camera); the part outside the picture counts as hidden."""
-    px, depth = camera.project(points)
-    region, _ = silhouette(camera, points)
-    if region is None or (depth <= 0.02).any():
-        return 0.0
-    area = cv2.contourArea(cv2.convexHull(px.astype(np.float32)))
-    return min(1.0, np.count_nonzero(region & ~robot) / max(area, 1.0))
-
-
-def _wrist_offset(pitch: float) -> tuple[np.ndarray, np.ndarray]:
-    """(where a wrist camera sits from its grasp point, the way it looks), as world vectors, for a pose
-    pointing away from the robot at this pitch."""
-    turn = rotation_of(pitch, 0.0, 0.0)
-    return turn @ (WRIST_MOUNT[:3, 3] - np.array([GRASP_REACH, 0.0, 0.0])), -(turn @ WRIST_MOUNT[:3, 2])
-
-
-def _reaching(point, center, size) -> float | None:
-    """How near a grasp point is to an object's middle against its extent (0: there, 1: as far as CARRY_GAP
-    allows), or None when it is farther."""
-    across, up = 0.5 * float(size[0]) + CARRY_GAP, 0.5 * float(size[2]) + CARRY_GAP
-    d, dz = math.hypot(point[0] - center[0], point[1] - center[1]), abs(point[2] - center[2])
-    return None if d > across or dz > up else math.hypot(d / across, dz / up)
-
-
 def _box_gap(point, center, size, yaw) -> float:
     """Distance (m) from a point to an object's bounding box (0 inside)."""
     d = np.asarray(point, float) - np.asarray(center, float)
@@ -271,6 +205,13 @@ def _box_gap(point, center, size, yaw) -> float:
     v = -d[0] * math.sin(t) + d[1] * math.cos(t)
     out = np.maximum(np.abs([u, v, d[2]]) - 0.5 * np.asarray(size, float), 0.0)
     return float(np.linalg.norm(out))
+
+
+def _off_middle(point, center, size) -> float:
+    """How far a point is from an object's middle, measured against the object's size."""
+    across, up = 0.5 * float(size[0]) + HELD_GAP, 0.5 * float(size[2]) + HELD_GAP
+    d = math.hypot(point[0] - center[0], point[1] - center[1])
+    return math.hypot(d / across, (point[2] - center[2]) / up)
 
 
 @dataclass
@@ -286,7 +227,6 @@ class _Target:
     clicks: list[np.ndarray] = field(default_factory=list)  # world points to click at in other cameras
     notes: list[str] = field(default_factory=list)
     click: tuple[float, float] | None = None  # the pixel the outline was clicked at, if it was
-    place: np.ndarray | None = None  # a remembered object's solid where it was, when measuring it again
 
 
 @dataclass
@@ -322,7 +262,6 @@ class Scene:
         self.records: dict[int, _Record] = {}
         # per hand: Thing id -> the grasp pose its record's solid goes with (see grasped)
         self.carried: dict[str, dict[int, np.ndarray]] = {arm: {} for arm in ARMS}
-        self._chains: dict[str, object] = {}
         self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="sam3")
 
     def bind(self, host) -> None:
@@ -478,17 +417,22 @@ class Scene:
         return [self.records[i].thing for i in sorted(self.records)]
 
     # -- what the hands carry ----------------------------------------------------------------------
-    def grasped(self, tcp, hand: str, thing: int | None = None) -> None:
-        """A close of ``hand`` caught something at grasp pose ``tcp``: the measured object it caught (see
-        CARRY_GAP; ``thing``: the motion driver's pick) moves with the hand till :meth:`released`, so that
-        measuring it again looks where the hand has it, or set it down."""
+    def grasped(self, tcp, hand: str) -> None:
+        """A close of ``hand`` caught something at grasp pose ``tcp``: a measured object within HELD_GAP of the
+        grasp point moves with the hand till :meth:`released`, so that measuring it again looks where the hand
+        has it, or left it.  Of several (a block in a box) it is the one whose middle is nearest for its
+        size."""
         tcp = np.asarray(tcp, float)
         self.released(tcp, hand)
         best = None
         for thing_id, rec in self.records.items():
-            near = _reaching(tcp[:3, 3], self._solid_now(thing_id, rec).mean(axis=0), rec.thing.size)
-            if near is not None and (best is None or (thing_id != thing, near) < best[0]):
-                best = ((thing_id != thing, near), thing_id)
+            back = np.linalg.inv(self._carried_by(thing_id))  # to where its box stood when it was recorded
+            point, center = back[:3, :3] @ tcp[:3, 3] + back[:3, 3], rec.solid.mean(axis=0)
+            if _box_gap(point, center, rec.thing.size, rec.yaw) > HELD_GAP:
+                continue
+            off = _off_middle(point, center, rec.thing.size)
+            if best is None or off < best[0]:
+                best = (off, thing_id)
         if best is None:
             return
         caught = best[1]
@@ -496,10 +440,10 @@ class Scene:
             if arm != hand and caught in held:  # taken from the other hand: where that hand has it now
                 self._set_down(caught, self._grasp_pose(arm) @ np.linalg.inv(held.pop(caught)))
         self.carried[hand][caught] = tcp.copy()
-        self.log({"kind": "carry", "arm": hand, "held": [caught], "pick": thing})
+        self.log({"kind": "carry", "arm": hand, "held": [caught]})
 
     def released(self, tcp, hand: str) -> None:
-        """``hand`` let go at grasp pose ``tcp`` (or what it held slipped out there): what it carried is
+        """``hand`` let go at grasp pose ``tcp`` (or was found there without what it held): what it carried is
         taken to be where the hand brought it."""
         held = self.carried.get(hand)
         if not held:
@@ -528,11 +472,13 @@ class Scene:
     def _solid_now(self, thing_id: int, rec: _Record) -> np.ndarray:
         """A remembered object's solid where it is taken to be now: as measured, or set down, or moved
         with the hand that carries it."""
-        arm = self._carrier(thing_id)
-        if arm is None:
-            return rec.solid
-        move = self._grasp_pose(arm) @ np.linalg.inv(self.carried[arm][thing_id])
+        move = self._carried_by(thing_id)
         return rec.solid @ move[:3, :3].T + move[:3, 3]
+
+    def _carried_by(self, thing_id: int) -> np.ndarray:
+        """How the hand that carries the object has moved since it took it (no move when none carries it)."""
+        arm = self._carrier(thing_id)
+        return np.eye(4) if arm is None else self._grasp_pose(arm) @ np.linalg.inv(self.carried[arm][thing_id])
 
     def _target(self, target, allowed: list[str]):
         if isinstance(target, str):
@@ -657,8 +603,7 @@ class Scene:
         if view.held is not None and np.count_nonzero(first_mask & view.held) >= ON_ROBOT * area:
             arm = view.cam.removesuffix("_wrist")
             return self._missing(target, prior, f"Mask#{target.mask.id} shows what the {arm} gripper holds, too close "
-                                 "to its own wrist camera to measure: measure it in the head camera, or work out "
-                                 "where it is from the gripper", covered=False), None, []
+                                 "to its own wrist camera to measure", covered=False), None, []
         if np.count_nonzero(first_mask & view.robot) >= ON_ROBOT * area and target.mask.score < ROBOT_SCORE:
             return self._missing(target, prior, f"Mask#{target.mask.id} lies on the robot's own arm or gripper"), \
                 None, []
@@ -667,7 +612,7 @@ class Scene:
         used: dict[str, tuple[Mask, hull.Sight]] = {view.cam: (target.mask, first)}
         notes = list(target.notes)
         if view.seq != self.host.snap.seq:
-            notes.append(f"Mask#{target.mask.id} is from an earlier picture: if the object moved since, find it again")
+            notes.append(f"Mask#{target.mask.id} is from an earlier picture")
         if target.given is not None:
             for m, v in target.given:
                 used[m.cam] = (m, hull.Sight(v.cam, v.camera, parts(m.pixels), v.blind))
@@ -694,7 +639,7 @@ class Scene:
             why = shape.notes[-1] if shape.notes else "no solid fits the outlines"
             return self._missing(target, prior, why), shape, sights
         thing = self._thing(target, shape, sights, {s.cam: used[s.cam][0] for s in sights}, colour, prior, notes,
-                            remember=remember, floor=floor, height_known=height is not None)
+                            remember=remember, height_known=height is not None)
         return thing, shape, sights
 
     def _solve(self, sights: list[hull.Sight], height: float | None, floor: float,
@@ -716,7 +661,7 @@ class Scene:
         return hull.single(sights[0], floor, height=height), sights
 
     def _thing(self, target: _Target, shape: hull.Shape, sights: list[hull.Sight], masks: dict[str, Mask], colour,
-               prior: _Record | None, notes: list[str], *, remember: bool, floor: float, height_known: bool) -> Thing:
+               prior: _Record | None, notes: list[str], *, remember: bool, height_known: bool) -> Thing:
         snap = self.host.snap
         center = tuple(round(float(v), 4) for v in shape.center)
         size = tuple(round(float(v), 4) for v in shape.size)
@@ -728,40 +673,28 @@ class Scene:
         on, on_z, held_by = self._support(shape, thing_id)
         warnings = []
         hull_notes = [n for n in shape.notes if not n.startswith(("seen by one camera", "seen only from above"))]
-        advised = False
         if shape.single:
             cam = shape.views[0]
             above = any(n.startswith("seen only from above") for n in shape.notes)
             height = "unknown" if above else "guessed"
             blocker = self._hiding_from_head(center) if cam != "head" else None
-            advised = not height_known
             if height_known:
                 warnings.append(f"1 view ({cam}): height from its earlier measurement")
             elif blocker is not None:
                 warnings.append(f"1 view ({cam}{', from above' if above else ''}): height {height} - the {blocker} "
-                                f"arm hides it from the head camera; {self._hover_advice(shape, held_by)}")
+                                "arm hides it from the head camera")
             elif above:
-                warnings.append(f"1 view ({cam}, looking straight down on it): height unknown - "
-                                f"{self._hover_advice(shape, held_by)}")
+                warnings.append(f"1 view ({cam}, looking straight down on it): height unknown")
             else:
-                warnings.append(f"1 view ({cam}): height guessed - {self._hover_advice(shape, held_by)}")
+                warnings.append(f"1 view ({cam}): height guessed")
         else:
             worst = min(shape.explained.get(c, 0.0) for c in shape.views)
             if worst < DISAGREE:
-                warnings.append(f"the cameras agree only roughly ({100 * worst:.0f}% of an outline explained): "
-                                "check with robot.look('all', masks=[thing], tile=True)")
-            standing = self._standing_instead(shape, sights, floor) if held_by is None else None
-            if standing is not None:
-                others = [s.cam for s in sights[1:]]
-                warnings.append(f"the {' and '.join(others)} camera{'s see' if len(others) > 1 else ' sees'} only "
-                                f"part of it: it may stand {1000 * standing.size[2]:.0f} mm tall at "
-                                f"({standing.center[0]:.3f}, {standing.center[1]:.3f}), as the {sights[0].cam} "
-                                f"picture alone suggests, not lie low - {self._hover_advice(standing, held_by)}")
-                advised = True
+                warnings.append(f"the cameras agree only roughly ({100 * worst:.0f}% of an outline explained)")
         if held_by is not None:
             warnings.insert(0, f"held by {held_by}: the fingers hide part of it")
         else:
-            hidden, more = self._hidden(sights, shape, advised=advised)
+            hidden, more = self._hidden(sights, shape)
             warnings += hidden
             notes += more
         warning = "; ".join(warnings) or None
@@ -803,44 +736,15 @@ class Scene:
         # here; measured anywhere else, no hand carries it
         for arm, held in self.carried.items():
             if arm == held_by or (held_by is None and thing_id in held and self._holding(arm)
-                                  and _reaching(self._grasp_pose(arm)[:3, 3], center, size) is not None):
+                                  and _box_gap(self._grasp_pose(arm)[:3, 3], center, size, shape.yaw) <= HELD_GAP):
                 held[thing_id] = self._grasp_pose(arm)
             else:
                 held.pop(thing_id, None)
         return thing
 
-    @staticmethod
-    def _standing_instead(shape: hull.Shape, sights: list[hull.Sight], floor: float) -> hull.Shape | None:
-        """The first camera's own reading of an object the other cameras see only part of, when that
-        reads it standing much taller than the box lying low and long down its view (see CONFIRMED_MIN)."""
-        first = sights[0]
-        if len(sights) < 2 or not first.whole or any(s.whole for s in sights[1:]):
-            return None
-        if shape.confirmed.get(first.cam, 1.0) >= CONFIRMED_MIN:
-            return None
-        down = np.asarray(shape.center[:2], float) - first.camera.position[:2]
-        length, width = float(shape.size[0]), float(shape.size[1])
-        if shape.round or np.linalg.norm(down) < 1e-6:
-            return None
-        phi = math.radians(shape.yaw or 0.0) - math.atan2(down[1], down[0])
-        along = length * abs(math.cos(phi)) + width * abs(math.sin(phi))
-        across = length * abs(math.sin(phi)) + width * abs(math.cos(phi))
-        if along < LONG_ALONG * across:
-            return None
-        one = hull.single(first, floor)
-        tall = float(shape.size[2])
-        if not one.ok or one.size[2] < max(TALLER_RATIO * tall, tall + TALLER_BY):
-            return None
-        return one
-
     def _missing(self, target: _Target, prior: _Record | None, why: str, *, covered: bool = True) -> Thing:
         if covered and target.click is not None:
             why = self._covered(target.view, target.click) or why
-        elif covered and target.place is not None:
-            views = self.views()
-            hidden = self._arm_over([views[c] for c in ORDER if c in views], target.place)
-            if hidden is not None:
-                why = f"{why} - {hidden}: move the arm aside and measure again"
         return Thing(id=prior.thing.id if prior is not None else 0, label=target.label, found=False,
                      why_missing=why, notes=list(target.notes), masks={target.view.cam: target.mask},
                      seq=self.host.snap.seq, step=self.host.snap.step)
@@ -848,7 +752,7 @@ class Scene:
     @staticmethod
     def _covered(view: View, xy) -> str | None:
         """Why an object clicked at this pixel is not measured, when the robot covers the pixel in the
-        picture (see ON_ROBOT_PATCH): which arm, and what to do."""
+        picture (see ON_ROBOT_PATCH): which arm."""
         labels = robot_labels(view.camera, view.arms, view.openings)
         h, w = labels.shape
         x, y = min(max(int(round(xy[0])), 0), w - 1), min(max(int(round(xy[1])), 0), h - 1)
@@ -859,11 +763,7 @@ class Scene:
                 return None
             values, counts = np.unique(patch[patch > 0], return_counts=True)
             value = int(values[np.argmax(counts)])
-        arm = label_name(value).split()[0]
-        said = _covering(arm, view.cam, f"({xy[0]:.0f}, {xy[1]:.0f})")
-        if view.cam == f"{arm}_wrist":
-            return f"{said}: measure it in another camera's picture"
-        return f"{said}: move the arm aside and measure again, or measure it in another camera's picture"
+        return _covering(label_name(value).split()[0], view.cam, f"({xy[0]:.0f}, {xy[1]:.0f})")
 
     def _identify(self, view: View, pixels: np.ndarray, colour) -> _Record | None:
         """The remembered object this outline shows, if any."""
@@ -925,77 +825,6 @@ class Scene:
             return f"Thing#{best.id}", best.top, None
         return f"something at z {bottom:.3f}", round(bottom, 4), None
 
-    def _hover_advice(self, shape: hull.Shape, held_by: str | None) -> str:
-        busy = {arm for arm in ARMS if self._holding(arm)} | ({held_by} if held_by else set())
-        got = self._look_pose(shape, busy)
-        if got is None:
-            alt = self._look_pose(shape, set()) if busy else None
-            if alt is not None and alt[0] in busy:
-                return (f"only the {alt[0]} wrist camera could look down on it, and what the {alt[0]} gripper holds "
-                        "would hide it: take its size as rough, or put that down first")
-            return "no wrist camera can look down on it from close by: take its size as rough"
-        arm, point, pitch, clear = got
-        text = (f"for a position within a few mm, look down on it with a wrist camera: robot.goto('{arm}', ({point[0]:.3f}, {point[1]:.3f}, "
-                f"{point[2]:.3f}), pitch={pitch}, yaw=0), then measure this Thing again")
-        worst = min(clear, key=clear.get)
-        if clear[worst] < LOOK_CLEAR:
-            text += f" (the robot will still hide about {100 * (1 - clear[worst]):.0f}% of it in {worst})"
-        return text
-
-    def _look_pose(self, shape: hull.Shape, busy: set[str]):
-        """(arm, grasp point, pitch, {camera: share of the object left free}) of the best pose for a wrist
-        camera to look down on an object (see HOVER_ABOVE), or None when no arm reaches any."""
-        snap = getattr(self.host, "snap", None)
-        if snap is None or not shape.ok or shape.size is None or shape.top is None:
-            return None
-        views = self.views()
-        head = views.get("head")
-        openings = head.openings if head is not None else None
-        bottom = shape.bottom if shape.bottom is not None else shape.top - shape.size[2]
-        corners = solid_points(shape.center, shape.size, shape.yaw, shape.round, bottom, shape.top)
-        target = np.array([shape.center[0], shape.center[1], shape.top])
-        near = "left" if shape.center[0] < 0 else "right"
-        arms = [a for a in (near, "right" if near == "left" else "left") if a not in busy] or [near]
-        # the camera's distance to the top: the one the best pose (over it, pitch 60) gives, or for a big
-        # object first the one from which it fills HOVER_SHARE of the picture
-        above = max(HOVER_MIN_Z, shape.top + HOVER_ABOVE)
-        lens, _ = _wrist_offset(60)
-        close = above + lens[2] - shape.top
-        fits = WRIST_FOCAL * math.sqrt(float(shape.size[0] * shape.size[1]) / (HOVER_SHARE * WIDTH * HEIGHT))
-        best = None
-        for distance in ([fits] if fits > close else []) + [close]:
-            for pitch in LOOK_PITCHES:
-                lens, axis = _wrist_offset(pitch)
-                centred = target - distance * axis - lens
-                back = GRASP_REACH * rotation_of(pitch, 0.0, 0.0)[:, 0]
-                for aside in (0.0, LOOK_ASIDE):
-                    for arm in arms:
-                        point = centred + np.array([-aside if arm == "left" else aside, 0.0, 0.0])
-                        if np.linalg.norm(point - back - np.asarray(ARM_BASES[arm][0])) > ARM_SPAN:
-                            continue
-                        if arm not in self._chains:
-                            self._chains[arm] = arm_chain(arm)
-                        chain = self._chains[arm]
-                        sol, _ = ik.solve(chain, homogeneous(rotation_of(pitch, 0.0, 0.0), point),
-                                          snap.arms[arm].joints)
-                        if not (sol.reached and sol.clear):
-                            continue
-                        there = dict(snap.arms)
-                        flange = chain.flange(sol.q)
-                        there[arm] = ArmReading(joints=sol.q, flange=flange, gripper=snap.arms[arm].gripper)
-                        cams = [Camera(f"{arm}_wrist", WRIST_FOCAL, wrist_pose(flange))]
-                        if head is not None:
-                            cams.append(head.camera)
-                        clear = {cam.name: _free_share(cam, corners, robot_mask(cam, there, openings))
-                                 for cam in cams}
-                        if min(clear.values()) >= LOOK_CLEAR:
-                            return arm, point, pitch, clear
-                        if best is None or min(clear.values()) > min(best[3].values()):
-                            best = (arm, point, pitch, clear)
-            if best is not None:
-                return best  # from closer the object would fill too much of the picture
-        return best
-
     def _arm_hiding(self, view: View, points: np.ndarray) -> str | None:
         """The arm whose picture covers most of these points' pixels in a view, if any."""
         px, depth = view.camera.project(points)
@@ -1025,43 +854,34 @@ class Scene:
         ring = np.array([c + [dx, dy, 0.0] for dx in (-0.01, 0.0, 0.01) for dy in (-0.01, 0.0, 0.01)])
         return self._arm_hiding(head, ring)
 
-    def _hidden(self, sights: list[hull.Sight], shape: hull.Shape, *, advised: bool) -> tuple[list[str], list[str]]:
-        """(warnings, notes) about sides of the object that no camera sees past.  advised: the
-        warnings already say where to look from."""
+    def _hidden(self, sights: list[hull.Sight], shape: hull.Shape) -> tuple[list[str], list[str]]:
+        """(warnings, notes) about sides of the object that no camera sees past."""
         views = self.views()
-        sides: dict[str, tuple[float, list[str], list[str]]] = {}  # side -> (reach, reasons, arms)
+        sides: dict[str, tuple[float, list[str]]] = {}  # side -> (reach, reasons)
         for h in hull.hidden_reach(sights, shape):
             if h.reach < HIDDEN_NOTE:
                 continue
-            reasons, arms = [], []
+            reasons = []
             for cam, why in h.why.items():
                 if why == "robot":
                     view = views.get(cam)
                     arm = self._arm_hiding(view, h.points) if view is not None else None
                     reasons.append(f"behind the {arm + ' arm' if arm else 'robot'} in {cam}")
-                    arms += [arm] if arm else []
                 elif why == "edge":
                     reasons.append(f"outside the {cam} picture")
             if not reasons:
                 continue
             side = _side(h.normal)  # a round object's eight directions share four names
-            reach, why0, arms0 = sides.get(side, (0.0, [], []))
-            sides[side] = (max(reach, h.reach), list(dict.fromkeys(why0 + reasons)),
-                           list(dict.fromkeys(arms0 + arms)))
+            reach, why0 = sides.get(side, (0.0, []))
+            sides[side] = (max(reach, h.reach), list(dict.fromkeys(why0 + reasons)))
         ranked = sorted(sides.items(), key=lambda kv: -kv[1][0])
         notes = [f"may reach up to {1000 * reach:.0f} mm further on its {side} side ({', '.join(why)})"
-                 for side, (reach, why, _) in ranked if reach < HIDDEN_WARN]
-        warned = [(side, entry) for side, entry in ranked if entry[0] >= HIDDEN_WARN]
-        if not warned:
-            return [], notes
+                 for side, (reach, why) in ranked if reach < HIDDEN_WARN]
         reach_text = " and ".join(f"{1000 * reach:.0f} mm further on its {side} side ({', '.join(why)})"
-                                  for side, (reach, why, _) in warned)
-        arms = list(dict.fromkeys(arm for _, (_, _, those) in warned for arm in those))
-        if arms:
-            fix = f" - move the {' and '.join(arms)} arm{'s' if len(arms) > 1 else ''} out of the way"
-        else:
-            fix = "" if advised else f" - {self._hover_advice(shape, None)}"
-        return [f"partly hidden: may reach up to {reach_text}; center and size may be off{fix}"], notes
+                                  for side, (reach, why) in ranked if reach >= HIDDEN_WARN)
+        if not reach_text:
+            return [], notes
+        return [f"partly hidden: may reach up to {reach_text}; center and size may be off"], notes
 
     # -- measuring a remembered object again ---------------------------------------------------------
     def _again(self, thing: Thing, allowed: list[str]) -> Thing:
@@ -1070,11 +890,9 @@ class Scene:
             raise Refused(f"Thing#{thing.id} is not one this episode measured: measure it from words, a Mask or a "
                           "pixel")
         views = self.views()
-        held = self._carrier(thing.id) is not None
         points = self._solid_now(thing.id, rec)
         middle = points.mean(axis=0)
         present = [views[c] for c in allowed if c in views]
-        place = None if held else points  # where an arm may cover it (a held one is in the fingers)
         text_found = self._segment_each(present, text=rec.text, min_score=CANDIDATE_MIN_SCORE,
                                         max_masks=TEXT_MAX) if rec.text else {}
         best: dict[str, tuple[float, np.ndarray, float]] = {}
@@ -1123,43 +941,24 @@ class Scene:
             overlap, m, score = best[cam]
             mask = self.register(view, m, label, score, {"again": f"Thing#{thing.id}"})
             target = _Target(mask, view, label, text=rec.text,
-                             text_found={c: a for c, a in text_found.items() if c != cam}, clicks=[middle],
-                             place=place)
+                             text_found={c: a for c, a in text_found.items() if c != cam}, clicks=[middle])
             return self._measure(target, allowed, prior=rec)[0]
-        there = "where the hand set it down" if rec.set_down else "where it was last measured"
+        arm = self._carrier(thing.id)
+        there = f"where the {arm} hand has it" if arm else \
+            "where the hand let go of it or was found without it" if rec.set_down else "where it was last measured"
+        pixels = [(v, v.camera.pixel(middle)) for v in present]
+        covered = next(filter(None, (self._covered(v, px) for v, px in pixels if px is not None)), None)
+        gone = f"no outline {there}" + (f" ({covered})" if covered else "")
         if rec.text:
             start = self._by_words(rec.text, allowed, near=middle, me=thing.id)
             if isinstance(start, Thing):
                 start.id = thing.id
-                start.why_missing = f"not {there if rec.set_down else 'where it was'}, and {start.why_missing}"
-                hidden = self._arm_over(present, place) if place is not None else None
-                if hidden is not None:
-                    start.why_missing += f" - {hidden}: move the arm aside and measure again"
+                start.why_missing = f"{gone}, and {start.why_missing}"
                 return start
             start.notes.insert(0, f"not found {there}: measured the '{rec.text}' nearest to there")
             return self._measure(start, allowed, prior=rec)[0]
-        why = f"nothing is {there} (it moved?)"
-        hidden = self._arm_over(present, place) if place is not None else None
-        if hidden is not None:
-            why += f" - {hidden}: move the arm aside and measure again, or find it again in the pictures"
-        else:
-            why += ": find it again in the pictures"
-        return Thing(id=thing.id, label=label, found=False, why_missing=why,
+        return Thing(id=thing.id, label=label, found=False, why_missing=gone,
                      seq=self.host.snap.seq, step=self.host.snap.step)
-
-    @staticmethod
-    def _arm_over(views: list[View], points: np.ndarray) -> str | None:
-        """Which arm covers the place of these points in the first picture where one covers more than
-        REFIND_HIDDEN of it (see there), said as 'the left arm covers that place in the head picture'."""
-        for view in views:
-            region, share = silhouette(view.camera, points)
-            if region is None or share < 0.5 or not region.any():
-                continue
-            on = robot_labels(view.camera, view.arms, view.openings)[region]
-            if np.count_nonzero(on) <= REFIND_HIDDEN * on.size:
-                continue
-            return _covering(label_name(int(np.bincount(on[on > 0]).argmax())).split()[0], view.cam, "that place")
-        return None
 
     @staticmethod
     def _click_for(view: View, region: np.ndarray, middle: np.ndarray) -> tuple[float, float] | None:
@@ -1202,8 +1001,7 @@ class Scene:
         if on_object is not None:
             gap = float(np.linalg.norm(np.array(on_object.xyz) - match.point))
             if gap > SPOT_AGREE:
-                spot.warning = (f"the outline there ({on_object.source}) puts the point {1000 * gap:.0f} mm away; "
-                                "check with robot.look(marks=...)")
+                spot.warning = f"the outline there ({on_object.source}) puts the point {1000 * gap:.0f} mm away"
                 spot.others.append(f"{on_object.source}: ({', '.join(f'{v:.3f}' for v in on_object.xyz)})")
             else:
                 spot.source += f", on {on_object.source}"

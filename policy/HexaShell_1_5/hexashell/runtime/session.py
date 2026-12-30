@@ -27,7 +27,7 @@ class Session:
     proxy = "hexashell.robot.proxy"
 
     def __init__(self, info: dict[str, Any]):
-        #: task_name and eval_seed (the policy server's arguments), for the records and script paths only
+        #: task_name and eval_seed (the policy server's arguments), for the records only
         self.info = dict(info or {})
         #: problems that did not stop the episode (perception unavailable ...), for result.json
         self.errors: list[str] = []
@@ -42,11 +42,6 @@ class Session:
     def record_name(self) -> str | None:
         """The record folder's name before the time stamp; None: Records' own default."""
         return None
-
-    def labels(self) -> dict[str, Any]:
-        """Fields a script path may use ({task}, {seed}, {layout})."""
-        return {"task": self.info.get("task_name"), "seed": self.info.get("eval_seed"),
-                "layout": self.info.get("layout")}
 
     # -- lifetime ------------------------------------------------------------------------------
     def open(self, settings, rec, attach: Attach) -> None:
@@ -96,7 +91,7 @@ class Session:
     def pictures_shown(self) -> None:
         """This turn's results, with the pictures robot.look took in it, have reached the model.  A host
         that keeps track of that hears of it (RobotHost: to_world checks picked pixels against the
-        pictures the model has seen, and the driver offers a hand-over at most once per turn)."""
+        pictures the model has seen)."""
         host = getattr(self, "host", None)
         if host is not None and hasattr(host, "pictures_shown"):
             host.pictures_shown()

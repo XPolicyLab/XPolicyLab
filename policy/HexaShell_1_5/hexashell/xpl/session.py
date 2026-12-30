@@ -99,7 +99,7 @@ class RoboDojoSession(Session):
 
     def result_fields(self, verdict: dict) -> dict[str, Any]:
         return {"task": self.info.get("task_name"), "seed": self.info.get("eval_seed"),
-                "layout": self.info.get("layout"), "instruction": self.instruction}
+                "instruction": self.instruction}
 
     # -- records ---------------------------------------------------------------------------------
     def _log_state(self, seq: int, obs: dict[str, Any], action: dict | None) -> None:

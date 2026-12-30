@@ -13,4 +13,4 @@ Packages:
   xpl      XPolicyLab adapter (policy server side) and the obs/action bridge
 """
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"

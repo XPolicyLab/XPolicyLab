@@ -41,9 +41,10 @@ fi
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,${NO_PROXY}}"
 export no_proxy="${NO_PROXY}"
 
+# the debug check (EVAL_ENV_TYPE=debug) starts no agent and needs no SAM3
 sam3_port=${SAM3_PORT:-18300}
 export HEXASHELL_SAM3_URL="http://127.0.0.1:${sam3_port}"
-if ! curl -sf --noproxy '*' --max-time 10 "${HEXASHELL_SAM3_URL}/health" > /dev/null; then
+if [[ "${EVAL_ENV_TYPE:-}" != debug ]] && ! curl -sf --noproxy '*' --max-time 10 "${HEXASHELL_SAM3_URL}/health" > /dev/null; then
     bash "${SCRIPT_DIR}/scripts/sam3_service.sh" start "${SAM3_GPU:-${policy_gpu_id}}" "${sam3_port}"
 fi
 

@@ -9,10 +9,11 @@ into the table, the one needing the least (weighted) joint travel wins.
 Paths: a straight line of the grasp point (orientation interpolated along the shortest turn),
 solved waypoint by waypoint from the previous solution; or a joint-space swing, checked for table
 clearance along the way (``swing_curve`` says how far its grasp point leaves the straight line).
+Only the arm and the table are looked at: neither objects nor the other arm.
 
-Speed: a :class:`Speed` sets how much one action may travel.  Motions start and end at the "end"
-limits and may go faster in between (a trapezoid-like profile), so the delicate last centimetres
-of a descent run as slowly as ever while long moves across the table take fewer actions.
+Pace: every motion runs at one pace from its first action to its last.  From the joint angles measured
+when it starts, no joint's target moves more than ``JOINT_STEP`` per action, and on a straight line the grasp
+point's target moves at most ``LINE_STEP_M`` and turns at most ``LINE_STEP_RAD``.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ from .rig import ROBODOJO, Rig
 
 #: Metres of position error that weigh as much as one radian of orientation error.
 ROT_LENGTH = 0.12
+# The values from here to LINE_JUMP_RAD are those of the open-source RoboDojo tools of PyRUA-Lean
+# (robodojo_kinematics.py; JOINT_STEP: robodojo_tools.py), see NOTICE.
 #: A pose counts as reached within these.
 POS_TOL = 0.002
 ROT_TOL = math.radians(1.0)
@@ -38,49 +41,16 @@ ROT_TOL = math.radians(1.0)
 TRAVEL_WEIGHTS = np.array([2.0, 2.0, 1.5, 1.0, 1.0, 0.5])
 #: Table clearance (metres above the table top) for the arm's joints and for the fingertips.
 JOINT_CLEARANCE = 0.015
-#: (pointing straight down, the prompt's lowest grasp point, 1.5 cm up, leaves the fingertips 2.4 mm
-#: above the table: 1.5 mm keeps that height clear of rounding)
-TIP_CLEARANCE = 0.0015
-#: Straight-line paths: one waypoint per this much travel / turn.
+TIP_CLEARANCE = 0.002
+#: Straight-line paths: one waypoint per this much travel / turn, and at least one action per waypoint.
 LINE_STEP_M = 0.02
 LINE_STEP_RAD = math.radians(8.0)
+#: No joint's target moves more than this (radians) in one action, whatever the motion: 3.75 rad/s at 0.04 s
+#: an action.  RoboDojo limits joint1 to joint6 to 5 rad/s (``velocity_limit_sim`` in its
+#: ``env/robot_manager/robot_config/x5.py``), 0.20 rad an action.
+JOINT_STEP = 0.15
 #: Consecutive line waypoints may not differ by more than this in any joint (a singularity).
 LINE_JUMP_RAD = 0.6
-
-
-@dataclass(frozen=True)
-class Speed:
-    """Per-action limits of a motion: at its ends, and in its middle ("cruise").
-
-    ``ramp`` actions at each end of a motion run at the end limits, the ones between at the cruise
-    limits - when that takes fewer actions than running all of them at the end limits.
-    Straight lines are solved at waypoints every ``fine_m`` / ``fine_rad``; actions fall between
-    them.
-    """
-    line_m: float = LINE_STEP_M
-    line_rad: float = LINE_STEP_RAD
-    cruise_m: float = LINE_STEP_M
-    cruise_rad: float = LINE_STEP_RAD
-    joint: float = 0.15
-    joint_cruise: float = 0.15
-    ramp: int = 2
-    fine_m: float = LINE_STEP_M
-    fine_rad: float = LINE_STEP_RAD
-
-    @property
-    def uniform(self) -> bool:
-        """No faster middle, and line waypoints one action apart (every action at the end limits)."""
-        return (self.cruise_m <= self.line_m and self.cruise_rad <= self.line_rad
-                and self.joint_cruise <= self.joint
-                and self.fine_m == self.line_m and self.fine_rad == self.line_rad)
-
-
-#: The motion speed: the end limits for ``ramp`` actions at each end of a motion, faster in the
-#: middle of long motions; straight lines are solved at waypoints every 1 cm and 4 degrees.
-SPEED = Speed(cruise_m=0.04, cruise_rad=math.radians(12.0), joint_cruise=0.22,
-              fine_m=0.01, fine_rad=math.radians(4.0))
-#: Gentle motions: every action at the end limits.
-GENTLE = Speed()
 
 
 @dataclass
@@ -216,7 +186,7 @@ def solve(chain: ArmChain, target: np.ndarray, current, extra_seeds=()) -> tuple
 
 
 class CachedSolver:
-    """One driver's IK results. A motion may repeat a dry run, but must still check the path and scene."""
+    """One driver's IK results. A motion may repeat a dry run, but must still check the path."""
 
     def __init__(self, capacity: int = 256):
         self.capacity = capacity
@@ -246,23 +216,16 @@ class CachedSolver:
 class Path:
     waypoints: list[np.ndarray]  # joint configurations, the first is the start
     kind: str  # "line" or "swing"
-    note: str = ""
-    dist: float = 0.0  # a line's travel (m) and turn (rad), spread evenly over its waypoints
-    turn: float = 0.0
-    #: a line's travel (m) and turn (rad) from each waypoint to the next, as solved
-    legs: list[tuple[float, float]] = field(default_factory=list)
 
 
-def line_path(chain: ArmChain, q_start, goal_q, goal_pose: np.ndarray,
-              speed: Speed = GENTLE) -> tuple[Path | None, str]:
+def line_path(chain: ArmChain, q_start, goal_q, goal_pose: np.ndarray) -> tuple[Path | None, str]:
     """A straight line of the grasp point from where ``q_start`` puts it to ``goal_pose``."""
     start_pose = chain.grasp_pose(q_start)
     dist = float(np.linalg.norm(goal_pose[:3, 3] - start_pose[:3, 3]))
     turn = angle_between(start_pose[:3, :3], goal_pose[:3, :3])
-    n = max(1, math.ceil(dist / speed.fine_m), math.ceil(turn / speed.fine_rad))
+    n = max(1, math.ceil(dist / LINE_STEP_M), math.ceil(turn / LINE_STEP_RAD))
     q = np.asarray(q_start, float)
     out = [q.copy()]
-    legs, here = [], start_pose
     for i in range(1, n + 1):
         t = i / n
         pose = np.eye(4)
@@ -276,23 +239,25 @@ def line_path(chain: ArmChain, q_start, goal_q, goal_pose: np.ndarray,
             sol = Solution(q=goal_q.copy(), pos_err=0.0, rot_err=0.0, problems=clearance_problems(chain, goal_q))
         if not (sol.pos_err <= 0.004 and sol.rot_err <= math.radians(3.0)):
             return None, f"the straight line leaves the arm's reach {100 * t:.0f}% of the way"
+        if i == n and not sol.reached:
+            return None, "the straight line does not end exactly at the pose"
         if sol.problems:
             return None, f"the straight line runs into the table ({sol.problems[0]}) {100 * t:.0f}% of the way"
         if float(np.max(np.abs(sol.q - q))) > LINE_JUMP_RAD:
             return None, f"the straight line passes a wrist singularity {100 * t:.0f}% of the way"
         q = sol.q
         out.append(q.copy())
-        there = chain.grasp_pose(q)
-        legs.append((float(np.linalg.norm(there[:3, 3] - here[:3, 3])), angle_between(here[:3, :3], there[:3, :3])))
-        here = there
-    return Path(out, "line", dist=dist, turn=turn, legs=legs), ""
+    return Path(out, "line"), ""
 
 
 def swing_path(chain: ArmChain, q_start, goal_q, samples: int = 12) -> tuple[Path | None, str]:
-    """Joints interpolated directly from start to goal (the grasp point moves on a curve)."""
+    """Joints interpolated directly from start to goal (the grasp point moves on a curve).  Checked at the
+    joint targets that will be sent, or at ``samples`` points when those are fewer; the first twelfth of the
+    way is left out, so that a hand resting on the table can leave it."""
     q0 = np.asarray(q_start, float)
     q1 = np.asarray(goal_q, float)
-    for i in range(1, samples):
+    samples = max(samples, math.ceil(float(np.max(np.abs(q1 - q0))) / JOINT_STEP))
+    for i in range(math.ceil(samples / 12), samples):
         q = q0 + (q1 - q0) * (i / samples)
         problems = clearance_problems(chain, q)
         if problems:
@@ -319,90 +284,12 @@ def swing_curve(chain: ArmChain, q_start, goal_q, samples: int = 24) -> tuple[fl
     return off, dip
 
 
-def to_actions(path: Path, max_step: float) -> list[np.ndarray]:
-    """Joint targets, one per action, no joint moving more than ``max_step`` rad per action."""
+def to_actions(path: Path, max_step: float = JOINT_STEP) -> list[np.ndarray]:
+    """Joint targets, one per action, evenly spread between waypoints, no joint moving more than
+    ``max_step`` rad per action."""
     out = []
     for a, b in zip(path.waypoints[:-1], path.waypoints[1:]):
         n = max(1, math.ceil(float(np.max(np.abs(b - a))) / max_step))
         for i in range(1, n + 1):
             out.append(a + (b - a) * (i / n))
     return out
-
-
-def actions_for(path: Path, speed: Speed) -> list[np.ndarray]:
-    """Joint targets, one per action, for ``path`` at ``speed`` (see :class:`Speed`)."""
-    if speed.uniform or (path.kind == "line" and path.dist == 0.0 and path.turn == 0.0):
-        return to_actions(path, speed.joint)
-    if path.kind == "line":
-        return _line_actions(path, speed)
-    out = []
-    for a, b in zip(path.waypoints[:-1], path.waypoints[1:]):
-        big = float(np.max(np.abs(b - a)))
-        out.extend(a + (b - a) * t for t, _ in _profile(big / speed.joint, big / speed.joint_cruise, speed.ramp))
-    return out
-
-
-def _profile(ends: float, fast: float, ramp: int) -> list[tuple[float, bool]]:
-    """Where a motion's actions end (fractions of it) and which of them cruise.
-
-    ``ends`` and ``fast`` are the motion's length in end-limit and in cruise-limit actions.  Without
-    a saving, every action is an end-limit one, evenly spread (as :func:`to_actions` spreads them).
-    """
-    plain = max(1, math.ceil(ends))
-    if ends > 2 * ramp:
-        a = ramp / ends  # the share of the motion in each end's ramp
-        n_mid = max(1, math.ceil((1.0 - 2.0 * a) * fast))
-        if 2 * ramp + n_mid < plain:
-            marks = [a * i / ramp for i in range(1, ramp + 1)]
-            marks += [a + (1.0 - 2.0 * a) * i / n_mid for i in range(1, n_mid + 1)]
-            marks += [1.0 - a + a * i / ramp for i in range(1, ramp + 1)]
-            marks[-1] = 1.0
-            return list(zip(marks, [False] * ramp + [True] * n_mid + [False] * ramp))
-    return [(i / plain, False) for i in range(1, plain + 1)]
-
-
-def _line_actions(path: Path, speed: Speed) -> list[np.ndarray]:
-    """A line's actions, placed by cost along its waypoints.
-
-    Each leg between waypoints costs the largest of its travel, turn and joint move over one action's
-    limits (at the end pace, and at the cruise pace); an action ends where the cost since the last one
-    reaches 1, so none exceeds a limit, and what one leg leaves over is carried into the next instead
-    of rounding up to a whole action.  The profile is :func:`_profile`'s: ``ramp`` actions at each end
-    at the end limits, the ones between at the cruise limits, when that takes fewer actions.
-    """
-    n = len(path.waypoints) - 1
-    legs = np.asarray(path.legs, float) if path.legs else np.tile([path.dist / n, path.turn / n], (n, 1))
-    # the legs as solved, less up to 0.1 % of solver noise (a waypoint may be 0.2 mm, 0.05 degrees off
-    # the line), which would put an exact 8 cm descent a hair over 4 actions
-    sums = legs.sum(axis=0)
-    legs = legs * np.clip(np.divide([path.dist, path.turn], sums, out=np.ones(2), where=sums > 0), 0.999, 1.0)
-    moves = np.max(np.abs(np.diff(np.asarray(path.waypoints), axis=0)), axis=1)
-
-    def cost(m: float, rad: float, joint: float) -> np.ndarray:  # in actions, at each waypoint
-        return np.concatenate([[0.0], np.cumsum(np.maximum.reduce([legs[:, 0] / m, legs[:, 1] / rad, moves / joint]))])
-
-    ends = cost(speed.line_m, speed.line_rad, speed.joint)
-    fast = cost(speed.cruise_m, speed.cruise_rad, speed.joint_cruise)
-    index = np.arange(n + 1.0)
-    total, ramp = float(ends[-1]), speed.ramp
-    plain = max(1, math.ceil(total - 1e-9))
-    marks = np.interp(total * np.arange(1, plain + 1) / plain, ends, index)
-    if total > 2 * ramp:
-        a, b = np.interp([ramp, total - ramp], ends, index)  # where the ramps end
-        lo, hi = np.interp([a, b], index, fast)
-        n_mid = max(1, math.ceil(hi - lo - 1e-9))
-        if 2 * ramp + n_mid < plain:
-            marks = np.concatenate([np.interp(np.arange(1.0, ramp + 1), ends, index),
-                                    np.interp(lo + (hi - lo) * np.arange(1, n_mid + 1) / n_mid, fast, index),
-                                    np.interp(total - ramp + np.arange(1.0, ramp + 1), ends, index)])
-    return [_along(path.waypoints, s / n) for s in marks[:-1]] + [path.waypoints[-1].copy()]
-
-
-def _along(waypoints: list[np.ndarray], t: float) -> np.ndarray:
-    """Joints a fraction ``t`` of the way along evenly spaced waypoints."""
-    n = len(waypoints) - 1
-    if t >= 1.0:
-        return waypoints[-1].copy()
-    x = max(t, 0.0) * n
-    i = min(int(x), n - 1)
-    return waypoints[i] + (waypoints[i + 1] - waypoints[i]) * (x - i)

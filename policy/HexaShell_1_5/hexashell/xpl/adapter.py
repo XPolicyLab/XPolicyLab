@@ -90,9 +90,10 @@ class PolicyHost:
         return self.bridge.next_actions()
 
     def on_trial_end(self, result: dict[str, Any] | None = None) -> bool:
+        del result  # an outcome sent with the call is never read
         if self.debug:
             return True
-        self.bridge.conclude(dict(result or {}))
+        self.bridge.conclude({})
         thread = self.thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(self.wrap_up_s)  # the record is written before the client moves on

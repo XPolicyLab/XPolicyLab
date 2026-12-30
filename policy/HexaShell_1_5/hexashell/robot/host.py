@@ -15,7 +15,7 @@ import numpy as np
 
 from ..errors import Refused
 from ..kernel.host import CallFailed, Stop
-from ..motion.driver import Driver, EpisodeOver, MotionError, Solid, display_angles
+from ..motion.driver import Driver, EpisodeOver, MotionError, display_angles
 from ..motion.chain import slide
 from ..motion.rig import ROBODOJO, Rig
 from ..state import CAMERAS, Snapshot, parse_obs
@@ -41,7 +41,7 @@ class RobotHost:
     def __init__(self, bridge: Bridge | None, first: Snapshot, *, scene=None,
                  log: Callable[[dict], None] | None = None,
                  attach: Callable[[str, np.ndarray, str], None] | None = None,
-                 on_step: Callable[[int, dict, dict], None] | None = None, speed=None, rig: Rig = ROBODOJO,
+                 on_step: Callable[[int, dict, dict], None] | None = None, rig: Rig = ROBODOJO,
                  held_width: bool = False):
         self.bridge = bridge
         #: the width a hand holds in Move and state() results (Move.held_m, ArmStatus.width_m)
@@ -55,7 +55,7 @@ class RobotHost:
         self.attach = attach or (lambda kind, image, caption: None)
         self.on_step = on_step or (lambda seq, obs, action: None)
         self.rig = rig
-        self.driver = Driver(self, first, log=self.log, speed=speed, rig=rig)
+        self.driver = Driver(self, first, log=self.log, rig=rig)
         self.scene = scene
         self.verdict: dict | None = None
         #: the perception told when a hand closes on something and lets go (see _carry), if any
@@ -134,7 +134,7 @@ class RobotHost:
 
     def _carry(self, before: dict) -> None:
         """Tell the perception what a motion did with the hands: let go (the fingers opened - as the motion
-        started -, what they held slipped out, or they closed anew) and closed on something."""
+        started -, closed fully, or closed anew) and closed on something."""
         d = self.driver
         for arm, (start, squeezing, holding, caught) in before.items():
             opened = squeezing and not d.squeezing(arm)
@@ -142,34 +142,22 @@ class RobotHost:
             if opened or anew or (holding and d.holding(arm) is not True):
                 self.carry.released(start if opened else d.grasp_pose(arm), arm)
             if anew and d.grasped[arm]:
-                held = d.held_thing[arm]
-                self.carry.grasped(d.grasp_pose(arm), arm, held[0] if held is not None else None)
+                self.carry.grasped(d.grasp_pose(arm), arm)
 
     # -- motion ------------------------------------------------------------------------------------
     def _goto(self, arm, xyz=None, *, by=None, pitch=None, yaw=None, roll=None, grip=None, path="auto",
-              dry_run=False, contact=False, gentle=False):
+              dry_run=False):
+        spec = dict(xyz=None if xyz is None else point_of(xyz), by=by, pitch=_num(pitch, "pitch"),
+                    yaw=_num(yaw, "yaw"), roll=_num(roll, "roll"), grip=grip, path=path)
         if dry_run:  # True, or an earlier dry run to go on from (Driver.chain_goto)
-            return self.driver.chain_goto(arm, _after(dry_run), things=self._solids(),
-                                          xyz=None if xyz is None else point_of(xyz), by=by, pitch=_num(pitch, "pitch"),
-                                          yaw=_num(yaw, "yaw"), roll=_num(roll, "roll"), grip=grip, path=path,
-                                          contact=bool(contact), gentle=bool(gentle))
-        move = self.driver.goto(arm, None if xyz is None else point_of(xyz), by=by, pitch=_num(pitch, "pitch"),
-                                yaw=_num(yaw, "yaw"), roll=_num(roll, "roll"), grip=grip, path=path,
-                                dry_run=bool(dry_run), things=self._solids(), contact=bool(contact),
-                                gentle=bool(gentle))
+            return self.driver.chain_goto(arm, _after(dry_run), **spec)
+        move = self.driver.goto(arm, **spec)
         if self.held_width:
             self._receipt(move)
-        if not move.moved and not move.dry_run:
-            # refused: the cell stops here (unless it catches NotExecuted), so that its next motions
-            # do not run from the wrong place
+        if not move.moved:
+            # a request that cannot be carried out: an error, as for any other bad argument, so that the
+            # motions after it in the cell do not run from the wrong place
             raise CallFailed("NotExecuted", str(move))
-        # the same when the move ran but something stopped it, or what it held slipped out
-        if move.halt == "Dropped":
-            rest = ("the rest of the motion and the cell were skipped - look where it went" if move.skipped else
-                    "the rest of the cell was skipped so you can look")
-            raise CallFailed("Dropped", f"{move}\n{rest}")
-        if move.halt == "Blocked":
-            raise CallFailed("Blocked", f"{move}\nthe move ran; the rest of the cell was skipped so you can look")
         return move
 
     def _receipt(self, move: R.Move) -> None:
@@ -180,13 +168,8 @@ class RobotHost:
 
     def _gripper(self, arm, opening, dry_run=False):
         if dry_run:
-            return self.driver.chain_gripper(arm, opening, _after(dry_run), things=self._solids())
-        grip = self.driver.gripper(arm, opening, things=self._solids())
-        # an open that left the fingers on what they held (the lift that follows would take it along), or a
-        # close on the open fingertips' rest
-        if grip.halt == "Blocked":
-            raise CallFailed("Blocked", f"{grip}\nthe rest of the cell was skipped so you can look")
-        return grip
+            return self.driver.chain_gripper(arm, opening, _after(dry_run))
+        return self.driver.gripper(arm, opening)
 
     def _home(self, arm="both"):
         return self.driver.home(arm)
@@ -225,24 +208,6 @@ class RobotHost:
         if self.scene is None:
             return R.ThingList()
         return R.ThingList(self.scene.things())
-
-    def _solids(self) -> list[Solid]:
-        """The measured Things as upright boxes, for goto to check its path against (not those measured
-        in a hand, which have moved with it)."""
-        if self.scene is None:
-            return []
-        solids = []
-        for t in self.scene.things():
-            if not t.found or t.center_xyz is None or t.size is None or t.top is None or t.on.startswith("held"):
-                continue
-            length, width, height = (float(v) for v in t.size)
-            ring = t.round or t.grip_yaw is None
-            solids.append(Solid(id=t.id, label=t.label, center=(float(t.center_xyz[0]), float(t.center_xyz[1])),
-                                half=(length / 2, (length if ring else width) / 2),
-                                heading=0.0 if t.grip_yaw is None else float(t.grip_yaw) - 90.0, round=ring,
-                                bottom=float(t.on_z) if t.on_z is not None else float(t.top) - height,
-                                top=float(t.top), views=len(t.views), step=t.step))
-        return solids
 
     # -- reading ---------------------------------------------------------------------------------
     def _task(self):
@@ -316,10 +281,9 @@ class RobotHost:
                                                                     else ""), notes=notes)
 
     def pictures_shown(self) -> None:
-        """The pictures robot.look took this turn, and the turn's results, have reached the model."""
+        """The pictures robot.look took this turn have reached the model."""
         self.shown.update(self.looked)
         self.looked = {}
-        self.driver.new_turn()
 
     def _outlines(self, masks, cam: str) -> list[tuple[np.ndarray, str]]:
         if masks is None:

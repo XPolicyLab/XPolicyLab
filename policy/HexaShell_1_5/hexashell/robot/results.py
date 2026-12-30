@@ -40,11 +40,9 @@ class Move:
     err_deg: float = 0.0
     steps: int = 0
     path: str = ""
-    blocked: bool = False
-    dropped: bool = False  # what the gripper held slipped out on the way
-    lag_mm: float = 0.0  # how far the grasp point ended behind its command (BLOCKED above 5 mm)
-    skipped: int = 0  # actions of the plan not sent: it stopped early (stalled, or what it held slipped out)
-    halt: str = ""  # 'Blocked' or 'Dropped': the error the call raises so that the rest of the cell does not run
+    blocked: bool = False  # the grasp point ended more than 5 mm behind its command
+    dropped: bool = False  # what the gripper had caught is gone: it closed fully, on this motion or before it
+    lag_mm: float = 0.0  # how far the grasp point ended behind its command
     dry_run: bool = False
     notes: list[str] = field(default_factory=list)
     alternatives: list[str] = field(default_factory=list)
@@ -106,21 +104,16 @@ class Grip:
     goal: float = 1.0
     steps_used: int | None = None
     notes: list[str] = field(default_factory=list)
-    # 'Blocked': an open that left the fingers on what they held, or a close not done; the call raises it
-    halt: str = ""
-    refused: bool = False  # a close not done (the fingertips rest on something): the fingers did not move
 
     def __repr__(self) -> str:
         left = "" if self.steps_used is None else f"  [{self.steps_used} steps used]"
-        if self.refused:
-            state = f"NOT closed (still open {self.opening:.2f})"
-        elif self.goal <= 0.05:
+        if self.goal <= 0.05:
             if self.holding:
                 state = f"closed on something ~{100 * self.width_m:.1f} cm wide (holding)"
             elif self.holding is None:
                 state = f"the fingers did not close (still ~{100 * self.width_m:.1f} cm apart)"
             else:
-                state = "closed fully (empty - unless it is something thin like cloth or paper: check a picture)"
+                state = "closed fully (nothing between the pads, or something as thin as cloth or paper)"
         else:
             state = f"open {self.opening:.2f} (gap ~{100 * self.width_m:.1f} cm)"
         lines = [f"Grip {self.arm}: {state}  {self.steps} steps{left}"]
@@ -136,7 +129,7 @@ class Homing:
     steps: int = 0
     steps_used: int | None = None
     notes: list[str] = field(default_factory=list)
-    dropped: bool = False  # what a gripper held slipped out on the way
+    dropped: bool = False  # what a gripper had caught is gone: it closed fully, on this motion or before it
 
     @property
     def ok(self) -> bool:
@@ -159,7 +152,7 @@ class PlannedGrip:
     """robot.gripper(..., dry_run=...): a gripper change planned, not done."""
     arm: str
     opening: float
-    steps: int = 0  # what it is counted at (a gripper change takes about 5-7 steps)
+    steps: int = 0  # what it is counted at (driver.CHAIN_GRIP_STEPS)
     reached: bool = True
     dry_run: bool = True
     chain: int | None = None  # the id it is kept under, for a dry run after it
@@ -250,7 +243,7 @@ class Thing:
     top: float | None = None
     size: tuple[float, float, float] | None = None  # length (long side), width, height (m)
     grip_yaw: float | None = None  # yaw for a top-down grasp closing across the short side (None: round)
-    on: str = "table"  # what it rests on: "table", "Thing#2", "held by left", "z 0.812"
+    on: str = "table"  # what it rests on: "table", "Thing#2", "held by left", "something at z 0.812"
     on_z: float | None = None
     views: list[str] = field(default_factory=list)
     err_mm: float | None = None
@@ -370,7 +363,7 @@ class ArmStatus:
         if self.goal <= 0.05:
             grip = ("closed, holding" + (f" ~{100 * self.width_m:.1f} cm" if self.width_m is not None else "")
                     if self.holding else "closed fully (empty, or something thin)"
-                    if self.holding is not None else "closed, but the fingers stayed about fully open (blocked?)")
+                    if self.holding is not None else "told to close, but the fingers stayed about fully open")
         else:
             grip = f"open {self.gripper:.2f}"
         home = "home" if self.home_dist_m < 0.01 and self.home_turn_deg < 3 else \

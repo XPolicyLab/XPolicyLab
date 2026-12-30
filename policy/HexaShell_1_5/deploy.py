@@ -1,14 +1,18 @@
 """RoboDojo-side episode loop for HexaShell (runs in the simulator's Python; stdlib only).
 
 The policy is a language model that writes and runs code while the episode is on, so this loop
-differs from a plain policy loop in three ways:
+differs from a plain policy loop in four ways:
 
 1. ``get_action`` may answer "wait" (the model is still thinking): ask again, the simulation
    stands still meanwhile.
-2. An empty answer means the agent is done: leave the loop and let RoboDojo judge the scene.
+2. An empty answer means the agent is done: the robot holds still, the last action repeated, until
+   RoboDojo ends the episode.
 3. When the episode is over, ``trial_end`` tells the policy server.
+4. ``validate_action_chunk`` is not called: it reads more of the environment than the three calls below.
+   An answer is one action, built by the policy's own motion code.
 
-The observations go to the policy server as RoboDojo returns them; nothing is added to them.
+Of the environment the loop uses ``get_obs``, ``take_action`` and ``is_episode_end`` only.  The
+observations go to the policy server as RoboDojo returns them; nothing is added to them.
 """
 
 from __future__ import annotations
@@ -24,18 +28,15 @@ def _is_wait(answer: Any) -> bool:
             and answer[0].get(WAIT_KEY) == "wait")
 
 
-def _close_out(env: Any) -> None:
-    """The agent stopped before RoboDojo ended the episode: run the final judgement now."""
-    if env.is_episode_end() or not hasattr(env, "success"):
-        return
-    running = env.get_running_env_idx_list() if hasattr(env, "get_running_env_idx_list") else [0]
-    for idx in running:
-        env.success[idx] = False
-    env.is_episode_end()
+def _as_observed(obs: Any) -> dict[str, list[float]]:
+    """An action that keeps every joint and gripper where the observation has them."""
+    return {key: [float(v) for v in values] for key, values in obs["state"].items()
+            if key.endswith(("_arm_joint_state", "_ee_joint_state"))}
 
 
 def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
     model_client.call(func_name="reset")
+    last = None  # the last action taken
     try:
         while not TASK_ENV.is_episode_end():
             obs = TASK_ENV.get_obs()
@@ -44,13 +45,16 @@ def eval_one_episode(TASK_ENV: Any, model_client: Any) -> None:
             while _is_wait(answer):
                 answer = model_client.call(func_name="get_action")
             if not answer:
+                hold = last or _as_observed(obs)
+                while not TASK_ENV.is_episode_end():
+                    TASK_ENV.take_action(hold)
                 break
             for action in answer:
                 TASK_ENV.take_action(action)
+                last = action
                 if TASK_ENV.is_episode_end():
                     break
     finally:
-        _close_out(TASK_ENV)
         try:
             model_client.call(func_name="trial_end")
         except Exception as exc:  # noqa: BLE001 - the trial stands either way

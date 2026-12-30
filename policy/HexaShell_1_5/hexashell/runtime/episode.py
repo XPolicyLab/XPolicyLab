@@ -4,10 +4,10 @@ The model works through two tools: ``python`` runs a cell in the sandboxed worke
 ``robot.*`` calls come back here and are answered by the session, which drives the robot) and
 ``finish`` stops the episode.  After every reply its cells run in order; the pictures they asked
 for with ``robot.look`` follow in one ``user`` message.  The loop ends when the benchmark ends the
-episode (on success or at its step limit), when the model calls ``finish``, or at a limit (replies,
-time, the gateway giving up); the scene is then judged as it stands.  Before the conversation would
-outgrow the model's context window (``context_window``, 256k), the model sums it up and the summary
-takes its place, as in OpenAI's Codex (:mod:`hexashell.runtime.compaction`, :meth:`Episode._compact`).
+episode, when the model calls ``finish``, or at a limit (replies, time, the gateway giving up); the
+scene is then judged as it stands.  Before the conversation would outgrow the model's context window
+(``context_window``, 256k), the model sums it up and the summary takes its place, as in OpenAI's Codex
+(:mod:`hexashell.runtime.compaction`, :meth:`Episode._compact`).
 
 What depends on the benchmark (observations, the ``robot`` calls, the task card, the verdict) is
 the :class:`~hexashell.runtime.session.Session`'s; RoboDojo's is built by :func:`play`.
@@ -51,19 +51,18 @@ TOOLS = [
             "required": ["code"]}}},
     {"type": "function", "function": {
         "name": "finish",
-        "description": ("End the episode now; the scene is judged as it is. The episode ends by itself the moment "
-                        "the task is complete, so only call this when nothing you can still do would raise the "
-                        "score."),
+        "description": ("End your work on the episode: from then on the robot holds still, and the scene is judged "
+                        "as it is. Call it when the scene matches the task's description, or when you cannot get "
+                        "any further."),
         "parameters": {"type": "object", "properties": {
-            "status": {"type": "string", "enum": ["stuck", "keep_partial"],
-                       "description": ("stuck: no way forward; keep_partial: more attempts would risk the "
-                                       "partial result.")},
-            "summary": {"type": "string", "description": "What was achieved and what is missing."}},
+            "status": {"type": "string", "enum": ["done", "keep_partial", "stuck"],
+                       "description": ("done: the scene matches the description; keep_partial: stop here to keep "
+                                       "what has been achieved; stuck: no way forward.")},
+            "summary": {"type": "string", "description": "What was achieved and what is missing, if anything."}},
             "required": ["status", "summary"]}}},
 ]
 
-NUDGE = ("The episode is still running, so the task is not complete yet (it ends by itself the moment it is). "
-         "Continue with the python tool; call finish only if nothing you can still do would raise the score.")
+NUDGE = "Your reply had no tool call. Go on with the python tool, or call finish to end the episode."
 
 
 @dataclass
@@ -123,9 +122,6 @@ class Settings:
     #: only for a self-hosted model behind a router: send the episode's name with every request
     #: (X-Session-Id), so that the router keeps the episode on one replica; off: the header is not sent
     session_header: bool = False
-    #: a file of cells to run instead of asking the model (see runtime/script.py); {task}, {seed} and
-    #: {layout} in the path are filled in per episode
-    script: str = ""
 
     @classmethod
     def from_config(cls, cfg: dict[str, Any]) -> "Settings":
@@ -222,11 +218,7 @@ class Episode:
         # the episode's name: its record's name and a random part, unique across policy machines; it
         # picks the replica, and with session_header it is sent as X-Session-Id
         name = f"{self.rec.dir.name}-{uuid.uuid4().hex[:8]}"
-        if s.script:
-            from .script import ScriptGateway
-
-            self.gateway = ScriptGateway(s.script.format(**session.labels()), log=self.rec.event)
-        elif s.api == "anthropic":
+        if s.api == "anthropic":
             self.gateway = AnthropicGateway(s.api_base, s.api_key(), s.model, display=s.thinking_display,
                                             reasoning_effort=s.reasoning_effort, max_tokens=s.max_tokens,
                                             request_timeout_s=s.request_timeout_s, stream=s.stream, log=self.rec.event,
@@ -242,7 +234,7 @@ class Episode:
                                    data_parallel_size=s.data_parallel_size)
         else:
             raise ValueError(f"unknown api {s.api!r}: use openai or anthropic")
-        self.stream_exec_active = (s.stream_exec and s.api == "openai" and not s.script
+        self.stream_exec_active = (s.stream_exec and s.api == "openai"
                                    and getattr(self.gateway, "stream", False))
         self.kernel = Kernel(self.rec.workspace, session.dispatch, cpu_s=s.cell_cpu_s, idle_s=s.cell_idle_s,
                              total_s=s.cell_total_s, proxy=session.proxy, log=self.rec.event)
@@ -254,8 +246,7 @@ class Episode:
                     for cam, image in session.start_pictures()]
         self.conv.user(text, pictures)
         self.conv.head = len(self.conv.messages)  # the system prompt and the task card stay through compactions
-        # a script asks no model, so nothing could write a summary
-        self.compact_at = 0 if s.script else compaction.compact_at(s.context_window, s.max_tokens, s.compact_limit)
+        self.compact_at = compaction.compact_at(s.context_window, s.max_tokens, s.compact_limit)
         self.rec.write_text("prompt.md", self.conv.messages[0]["content"] + "\n\n" + text)
         self.rec.event({"kind": "start", "settings": self._settings_record(), "card": self.used,
                         "perception": session.perception, "compact_at": self.compact_at})
@@ -361,7 +352,7 @@ class Episode:
             status = str(args.get("status") or "")
             self.finish = {"status": status, "summary": str(args.get("summary") or "")}
             self.rec.event({"kind": "finish", **self.finish})
-            return "Finishing: the episode ends now and the scene is judged as it stands."
+            return "Finishing: the robot holds still from now on, and the scene is judged as it stands."
         return f"There is no tool named {name!r}; use python or finish."
 
     # -- context compaction (runtime/compaction.py) ----------------------------------------------

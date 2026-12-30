@@ -39,7 +39,7 @@ def down_at_grasp(grasp: np.ndarray, end: np.ndarray) -> tuple[float, float, flo
 
 
 def angles_of(rot: np.ndarray) -> tuple[float, float, float]:
-    """(pitch, yaw, roll) in degrees of a link6 rotation."""
+    """(pitch, yaw, roll) in degrees of a link6 rotation (adapted from PyRUA-Lean, see NOTICE)."""
     point = rot[:, 0]
     pitch = math.degrees(math.asin(max(-1.0, min(1.0, -float(point[2])))))
     if math.hypot(point[0], point[1]) < _VERTICAL:
@@ -62,8 +62,3 @@ def closing_axis_heading(rot: np.ndarray) -> float:
     """Heading (degrees, mod 180) of the line the fingers close along, projected on the table."""
     close = rot[:, 1]
     return math.degrees(math.atan2(close[1], close[0])) % 180.0
-
-
-def finger_flip(rot: np.ndarray) -> np.ndarray:
-    """The same pointing direction with the fingers turned half a turn (an empty gripper's twin)."""
-    return rot @ rot_x(math.pi)

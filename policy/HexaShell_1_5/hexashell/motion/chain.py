@@ -139,24 +139,6 @@ def slide(pose: np.ndarray, reach: float) -> np.ndarray:
     return out
 
 
-def link_points(chain: ArmChain, q, spacing: float = 0.02) -> np.ndarray:
-    """Points about ``spacing`` apart along the arm's centre line, from joint 1 to the fingertips.
-    The same chain always gives the same number of points, in the same order."""
-    frames = chain.frames(q)
-    corners = [f[:3, 3] for f in frames] + [slide(frames[-1], chain.rig.tip_reach)[:3, 3]]
-    out = [corners[0]]
-    for a, b in zip(corners, corners[1:]):
-        n = max(1, math.ceil(float(np.linalg.norm(b - a)) / spacing))
-        out.extend(a + (b - a) * (k / n) for k in range(1, n + 1))
-    return np.array(out)
-
-
-def arm_gap(points_a: np.ndarray, points_b: np.ndarray) -> float:
-    """The closest distance between two arms' centre lines (from :func:`link_points`).  The links
-    and grippers are thick: arms whose centre lines are 6-8 cm apart touch."""
-    return float(np.min(np.linalg.norm(points_a[:, None, :] - points_b[None, :, :], axis=2)))
-
-
 @lru_cache(maxsize=4)
 def _all_joints(path: Path = URDF_PATH) -> dict[str, Joint]:
     return read_urdf_joints(path)

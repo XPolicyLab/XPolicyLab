@@ -3,8 +3,8 @@
 The system prompt is ``prompts/<bench>/*.md`` in file-name order.  The task card is built from the
 first observation: the instruction, RoboDojo's official task text (``obs["extra_info"]
 ["detailed_instruction"]``: Description and public Scoring, verbatim), the start pose of both arms,
-and the three start pictures.  Under the Agent Track rules of 2026-11-14 the official
-text is the only task-specific text in the card; the task's name is not shown.
+and the three start pictures.  The instruction and the official text are the only task-specific text
+in the card; the task's name is not shown.
 """
 
 from __future__ import annotations

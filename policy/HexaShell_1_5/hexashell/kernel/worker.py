@@ -104,7 +104,7 @@ class Worker:
         self.call_id = 0
         self.calling = False  # between a robot call's request and its answer
         self.held: BaseException | None = None  # what a signal would have raised there: it comes after the answer
-        from ..robot.proxy import Blocked, Dropped, NotExecuted, RobotError
+        from ..robot.proxy import NotExecuted, RobotError
         from ..robot.results import NotFound
 
         import math
@@ -115,11 +115,11 @@ class Worker:
         self.ns = {"__name__": "__cell__", "__builtins__": cell_builtins(workspace)}
         self.ns["__builtins__"]["help"] = _help
         self.ns.update(robot=robot, np=np, math=math, RobotError=RobotError, NotExecuted=NotExecuted,
-                       Blocked=Blocked, Dropped=Dropped, NotFound=NotFound)
+                       NotFound=NotFound)
 
     # -- robot calls -----------------------------------------------------------------------------
     def _rpc(self, name, args, kwargs):
-        from ..robot.proxy import Blocked, Dropped, NotExecuted, RobotError
+        from ..robot.proxy import NotExecuted, RobotError
         from ..robot.results import NotFound
         from . import wire
 
@@ -145,7 +145,7 @@ class Worker:
         if msg[0] == "result":
             return msg[2]
         _, _, etype, text = msg
-        kinds = (NotFound, NotExecuted, Blocked, Dropped, ValueError, TypeError)
+        kinds = (NotFound, NotExecuted, ValueError, TypeError)
         raise {kind.__name__: kind for kind in kinds}.get(etype, RobotError)(text)
 
     def _signalled(self, signum, frame) -> None:
