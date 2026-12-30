@@ -1,0 +1,5 @@
+model: gpt-6.3-astra
+effort: high
+request_timeout_s: 180.0
+keepalive_s: 90.0
+segmenter_checkpoint: checkpoints/sam3/sam3.pt
