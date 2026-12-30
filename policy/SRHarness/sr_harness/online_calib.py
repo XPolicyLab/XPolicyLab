@@ -684,12 +684,13 @@ def _calibrate_head_camera_blink(env, home_poses: dict) -> dict:
     def _rot_loc(R_h, sgn, yd=0.0, pd=0.0):
         return R_h @ Rotation.from_euler("zy", [sgn * yd, pd], degrees=True).as_matrix()
 
+    # All blink poses strictly >= 0.99m (22.5cm above table -> clears 14.5cm vases & 7.2cm cups with 8cm+ margin!)
     blink_specs = [
-        ("b1_lo_in",  0.13, -0.24, 0.85,   0.0,   0.0),
-        ("b2_lo_far", 0.26, -0.06, 0.86,   0.0,  -8.0),
-        ("b3_md_yaw", 0.17, -0.18, 0.94, -24.0,  -8.0),
-        ("b4_hi_out", 0.27, -0.24, 1.04,   0.0,   0.0),
-        ("b5_hi_far", 0.15, -0.08, 1.04, +28.0, -10.0),
+        ("b1_lo_in",  0.13, -0.26, 0.99,   0.0,   0.0),
+        ("b2_lo_far", 0.25, -0.06, 0.99,   0.0,  -6.0),
+        ("b3_md_yaw", 0.17, -0.16, 1.04, -22.0,  -8.0),
+        ("b4_hi_out", 0.27, -0.24, 1.09,   0.0,   0.0),
+        ("b5_hi_far", 0.15, -0.12, 1.08, +26.0,  -8.0),
     ]
 
     cur_r, cur_l, g_cur = home_r.copy(), home_l.copy(), 1.0

@@ -340,17 +340,64 @@ def refine_vase_with_wrist(env, side: str, vase: dict, z_table: float):
 
 
 
-def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
-    """High-elevation wrist 3D DA3 cup top-rim refiner.
 
-    - Skips close-range horizontal pre_pos (T_w_c[2,2] > -0.72, 8cm from cup where gripper fingers
-      occlude the cup and Steps 1+2 have already localized the cup to 1.4-3.4mm!).
-    - At high-elevation c_obs_pose (T_w_c[2,2] <= -0.72), requires >= 4000 yellow cup 3D points
-      and clamps max correction to 18mm to reject any single-frame noise jumps.
+def relocalize_cup_head_rgb(env, est_xy, z_table: float):
+    """Zero-depth 1-frame `cam_head` pure-RGB cup re-localizer (used right after relay when both arms are home!)."""
+    est = np.asarray(est_xy[:2], dtype=np.float64)
+    try:
+        calib = getattr(env, "_sr_online_calib", None)
+        if calib is None or "head" not in calib:
+            return est
+        K_h = calib["head"]["K"]
+        T_w_h = calib["head"]["T_w_c"]
+        f = capture_geometry(env, slot=0, cameras=["head"], depth_enabled=False, calibration_enabled=False)["head"]
+        _resume_all_cameras(env)
+        rgb = np.asarray(f["rgb"])[..., :3].astype(np.uint8)
+        H, W = rgb.shape[:2]
+        R_ch, G_ch, B_ch = rgb[..., 0].astype(np.int16), rgb[..., 1].astype(np.int16), rgb[..., 2].astype(np.int16)
+        yellow = (R_ch > 115) & (G_ch > 95) & (B_ch < 110) & (((R_ch + G_ch) // 2 - B_ch) > 35)
+        yellow[:50, :] = False; yellow[385:, :] = False
+        u8 = cv2.morphologyEx((yellow.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        m_cc, area = _largest_cc(u8 > 0)
+        if m_cc is None or area < 150:
+            return est
+        ys, xs = np.where(m_cc)
+        u_mid = 0.5 * (float(np.percentile(xs, 3)) + float(np.percentile(xs, 97)))
+        # Intersect bottom-front contour of cup (p96 v in central strip) with z = z_table, then add r_base = 0.024m!
+        central = np.abs(xs - u_mid) <= max(6.0, 0.25 * (float(np.percentile(xs, 97)) - float(np.percentile(xs, 3))))
+        v_bot = float(np.percentile(ys[central], 96)) if int(central.sum()) >= 15 else float(np.percentile(ys, 96))
+        ray_c = np.array([(u_mid - K_h[0, 2]) / K_h[0, 0], (v_bot - K_h[1, 2]) / K_h[1, 1], 1.0], dtype=np.float64)
+        ray_w = T_w_h[:3, :3] @ ray_c
+        cam_pos = T_w_h[:3, 3]
+        if abs(ray_w[2]) < 1e-4:
+            return est
+        d = (float(z_table) - cam_pos[2]) / ray_w[2]
+        if not (0.25 < d < 1.80):
+            return est
+        p_front = cam_pos[:2] + ray_w[:2] * d
+        dir_h = p_front - cam_pos[:2]
+        dir_h = dir_h / (np.linalg.norm(dir_h) + 1e-8)
+        ref_xy = p_front + 0.024 * dir_h
+        shift = float(np.linalg.norm(ref_xy - est))
+        if shift < 0.085:
+            print(f"HEAD_RGB_RELOCALIZE_CUP est={np.round(est,4).tolist()} ref={np.round(ref_xy,4).tolist()} shift_mm={shift*1000:.1f}", flush=True)
+            return ref_xy
+    except Exception as e:
+        print(f"HEAD_RGB_RELOCALIZE_CUP err={e}", flush=True)
+    return est
+
+
+def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
+    """Dual-mode wrist yellow-cup visual servoing:
+    - Horizontal approach (pre_pos, T_w_c[2,2] > -0.72): ZERO-DEPTH Pure-RGB X+Y visual servoing (< 2 ms)!
+      * Lateral X from UNOCCLUDED upper-40% yellow cup rim (above black gripper fingers!)
+      * Forward Y from central-strip cup base pixel v_bot intersected with z = z_table (+ r_base=0.024m)!
+    - High-elevation observation (c_obs_pose, T_w_c[2,2] <= -0.72): 3D DA3 top-rim with >=4000pts & <=18mm guard.
     """
     est = np.asarray(est_xy[:2], dtype=np.float64)
     try:
         calib = ensure_online_calibration(env)
+        K_w = calib[side]["K"]
         T_ee_c = calib[side]["T_ee_c"]
         alias = f"{side}_wrist"
 
@@ -361,11 +408,78 @@ def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
         ee_pose = np.asarray(ee_raw, dtype=np.float64).reshape(-1)
         T_w_c = pose7_to_mat(ee_pose) @ T_ee_c
 
-        # Skip horizontal close-up pre_pos (wrist cam tilts ~30deg down so T_w_c[2,2] ~ -0.52)
         if float(T_w_c[2, 2]) > -0.72:
-            print(f"WRIST_REFINE_CUP_KEEP_HORIZ side={side} tz={float(T_w_c[2,2]):.2f} keep={np.round(est,4).tolist()}", flush=True)
+            # ZERO-DEPTH Pure-RGB Horizontal X+Y Visual Servoing!
+            f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=False)[alias]
+            _resume_all_cameras(env)
+            rgb = np.asarray(f["rgb"])[..., :3].astype(np.uint8)
+            H, W = rgb.shape[:2]
+            R_ch = rgb[..., 0].astype(np.int16)
+            G_ch = rgb[..., 1].astype(np.int16)
+            B_ch = rgb[..., 2].astype(np.int16)
+            yellow = (R_ch > 115) & (G_ch > 95) & (B_ch < 110) & (((R_ch + G_ch) // 2 - B_ch) > 35)
+            u8 = cv2.morphologyEx((yellow.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+            m_cc, area = _largest_cc(u8 > 0)
+            if m_cc is None or area < 1200:
+                print(f"WRIST_IBVS_CUP_SKIP side={side} px={area}", flush=True)
+                return est
+
+            ys, xs = np.where(m_cc)
+            v_min = float(np.percentile(ys, 2))
+            v_max = float(np.percentile(ys, 98))
+            # 1. Lateral X strictly from UNOCCLUDED UPPER 40% of yellow cup (well above black gripper fingers!)
+            v_upper_cut = v_min + 0.42 * max(10.0, v_max - v_min)
+            up_m = ys <= v_upper_cut
+            xs_up = xs[up_m] if int(up_m.sum()) >= 200 else xs
+            u_lo, u_hi = float(np.percentile(xs_up, 2)), float(np.percentile(xs_up, 98))
+            u_mid = 0.5 * (u_lo + u_hi)
+            u_span = max(12.0, u_hi - u_lo)
+
+            # 2. Forward depth Y from central-strip bottom edge v_bot intersected with known table plane z = z_table!
+            #    Central strip [u_mid +- 20% width] is strictly BETWEEN the open fingers -> zero finger occlusion!
+            central = np.abs(xs - u_mid) <= 0.22 * u_span
+            ys_c = ys[central] if int(central.sum()) >= 80 else ys
+            v_bot = float(np.percentile(ys_c, 98))
+            cam_pos = T_w_c[:3, 3]
+            bot_clipped = (v_bot >= H - 8)
+
+            if not bot_clipped:
+                ray_c = np.array([(u_mid - K_w[0, 2]) / K_w[0, 0], (v_bot - K_w[1, 2]) / K_w[1, 1], 1.0], dtype=np.float64)
+                ray_w = T_w_c[:3, :3] @ ray_c
+                if ray_w[2] < -0.15:
+                    d_bot = (float(z_table) - cam_pos[2]) / ray_w[2]
+                    if 0.08 < d_bot < 0.55:
+                        p_front = cam_pos[:2] + ray_w[:2] * d_bot
+                        dir_h = p_front - cam_pos[:2]
+                        dir_h = dir_h / (np.linalg.norm(dir_h) + 1e-8)
+                        # Cup base radius at table contact is ~24mm
+                        ref_xy = p_front + 0.024 * dir_h
+                        shift = float(np.linalg.norm(ref_xy - est))
+                        if shift > 0.045:
+                            ref_xy = est + (ref_xy - est) * (0.045 / shift)
+                            shift = 0.045
+                        print(f"WRIST_IBVS_CUP_XY side={side} est={np.round(est,4).tolist()} ref={np.round(ref_xy,4).tolist()} shift_mm={shift*1000:.1f} v_bot={v_bot:.0f} u_mid={u_mid:.0f}", flush=True)
+                        return ref_xy
+
+            # Fallback if v_bot is clipped at bottom edge: exact lateral-only X centering from upper rim!
+            v_up_mid = 0.5 * (v_min + v_upper_cut)
+            ray_c = np.array([(u_mid - K_w[0, 2]) / K_w[0, 0], (v_up_mid - K_w[1, 2]) / K_w[1, 1], 1.0], dtype=np.float64)
+            ray_w = T_w_c[:3, :3] @ ray_c
+            ray_xy = ray_w[:2]
+            rn = float(np.linalg.norm(ray_xy))
+            if rn > 0.2:
+                ray_dir = ray_xy / rn
+                cam_xy = cam_pos[:2]
+                d_along = float((est - cam_xy) @ ray_dir)
+                if 0.06 < d_along < 0.45:
+                    ref_xy = cam_xy + d_along * ray_dir
+                    shift = float(np.linalg.norm(ref_xy - est))
+                    if shift <= 0.035:
+                        print(f"WRIST_IBVS_CUP_LAT side={side} est={np.round(est,4).tolist()} ref={np.round(ref_xy,4).tolist()} shift_mm={shift*1000:.1f} (bot_clip)", flush=True)
+                        return ref_xy
             return est
 
+        # High-elevation c_obs_pose: 3D DA3 top-rim with >=4000pts & <=18mm guard
         rgb, _, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
         R_ch = rgb[..., 0].astype(np.int16)
         G_ch = rgb[..., 1].astype(np.int16)

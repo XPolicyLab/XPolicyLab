@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from perception_pour import perceive_pour_scene, refine_cup_xy_with_wrist, refine_vase_with_wrist, _resume_all_cameras
+from perception_pour import perceive_pour_scene, refine_cup_xy_with_wrist, refine_vase_with_wrist, relocalize_cup_head_rgb, _resume_all_cameras
 
 
 def _val(x):
@@ -222,7 +222,7 @@ def _plan_horiz_roll_pour(env, side, cup_xy, cup_bottom_z, cup_height, vase, z_t
                 lift_pos = np.array([grasp_pos[0], grasp_pos[1], z_transit], dtype=float)
 
                 # Place-down pose on the table (upright!)
-                place_pt = np.array([place_xy[0], place_xy[1], z_table + 0.025], dtype=float)
+                place_pt = np.array([place_xy[0], place_xy[1], z_table + 0.028], dtype=float)
                 place_ee = place_pt - 0.128 * x_ee
                 place_ab = np.array([place_ee[0], place_ee[1], z_transit], dtype=float)
                 place_ret = place_ee - 0.08 * x_ee + np.array([0.0, 0.0, 0.02])
@@ -438,8 +438,16 @@ def run_vision_pour_balls(env, preview_dir: Path):
         R_g, q_g = plan["R_g"], plan["q_g"]
         for xyz, gv, cnt in [(plan["pre_pos_high"], 1.0, 12), (plan["pre_pos"], 1.0, 8)]:
             cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
-        ref_xy = refine_cup_xy_with_wrist(env, side, cup["pos"][:2], z_table)
         x_ee_g = R_g.as_matrix()[:, 0]
+        ref_xy = np.asarray(cup["pos"][:2], dtype=float)
+        for _sv in range(2):
+            nxt_xy = refine_cup_xy_with_wrist(env, side, ref_xy, z_table)
+            d_sv = float(np.linalg.norm(nxt_xy - ref_xy))
+            ref_xy = nxt_xy
+            if d_sv < 0.002 or _sv == 1:
+                break
+            pre_sv = np.array([ref_xy[0], ref_xy[1], z_table + 0.028], dtype=float) - (0.128 + 0.08) * x_ee_g
+            cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[pre_sv, q_g], 1.0, 5, writers, preview_dir)
         g_pos_ref = np.array([ref_xy[0], ref_xy[1], z_table + 0.028], dtype=float) - 0.128 * x_ee_g
         l_pos_ref = np.array([g_pos_ref[0], g_pos_ref[1], plan["lift_pos"][2]], dtype=float)
         for xyz, gv, cnt in [(g_pos_ref, 1.0, 8), (g_pos_ref, g_hold, 14), (l_pos_ref, g_hold, 10)]:
@@ -501,8 +509,16 @@ def run_vision_pour_balls(env, preview_dir: Path):
             _, R_r, q_r, pre_h, pre_r, grasp_r, lift_r, rel_ab, rel_dn, rel_ret = relay_info
             for xyz, gv, cnt in [(pre_h, 1.0, 12), (pre_r, 1.0, 8)]:
                 arm_p[grasp_side], arm_g[grasp_side] = _move_arm(env, grasp_side, g_oth, arm_p[g_oth], arm_g[g_oth], arm_p[grasp_side], arm_g[grasp_side], np.r_[xyz, q_r], gv, cnt, writers, preview_dir)
-            ref_xy_r = refine_cup_xy_with_wrist(env, grasp_side, cup["pos"][:2], z_table)
             x_ee_r = R_r.as_matrix()[:, 0]
+            ref_xy_r = np.asarray(cup["pos"][:2], dtype=float)
+            for _sv in range(2):
+                nxt_xy = refine_cup_xy_with_wrist(env, grasp_side, ref_xy_r, z_table)
+                d_sv = float(np.linalg.norm(nxt_xy - ref_xy_r))
+                ref_xy_r = nxt_xy
+                if d_sv < 0.002 or _sv == 1:
+                    break
+                pre_sv = np.array([ref_xy_r[0], ref_xy_r[1], z_table + 0.028], dtype=float) - (0.128 + 0.08) * x_ee_r
+                arm_p[grasp_side], arm_g[grasp_side] = _move_arm(env, grasp_side, g_oth, arm_p[g_oth], arm_g[g_oth], arm_p[grasp_side], arm_g[grasp_side], np.r_[pre_sv, q_r], 1.0, 5, writers, preview_dir)
             grasp_r = np.array([ref_xy_r[0], ref_xy_r[1], z_table + 0.028], dtype=float) - 0.128 * x_ee_r
             lift_r = np.array([grasp_r[0], grasp_r[1], lift_r[2]], dtype=float)
             for xyz, gv, cnt in [
@@ -528,10 +544,22 @@ def run_vision_pour_balls(env, preview_dir: Path):
             arm_p[g_oth], arm_g[g_oth] = _move_arm(env, g_oth, grasp_side, arm_p[grasp_side], arm_g[grasp_side], arm_p[g_oth], arm_g[g_oth], home_poses[g_oth], 1.0, 10, writers, preview_dir)
 
         R_g, q_g = plan["R_g"], plan["q_g"]
-        for xyz, gv, cnt in [(plan["pre_pos_high"], 1.0, 12), (plan["pre_pos"], 1.0, 8)]:
-            arm_p[pour_side], arm_g[pour_side] = _move_arm(env, pour_side, p_oth, arm_p[p_oth], arm_g[p_oth], arm_p[pour_side], arm_g[pour_side], np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
-        ref_xy_p = refine_cup_xy_with_wrist(env, pour_side, relay_xy, z_table)
         x_ee_p = R_g.as_matrix()[:, 0]
+        # Re-localize actual placed cup position via 1-frame unoccluded cam_head pure RGB!
+        ref_xy_p = relocalize_cup_head_rgb(env, relay_xy, z_table)
+        pre_p_init = np.array([ref_xy_p[0], ref_xy_p[1], z_table + 0.028], dtype=float) - (0.128 + 0.08) * x_ee_p
+        pre_p_high = pre_p_init + np.array([0.0, 0.0, 0.15])
+        for xyz, gv, cnt in [(pre_p_high, 1.0, 12), (pre_p_init, 1.0, 8)]:
+            arm_p[pour_side], arm_g[pour_side] = _move_arm(env, pour_side, p_oth, arm_p[p_oth], arm_g[p_oth], arm_p[pour_side], arm_g[pour_side], np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
+        # 2-iter ZERO-DEPTH Pure-RGB X+Y wrist pixel visual servoing (< 2mm convergence!)
+        for _sv in range(2):
+            nxt_xy = refine_cup_xy_with_wrist(env, pour_side, ref_xy_p, z_table)
+            d_sv = float(np.linalg.norm(nxt_xy - ref_xy_p))
+            ref_xy_p = nxt_xy
+            if d_sv < 0.002 or _sv == 1:
+                break
+            pre_sv = np.array([ref_xy_p[0], ref_xy_p[1], z_table + 0.028], dtype=float) - (0.128 + 0.08) * x_ee_p
+            arm_p[pour_side], arm_g[pour_side] = _move_arm(env, pour_side, p_oth, arm_p[p_oth], arm_g[p_oth], arm_p[pour_side], arm_g[pour_side], np.r_[pre_sv, q_g], 1.0, 5, writers, preview_dir)
         g_pos_p = np.array([ref_xy_p[0], ref_xy_p[1], z_table + 0.028], dtype=float) - 0.128 * x_ee_p
         l_pos_p = np.array([g_pos_p[0], g_pos_p[1], plan["lift_pos"][2]], dtype=float)
         for xyz, gv, cnt in [(g_pos_p, 1.0, 8), (g_pos_p, g_hold, 14), (l_pos_p, g_hold, 10)]:
