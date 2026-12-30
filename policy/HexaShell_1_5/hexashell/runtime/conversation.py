@@ -4,19 +4,24 @@ Pictures travel as JPEG data URIs inside ``user`` messages (a ``tool`` message c
 them), each after a short caption so the model knows what it is looking at.  The gateway takes
 8-10 MB per request, so only a window of pictures stays in the conversation: the task card's
 pictures are pinned; when the live ones pass ``images_max`` or their data URIs pass ``bytes_max``
-(counted as sent: base64 is 4/3 of the JPEG), the oldest unpinned are replaced by a placeholder
-until ``images_low`` and 70% of ``bytes_max`` remain.  Dropping several at once means the cached
-prefix of the conversation is invalidated less often.
+(counted as sent: base64 is 4/3 of the JPEG), sample the unpinned pictures at equal intervals in order,
+keeping the latest, down to ``images_low`` and 70% of ``bytes_max``.
+Replace the others with placeholders.  Set ``images_max=0`` to disable both limits.
 
 Claude's thinking blocks (kept in a reply's ``_blocks``) are bound to everything before them, and
 the API refuses one sent back after an earlier message changed.  So when pictures are dropped, the
 replies after the first changed message lose their thinking blocks; their text and tool calls stay.
+
+When the conversation nears the model's context window it is compacted (runtime/compaction.py): the
+first ``head`` messages (the system prompt and the task card with its pinned pictures) stay, and
+:meth:`Conversation.replace` puts the rest in place.
 """
 
 from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -24,6 +29,14 @@ import numpy as np
 from ..vision.overlay import jpeg
 
 THINKING = ("thinking", "redacted_thinking")
+
+
+def _jpeg(pixels: bytes, shape: tuple, quality: int) -> bytes:
+    return jpeg(np.frombuffer(pixels, dtype=np.uint8).reshape(shape), quality)
+
+
+def _url(data: bytes) -> str:
+    return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
 
 
 @dataclass
@@ -37,7 +50,7 @@ class Picture:
 
     @property
     def url(self) -> str:
-        return "data:image/jpeg;base64," + base64.b64encode(self.data).decode("ascii")
+        return _url(self.data)
 
     @property
     def wire_size(self) -> int:
@@ -46,23 +59,31 @@ class Picture:
 
 
 class Conversation:
-    def __init__(self, system: str, *, images_max: int = 90, images_low: int = 60,
+    def __init__(self, system: str, *, images_max: int = 20, images_low: int = 10,
                  bytes_max: int = 10_000_000, quality: int = 90):
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
         self.images_max = images_max
         self.images_low = min(images_low, images_max)
         self.bytes_max = bytes_max
         self.quality = quality
+        # Repeated looks can share the encoding, never the picture number or caption. Camera
+        # arrays can be overwritten in place, so key on exact RGB bytes. Bound both caches per episode.
+        self._jpeg = lru_cache(maxsize=4)(_jpeg)
+        self._url = lru_cache(maxsize=20)(_url)
         self.pictures: dict[int, Picture] = {}  # number -> picture (all, for the record)
         self._live: list[int] = []  # numbers of pictures still in the conversation, oldest first
         self._count = 0
         self.dropped = 0
         self.thinking_cleared = 0  # thinking blocks left out because pictures before them were dropped
+        #: the leading messages a compaction keeps: the system prompt, and the task card once the episode set it
+        self.head = 1
+        self.compacted = 0  # pictures that left with a compaction
 
     # -- building ----------------------------------------------------------------------------------
     def picture(self, image: np.ndarray, caption: str, *, pinned: bool = False, kind: str = "look") -> Picture:
         self._count += 1
-        pic = Picture(self._count, caption, jpeg(image, self.quality), pinned=pinned, kind=kind)
+        data = self._jpeg(np.asarray(image, dtype=np.uint8).tobytes(), image.shape, self.quality)
+        pic = Picture(self._count, caption, data, pinned=pinned, kind=kind)
         self.pictures[pic.number] = pic
         return pic
 
@@ -73,7 +94,7 @@ class Conversation:
         parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
         for pic in pictures:
             parts.append({"type": "text", "text": f"[picture {pic.number}: {pic.caption}]"})
-            parts.append({"type": "image_url", "image_url": {"url": pic.url}, "_picture": pic.number})
+            parts.append({"type": "image_url", "image_url": {"url": self._url(pic.data)}, "_picture": pic.number})
             self._live.append(pic.number)
         self.messages.append({"role": "user", "content": parts})
 
@@ -100,21 +121,27 @@ class Conversation:
         return len(self._live), sum(self.pictures[n].wire_size for n in self._live)
 
     def trim(self) -> list[int]:
-        """Drop the oldest unpinned pictures when the window is over its limits; their numbers."""
+        """Sample the live window in order and return the numbers replaced by placeholders."""
+        if self.images_max == 0:
+            return []
         count, size = self.live_counts()
         if count <= self.images_max and size <= self.bytes_max:
             return []
         low_bytes = int(0.7 * self.bytes_max)
-        drop: list[int] = []
-        for number in list(self._live):
-            if count <= self.images_low and size <= low_bytes:
+        candidates = [n for n in self._live if not self.pictures[n].pinned]
+        pinned = count - len(candidates)
+        budget = low_bytes - sum(self.pictures[n].wire_size for n in self._live if self.pictures[n].pinned)
+        # Take the last image of each equal part of the live history. The latest observation
+        # survives even with a single slot. If a byte limit binds, resample with fewer slots.
+        slots = max(0, min(self.images_low - pinned, len(candidates)))
+        while slots:
+            keep = {candidates[(i * len(candidates) - 1) // slots] for i in range(1, slots + 1)}
+            if sum(self.pictures[n].wire_size for n in keep) <= budget:
                 break
-            pic = self.pictures[number]
-            if pic.pinned:
-                continue
-            drop.append(number)
-            count -= 1
-            size -= pic.wire_size
+            slots -= 1
+        else:
+            keep = set()
+        drop = [n for n in candidates if n not in keep]
         if drop:
             gone = set(drop)
             self._live = [n for n in self._live if n not in gone]
@@ -127,6 +154,18 @@ class Conversation:
             self.thinking_cleared += self._clear_thinking(after=first)
             self.dropped += len(drop)
         return drop
+
+    def replace(self, messages: list[dict[str, Any]]) -> list[int]:
+        """Put ``messages`` in place of the conversation (a compaction: the head, then a summary or the newest
+        replies); the numbers of the pictures that left with it."""
+        live = [p["_picture"] for m in messages if isinstance(m.get("content"), list)
+                for p in m["content"] if "_picture" in p]
+        kept = set(live)
+        gone = [n for n in self._live if n not in kept]
+        self.messages = list(messages)
+        self._live = live
+        self.compacted += len(gone)
+        return gone
 
     def _clear_thinking(self, after: int) -> int:
         """Leave out the thinking blocks of the replies after message ``after``; how many there were."""

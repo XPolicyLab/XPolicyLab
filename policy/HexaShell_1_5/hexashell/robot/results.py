@@ -1,8 +1,8 @@
 """Result types the ``robot.*`` calls return.
 
-They are plain data (they cross the process boundary between the host and the sandboxed worker
-by pickle) and they print as one compact line or a few: the model mostly reads what is printed,
-so the important facts come first and warnings lead.
+They are plain data (they cross between the host and the sandboxed worker, and back when a cell hands
+one to a later call: :mod:`hexashell.kernel.wire`) and they print as one compact line or a few: the model
+mostly reads what is printed, so the important facts come first and warnings lead.
 """
 
 from __future__ import annotations
@@ -49,6 +49,15 @@ class Move:
     notes: list[str] = field(default_factory=list)
     alternatives: list[str] = field(default_factory=list)
     steps_used: int | None = None
+    #: the gap between the pads at the end when the hand holds something (m); None: not holding, or not reported
+    #: (the setting held_width, robot/host.py)
+    held_m: float | None = None
+    #: dry runs: the id a reachable dry run is kept under, for a dry run
+    #: after it (goto(..., dry_run=this Move)); and whether this one started where an earlier one left the arm
+    chain: int | None = None
+    after: bool = False
+    #: Carry dry runs only. World unit vector at the close that would point down here without slip.
+    down_at_grasp: tuple[float, float, float] | None = None
 
     @property
     def ok(self) -> bool:
@@ -60,11 +69,16 @@ class Move:
         tp, ty, tr = self.target_angles
         goal = f"{_xyz(self.target)} pitch {_deg(tp)} yaw {_deg(ty)} roll {_deg(tr)}"
         left = "" if self.steps_used is None else f"  [{self.steps_used} steps used]"
+        if self.held_m is not None:
+            left = f"  holding ~{100 * self.held_m:.1f} cm" + left
         if self.dry_run:
-            head = f"Move {self.arm} (dry run): " + (
+            head = f"Move {self.arm} (dry run{', continued' if self.after else ''}): " + (
                 f"reachable, {self.steps} steps by {self.path}" if self.reached else "NOT reachable"
             )
             lines = [head + f"  target {goal}"]
+            if self.down_at_grasp is not None and round(self.down_at_grasp[2], 2) != -1:
+                lines.append(f"  with a rigid grip, the direction {_xyz(self.down_at_grasp)} in world xyz"
+                             " at the close points DOWN here")
         elif not self.moved:
             lines = [f"Move {self.arm}: NOT executed — target {goal}"]
         elif self.reached and not self.blocked:
@@ -136,6 +150,27 @@ class Homing:
         lines = ["Home: " + ", ".join(parts) + f"  {self.steps} steps{left}"]
         lines += [f"  note: {n}" for n in self.notes]
         return "\n".join(lines)
+
+    __str__ = __repr__
+
+
+@dataclass
+class PlannedGrip:
+    """robot.gripper(..., dry_run=...): a gripper change planned, not done."""
+    arm: str
+    opening: float
+    steps: int = 0  # what it is counted at (a gripper change takes about 5-7 steps)
+    reached: bool = True
+    dry_run: bool = True
+    chain: int | None = None  # the id it is kept under, for a dry run after it
+    after: bool = False  # planned where an earlier dry run left the arm
+
+    def __repr__(self) -> str:
+        head = f"Grip {self.arm} (dry run{', continued' if self.after else ''}): "
+        if self.opening <= 0.05:
+            return (head + f"close, about {self.steps} steps - supposed to catch what is between the fingers: "
+                    "dry runs after it carry it")
+        return head + f"open {self.opening:.2f}, about {self.steps} steps"
 
     __str__ = __repr__
 
@@ -323,6 +358,8 @@ class ArmStatus:
     joints: tuple[float, ...]
     home_dist_m: float
     home_turn_deg: float
+    #: the gap between the pads when closed on something (m); None: not holding, or not reported (held_width)
+    width_m: float | None = None
 
     @property
     def xyz(self):
@@ -331,7 +368,8 @@ class ArmStatus:
     def __repr__(self) -> str:
         p, y, r = self.angles
         if self.goal <= 0.05:
-            grip = ("closed, holding" if self.holding else "closed fully (empty, or something thin)"
+            grip = ("closed, holding" + (f" ~{100 * self.width_m:.1f} cm" if self.width_m is not None else "")
+                    if self.holding else "closed fully (empty, or something thin)"
                     if self.holding is not None else "closed, but the fingers stayed about fully open (blocked?)")
         else:
             grip = f"open {self.gripper:.2f}"
@@ -375,6 +413,8 @@ class CameraInfo:
     center_px: tuple[float, float]
     position: tuple[float, float, float]
     rotation: list[list[float]]  # camera-to-world; the camera looks along its -z, image up is +y
+    fy_px: float  # the vertical focal length (the same: square pixels)
+    k: list[list[float]]  # the intrinsic matrix
 
     def __repr__(self) -> str:
         return (f"Camera {self.name}: {self.width}x{self.height}, focal {self.focal_px:.1f} px, "

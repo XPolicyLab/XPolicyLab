@@ -51,7 +51,9 @@ class Robot:
         the motion starts - open on the approach with it, but let go of a held object with
         gripper() once there (with grip= it would let go at the start).  path: 'auto' (a straight
         line, else a joint swing that keeps the grasp point within 3 cm of it), 'line', or 'swing'
-        (any joint swing).  dry_run=True only checks reachability (no motion, no steps).
+        (any joint swing).  dry_run=True only checks reachability (no motion, no steps); dry_run may also be the
+        result of an earlier dry run (this or gripper's): the check then starts where that one leaves the robot,
+        as though it had run - after a planned close, carrying what the close is supposed to catch.
         Returns a Move (.reached, .blocked, .lag_mm, .at, .angles, .steps).  A pose that cannot be
         reached raises NotExecuted (nothing moves); a dry run reports it instead; a height up to 5 mm
         too low for the fingertips to clear the table is raised to the lowest that clears it.  A move
@@ -64,13 +66,15 @@ class Robot:
         return self._call("goto", (arm, xyz), dict(by=by, pitch=pitch, yaw=yaw, roll=roll, grip=grip,
                                                     path=path, dry_run=dry_run, contact=contact, gentle=gentle))
 
-    def gripper(self, arm, opening):
+    def gripper(self, arm, opening, dry_run=False):
         """Open or close a gripper: 'open', 'close' or 0..1 (1 = fully open, ~8.9 cm gap).
         Returns a Grip (.opening, .width_m, .holding: True, False, or None when the fingers did not
         close).  Closing keeps squeezing until changed.  An open of a gripper that holds something
         that stops well short, less than 2 cm wider than what it held, raises Blocked (it may still
-        be caught between the fingers)."""
-        return self._call("gripper", (arm, opening), {})
+        be caught between the fingers).  dry_run=True, or an earlier dry run to go on from, only plans
+        it (nothing moves, no steps): a planned close is supposed to catch what is between the fingers,
+        and the dry runs that go on from it carry it."""
+        return self._call("gripper", (arm, opening), {"dry_run": dry_run} if dry_run else {})
 
     def home(self, arm="both"):
         """Lift (if low) and return an arm, or both, to the starting pose.  Returns a Homing."""

@@ -18,7 +18,10 @@ of a descent run as slowly as ever while long moves across the table take fewer 
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass, field
+from threading import Lock
 
 import numpy as np
 
@@ -210,6 +213,32 @@ def solve(chain: ArmChain, target: np.ndarray, current, extra_seeds=()) -> tuple
     if good:
         return min(good, key=lambda s: travel(current, s.q)), found
     return min(found, key=lambda s: (not s.clear, s.pos_err + ROT_LENGTH * s.rot_err)), found
+
+
+class CachedSolver:
+    """One driver's IK results. A motion may repeat a dry run, but must still check the path and scene."""
+
+    def __init__(self, capacity: int = 256):
+        self.capacity = capacity
+        self._cache = OrderedDict()
+        self._lock = Lock()
+
+    def __call__(self, chain: ArmChain, target: np.ndarray, current, extra_seeds=()) -> tuple[Solution, list[Solution]]:
+        extra_seeds = tuple(extra_seeds)
+        arrays = map(np.asarray, (target, current, *extra_seeds))
+        # The arm and its table are fixed. Never round across a clearance or reachability threshold.
+        key = chain, tuple((a.shape, a.dtype.str, a.strides, a.tobytes()) for a in arrays)
+        with self._lock:
+            result = self._cache.get(key)
+            if result is not None:
+                self._cache.move_to_end(key)
+        if result is None:
+            result = solve(chain, target, current, extra_seeds)
+            with self._lock:
+                self._cache[key] = result
+                if len(self._cache) > self.capacity:
+                    self._cache.popitem(last=False)
+        return deepcopy(result)  # mutable joint arrays and problem lists, best is one of found
 
 
 # -- paths -----------------------------------------------------------------------------------------

@@ -30,6 +30,7 @@ def _nice_step(span_px: float, lines: int) -> int:
 
 def _text(img: np.ndarray, text: str, org: tuple[int, int], scale: float = 0.4, color=LABEL_COLOR) -> None:
     x, y = org
+    text = text.encode("utf-8", "backslashreplace").decode("utf-8")  # half a surrogate pair crashes OpenCV
     (w, h), base = cv2.getTextSize(text, FONT, scale, 1)
     x = int(min(max(0, x), img.shape[1] - w - 1))
     y = int(min(max(h + 1, y), img.shape[0] - base - 1))

@@ -1,5 +1,23 @@
 # 5. Moving and handling objects
 
+**Program a whole phase in one cell.** Group independent measurements. For repeated work,
+define and call a function in the same cell, then reuse or revise it. Branch on motion results
+and, when needed, pixels from `robot.image(cam)`. Remeasure objects that may have moved.
+If progress stalls or a result needs interpretation, stop the sequence, print the key readings
+and use `robot.look()` for any views you need in the next reply.
+
+**Before standing or turning an object**, name the end to seat and the edge to hold.
+Follow the instructions and the fit. If either end fits, how would you lift it back out
+in one piece? Hold joined parts by their shared edge and seat the free edges together.
+If needed, have the other hand lift and swivel the object to expose that grip.
+Tip only after the placing hand holds securely and the other hand is clear.
+
+For such turns, dry-run grasp, close and placement as one path (section 3). Check
+`down_at_grasp` against those ends before committing. A reachable pose with the wrong end
+down needs a different grasp or turn.
+When using `dry_run`, try the most promising distinct paths first and stop once a feasible
+path meets the task constraints. If none works, revise the approach using the failure details.
+
 How motions run:
 - `goto` moves the grasp point in a straight line when it can (`path='line'` insists on it).
   Otherwise it swings the joints, but only when the grasp point stays within about 3 cm of that
@@ -98,11 +116,10 @@ Putting down:
   end-first: tilt the hand so that the long side points down before the last descent, and lower
   it until its lower end is 2-4 cm inside (less where the bottom is nearer; do not press) before
   opening - let go at the rim and it often tips out. Released level, it bridges the opening.
-- Standing up a long thing gripped lying flat: it is upright when the pitch is 90 less than at the
-  grasp (level after a grasp from straight above, -30 after one at 60), and the end that lay toward
-  the grasp's yaw heading (yaw 0: away from the robot) comes up - with roll 180 the other end.
-  When one end must be on top, choose the grasp for it, and check a wrist picture before lowering
-  it in.
+- Turning a level hand to point straight down takes the end originally toward the fingertips
+  down and the end toward the wrist up. A turn about world z changes the facing, never which
+  end is lower. Check the same two ends in a wrist view before lowering. After a slip or
+  change of grip, locate them again from the new grasp.
 
 Pushing, pressing, turning:
 - Push with the gripper closed, its lowest point 1-2 cm above the table, in a straight line, a
@@ -111,6 +128,7 @@ Pushing, pressing, turning:
 - Press (buttons, keys): close the gripper, point down above the centre, go straight down with
   `contact=True`, then straight back up. Aim only a little past where the fingertips first touch:
   pushing much deeper can pry the closed fingers apart and jerk the arm.
+  Before pressing the same spring-loaded control again, lift clear and use `robot.wait(n)` to let it fully rebound.
 - To turn a held object, change yaw (or roll) with the arm high above everything. The wrist turns
   only about 178 degrees either way from its middle; `dry_run=True` shows whether a turn is
   possible before you commit.
@@ -119,18 +137,18 @@ Pushing, pressing, turning:
   still moving.
 
 The two arms:
-- Each arm reaches its own side best. For something in the middle, check both with `dry_run`.
-- Choose the arm for the whole pick-and-place: before picking something up, dry-run the put-down
-  pose with the arm you will pick with (a tilted pitch, 30-60, or a level hand reaches farther
-  than straight down). A hand-over costs about 100 steps and often fails; a direct place 20-35.
-- When the arm that holds it cannot reach the place, change arms through a still object rather
+- Each arm reaches its own side best.
+- Use a direct carry when the same grasp works for pickup and placement (a tilted pitch, 30-60,
+  or a level hand reaches farther than straight down). If only a temporary grip is accessible,
+  use it to present a better grasp before tipping the load. Allow about 100 steps to change hands.
+- When the object can rest safely, change grips through a still object rather
   than in the air: put it back where it came from, or - if it lies still and can be gripped again
   as it lies - set it on a clear spot both arms reach, move that hand up and away, and pick it up
   there with the other arm. Thin or standing things set down loose often end up lying flat.
 - Keep the arm that is not working clear of the other arm's path, the camera views you need and
   the objects: lifted and toward its own side is enough - a short move costs far fewer steps
   than `home`, which is for the end and for another arm's turn.
-- A hand-over in the air (for what cannot be set down): one arm holds the object still and high; the other grips a free part of it; the
-  first then opens and backs away along its pointing direction. Open the first only in a later
-  cell, after the second's Grip shows it holding with a width that fits the part it gripped: when
-  it closed empty or on the wrong part, the object falls.
+- If setting down would hide the next grasp, keep the load steady in its easiest orientation.
+  Present the needed part to the other arm, offsetting the grips for clearance. Check the
+  receiving grip's width and view. Ease the first grip while it can still catch the load,
+  check that the load stays with the receiver, then open fully and back out in a later cell.

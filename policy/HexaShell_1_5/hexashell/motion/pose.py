@@ -28,6 +28,16 @@ def rotation_of(pitch: float, yaw: float, roll: float) -> np.ndarray:
     return rot_z(r(90.0 + yaw)) @ rot_y(r(pitch)) @ rot_x(r(roll))
 
 
+def down_at_grasp(grasp: np.ndarray, end: np.ndarray) -> tuple[float, float, float]:
+    """World direction at the grasp that will point down at the end, given two hand rotations.
+
+    For a rigid grip an offset v becomes end @ grasp.T @ v. Pull world down back through
+    that rotation so a dot product with v gives the signed drop of its tip relative to its base.
+    Use the hand rotations themselves, since reported angles can fold roll into yaw.
+    """
+    return tuple(float(x) for x in -(grasp @ end[2]))
+
+
 def angles_of(rot: np.ndarray) -> tuple[float, float, float]:
     """(pitch, yaw, roll) in degrees of a link6 rotation."""
     point = rot[:, 0]

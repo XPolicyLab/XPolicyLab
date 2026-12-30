@@ -36,6 +36,11 @@ reasoning_effort: xhigh
 thinking_display: summarized
 max_tokens: 32000
 stream: true
+# run the complete statements of a reply's first python call while the rest still arrives (api openai with
+# stream; hexashell/runtime/stream_exec.py); false: wait for the complete reply
+stream_exec: true
+# every request of an episode carries one prompt_cache_key, so that a hosted endpoint finds the cached prefix
+prompt_cache_key: true
 # only for a self-hosted model on vLLM: send each reply's reasoning back with it in the history
 # (on for a Qwen model trained on whole conversations with their thinking). Keep it off for gpt-6.2-astra.
 history_reasoning: false
@@ -51,16 +56,27 @@ max_turns: 100
 budget_s: 5400
 nudges: 3
 # the conversation keeps at most images_max pictures and images_bytes_max bytes of them as sent
-# (base64, 4/3 of the JPEG; keep it under the endpoint's request size limit); beyond either the
-# oldest go, down to images_low and 70% of the bytes. The 3 start pictures stay.
-images_max: 90
-images_low: 60
+# (base64, 4/3 of the JPEG; keep it under the endpoint's request size limit); beyond either they are
+# sampled evenly, the latest kept, down to images_low and 70% of the bytes. The 3 start pictures stay.
+# images_max: 0 disables both limits (context_window is independent).
+images_max: 20
+images_low: 10
 images_bytes_max: 10000000
 jpeg_quality: 90
+# the model's context window in tokens, request and reply together. Before the conversation would outgrow it,
+# the model writes a summary that takes its place after the system prompt and the task card, as in OpenAI's
+# Codex (hexashell/runtime/compaction.py): at 90% of the window, or at compact_limit tokens when that is set
+# and lower. 0 turns compaction off.
+context_window: 262144
+compact_limit: 0
 # one cell: CPU seconds, seconds without a robot call, seconds in all
 cell_cpu_s: 120
 cell_idle_s: 150
 cell_total_s: 1800
+
+# -- the robot API ------------------------------------------------------------------------------
+# a Move that ends holding something, and robot.state(), say how wide the hand holds (the gap between the pads)
+held_width: true
 
 # -- perception ---------------------------------------------------------------------------------
 # the local SAM3 service (services/sam3_server.py); setup_eval_policy_server.sh starts it when nothing

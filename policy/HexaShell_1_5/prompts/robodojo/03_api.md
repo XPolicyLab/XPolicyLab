@@ -9,10 +9,11 @@ Motion - uses steps; each call returns when the motion is done:
 |---|---|---|
 | `robot.goto(arm, xyz, pitch=, yaw=, roll=, grip=, path='auto')` | moves the grasp point to `xyz` with those angles (`path`: 'auto' a straight line, else a joint swing close to it; 'line'; 'swing' any curve); `grip` ('open', 'close' or 0..1) starts as the move starts: open on the approach with it, but let go of a held object with `gripper` once there | Move |
 | `robot.goto(arm, by=(dx, dy, dz))` | moves relative to where it is (with `xyz` too: relative to `xyz`) | Move |
-| `robot.goto(..., dry_run=True)` | only checks: reachable or not, path, steps, and whether it comes next to the other arm or goes into a measured Thing; nothing moves | Move |
+| `robot.goto(..., dry_run=True)` | only checks: reachable or not, path, steps, and whether it comes next to the other arm or goes into a measured Thing; nothing moves. `dry_run=` the result of an earlier dry run checks from where that one leaves the robot, as though it had run | Move |
 | `robot.goto(..., contact=True)` | for a press, push or insertion meant to meet resistance: it is not stopped early and raises neither `Blocked` nor `Dropped` | Move |
 | `robot.goto(..., gentle=True)` | no faster middle on long moves, for loads that slip or swing when moved fast (tall, top-heavy, hanging or loosely held); a 25 cm carry takes about 4 steps more - the default is faster | Move |
 | `robot.gripper(arm, opening)` | 'open', 'close' or 0..1 (1 = 8.9 cm between the pads) | Grip |
+| `robot.gripper(arm, opening, dry_run=True)` | only plans it (`dry_run=` an earlier dry run: from where that one leaves the robot); after a planned close, the dry runs that go on from it carry what it is to catch; nothing moves | Grip |
 | `robot.home(arm='both')` | lifts (if low) and swings back to the start pose; grippers unchanged | Homing |
 | `robot.wait(n)` | holds everything still for n steps (n <= 200) | Waited |
 
@@ -55,6 +56,13 @@ it holds slipping out stops the motion and raises `Dropped` (when the fingers en
 `.dropped` and a note say so instead); in the last 2 cm of a descent it only says so.
 A note says when the planned path goes into a Thing measured so far, below its top (boxes are off by
 1-2 cm), and when what the hand holds has shifted in the fingers (its width changed by over 3 mm).
+A dry run's result goes on as `dry_run=` of the next check. Include each move's intended angles:
+`d = robot.goto('left', p, **pick_angles, dry_run=True)`, `c = robot.gripper('left', 'close', dry_run=d)`,
+then `m = robot.goto('left', place, **place_angles, dry_run=c)`. A reachable carry's
+`m.down_at_grasp` is the world direction at the close that will point down at the destination
+assuming a rigid grip (None without a carry). For two points A and B on the object at the close,
+`np.dot(np.subtract(B, A), m.down_at_grasp)` is how far B will be BELOW A in metres (negative
+means above). A real motion invalidates earlier dry runs.
 
 ```
 Grip right: closed on something ~3.4 cm wide (holding)  6 steps  [20 steps used]

@@ -38,7 +38,7 @@ class RoboDojoSession(Session):
         self._log_state(seq, obs, None)
         scene = self._scene(settings)
         self.host = RobotHost(self.bridge, first, scene=scene, log=rec.event, attach=attach,
-                              on_step=self._log_state)
+                              on_step=self._log_state, held_width=settings.held_width)
         self.first = first
         self.perception = scene is not None
 

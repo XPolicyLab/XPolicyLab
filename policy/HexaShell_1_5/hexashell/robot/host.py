@@ -41,8 +41,11 @@ class RobotHost:
     def __init__(self, bridge: Bridge | None, first: Snapshot, *, scene=None,
                  log: Callable[[dict], None] | None = None,
                  attach: Callable[[str, np.ndarray, str], None] | None = None,
-                 on_step: Callable[[int, dict, dict], None] | None = None, speed=None, rig: Rig = ROBODOJO):
+                 on_step: Callable[[int, dict, dict], None] | None = None, speed=None, rig: Rig = ROBODOJO,
+                 held_width: bool = False):
         self.bridge = bridge
+        #: the width a hand holds in Move and state() results (Move.held_m, ArmStatus.width_m)
+        self.held_width = held_width
         self.snap = first
         #: per camera, the snapshot of the latest picture the model has seen (the start pictures, then
         #: robot.look's from earlier turns): to_world checks picked pixels against it
@@ -145,10 +148,17 @@ class RobotHost:
     # -- motion ------------------------------------------------------------------------------------
     def _goto(self, arm, xyz=None, *, by=None, pitch=None, yaw=None, roll=None, grip=None, path="auto",
               dry_run=False, contact=False, gentle=False):
+        if dry_run:  # True, or an earlier dry run to go on from (Driver.chain_goto)
+            return self.driver.chain_goto(arm, _after(dry_run), things=self._solids(),
+                                          xyz=None if xyz is None else point_of(xyz), by=by, pitch=_num(pitch, "pitch"),
+                                          yaw=_num(yaw, "yaw"), roll=_num(roll, "roll"), grip=grip, path=path,
+                                          contact=bool(contact), gentle=bool(gentle))
         move = self.driver.goto(arm, None if xyz is None else point_of(xyz), by=by, pitch=_num(pitch, "pitch"),
                                 yaw=_num(yaw, "yaw"), roll=_num(roll, "roll"), grip=grip, path=path,
                                 dry_run=bool(dry_run), things=self._solids(), contact=bool(contact),
                                 gentle=bool(gentle))
+        if self.held_width:
+            self._receipt(move)
         if not move.moved and not move.dry_run:
             # refused: the cell stops here (unless it catches NotExecuted), so that its next motions
             # do not run from the wrong place
@@ -162,7 +172,15 @@ class RobotHost:
             raise CallFailed("Blocked", f"{move}\nthe move ran; the rest of the cell was skipped so you can look")
         return move
 
-    def _gripper(self, arm, opening):
+    def _receipt(self, move: R.Move) -> None:
+        """held_width: the width the hand holds at the end of a move that ran (the gap between the pads)."""
+        d = self.driver
+        if move.moved and d.carrying(move.arm):
+            move.held_m = round(d.rig.gripper.gap(float(d.now.arms[move.arm].gripper), True), 4)
+
+    def _gripper(self, arm, opening, dry_run=False):
+        if dry_run:
+            return self.driver.chain_gripper(arm, opening, _after(dry_run), things=self._solids())
         grip = self.driver.gripper(arm, opening, things=self._solids())
         # an open that left the fingers on what they held (the lift that follows would take it along), or a
         # close on the open fingertips' rest
@@ -240,11 +258,14 @@ class RobotHost:
             reading = self.snap.arms[arm]
             pose = slide(reading.flange, self.rig.grasp_reach)
             dist, turn = self.driver.home_offset(arm)
+            holding = self.driver.holding(arm)
+            width = (round(self.rig.gripper.gap(float(reading.gripper), True), 4)
+                     if self.held_width and holding is True else None)
             arms[arm] = R.ArmStatus(arm=arm, at=tuple(round(float(v), 4) for v in pose[:3, 3]),
                                     angles=display_angles(pose[:3, :3]), gripper=round(float(reading.gripper), 3),
-                                    goal=float(self.driver.grip_goal[arm]), holding=self.driver.holding(arm),
+                                    goal=float(self.driver.grip_goal[arm]), holding=holding,
                                     joints=tuple(round(float(v), 4) for v in reading.joints),
-                                    home_dist_m=dist, home_turn_deg=turn)
+                                    home_dist_m=dist, home_turn_deg=turn, width_m=width)
         return R.Status(step=self.snap.step, arms=arms)
 
     def _image(self, cam="head"):
@@ -316,6 +337,23 @@ class RobotHost:
             else:
                 raise Refused("look(masks=...): give Masks (from find), Things (from measure) or a Thing's .masks")
         return out
+
+
+def _after(dry_run):
+    """goto's or gripper's dry_run: None (True: from where the robot is) or the id of the earlier
+    dry run to go on from (a Move of goto(..., dry_run=...) or a PlannedGrip of gripper(..., dry_run=...))."""
+    if isinstance(dry_run, (bool, int, float, np.bool_, np.number)):
+        return None
+    if isinstance(dry_run, (R.Move, R.PlannedGrip)):
+        if not dry_run.dry_run:
+            raise Refused("dry_run takes True or the result of an earlier dry run; this Move ran")
+        if not dry_run.reached:
+            raise Refused("that dry run was NOT reachable: there is nothing to go on from - change it first")
+        if dry_run.chain is None:
+            raise Refused("that dry run cannot be gone on from: make it again")
+        return int(dry_run.chain)
+    raise Refused("dry_run takes True or the result of an earlier dry run (a Move of goto(..., dry_run=...) or a "
+                  "Grip of gripper(..., dry_run=...))")
 
 
 def point_of(value) -> np.ndarray:

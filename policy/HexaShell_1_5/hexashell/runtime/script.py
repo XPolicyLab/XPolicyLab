@@ -39,7 +39,7 @@ class ScriptGateway:
     def settings(self) -> dict[str, Any]:
         return {"model": f"script:{self.path.name}", "cells": len(self.cells)}
 
-    def ask(self, messages, tools, *, deadline=None, stop=None) -> Reply:
+    def ask(self, messages, tools, *, deadline=None, stop=None, tool_choice="auto") -> Reply:
         i = self.turn
         self.turn += 1
         if i < len(self.cells):

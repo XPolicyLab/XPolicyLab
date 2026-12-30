@@ -148,7 +148,8 @@ class Camera:
     def info(self) -> CameraInfo:
         return CameraInfo(name=self.name, width=self.width, height=self.height, focal_px=self.focal,
                           center_px=(self.cx, self.cy), position=tuple(float(v) for v in self.position),
-                          rotation=[[float(v) for v in row] for row in self.pose[:3, :3]])
+                          rotation=[[float(v) for v in row] for row in self.pose[:3, :3]], fy_px=self.focal,
+                          k=[[self.focal, 0.0, self.cx], [0.0, self.focal, self.cy], [0.0, 0.0, 1.0]])
 
 
 def wrist_pose(flange: np.ndarray) -> np.ndarray:

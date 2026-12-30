@@ -33,7 +33,9 @@ Doing what the task asks:
 - Keep containers, fixtures and stacks upright and in place.
 - After the task's arrangement is made, both arms go home with open grippers when the description
   asks for it (section 1). If the episode is still running after that, something does not match
-  yet: compare carefully, fix, home again where needed.
+  yet: compare carefully, fix, home again where needed. If the fit and support look stable,
+  check whether you chose the right end down. Where that choice was ambiguous, test the
+  opposite end before repeating small shifts or spins that leave the same end down.
 
 Steps:
 - The step limit is not shown, so spend steps sparingly. A pick and place takes about 60-80
@@ -43,6 +45,6 @@ Steps:
   Scoring gives as you go.
 
 Pictures:
-- The conversation keeps the three start pictures and the most recent others (at most 90 in all);
-  older ones are replaced by a note. Call `robot.look()` for a current picture rather than relying
+- The conversation keeps the three start pictures and recent views. Older views may be
+  replaced by their picture numbers and captions. Call `robot.look()` for a current picture rather than relying
   on an old one, and describe in your own words what you need to remember from a picture.

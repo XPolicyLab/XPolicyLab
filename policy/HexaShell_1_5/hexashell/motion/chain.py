@@ -61,17 +61,15 @@ def read_urdf_joints(path: Path = URDF_PATH) -> dict[str, Joint]:
     return out
 
 
-def _turn(axis: np.ndarray, angle: float) -> np.ndarray:
-    """4x4 rotation by ``angle`` about a unit ``axis`` (Rodrigues)."""
+def _turn(axis: np.ndarray, angle: float, out: np.ndarray | None = None) -> np.ndarray:
+    """4x4 rotation by ``angle`` about a unit ``axis`` (Rodrigues). Reuse a rotation in ``out``."""
     c, s = math.cos(angle), math.sin(angle)
-    x, y, z = axis
+    x, y, z = axis.tolist()
     t = 1.0 - c
-    m = np.eye(4)
-    m[:3, :3] = [
-        [c + x * x * t, x * y * t - z * s, x * z * t + y * s],
-        [y * x * t + z * s, c + y * y * t, y * z * t - x * s],
-        [z * x * t - y * s, z * y * t + x * s, c + z * z * t],
-    ]
+    m = np.eye(4) if out is None else out
+    m[0, 0], m[0, 1], m[0, 2] = c + x * x * t, x * y * t - z * s, x * z * t + y * s
+    m[1, 0], m[1, 1], m[1, 2] = y * x * t + z * s, c + y * y * t, y * z * t - x * s
+    m[2, 0], m[2, 1], m[2, 2] = z * x * t - y * s, z * y * t + x * s, c + z * z * t
     return m
 
 
@@ -96,8 +94,9 @@ class ArmChain:
         """World frames of link1 .. link6 for joint angles ``q``."""
         t = self.base
         out = []
+        turn = np.eye(4)
         for joint, angle in zip(self.joints, q):
-            t = t @ joint.origin @ _turn(joint.axis, float(angle))
+            t = t @ joint.origin @ _turn(joint.axis, float(angle), turn)
             out.append(t)
         return out
 
@@ -114,14 +113,15 @@ class ArmChain:
         reach = self.rig.grasp_reach if reach is None else reach
         frames = self.frames(q)
         tip = slide(frames[-1], reach)
-        p = tip[:3, 3]
+        px, py, pz = tip[:3, 3].tolist()
         jac = np.zeros((6, 6))
         for i, (joint, frame) in enumerate(zip(self.joints, frames)):
             # the joint's axis and origin in the world: the joint rotates frame i about its axis
-            a = frame[:3, :3] @ joint.axis
-            o = frame[:3, 3]
-            jac[:3, i] = np.cross(a, p - o)
-            jac[3:, i] = a
+            # Expand axis x (tip - origin) to avoid six np.cross calls per solver iteration.
+            x, y, z = (frame[:3, :3] @ joint.axis).tolist()
+            ox, oy, oz = frame[:3, 3].tolist()
+            dx, dy, dz = px - ox, py - oy, pz - oz
+            jac[:, i] = y * dz - z * dy, z * dx - x * dz, x * dy - y * dx, x, y, z
         return jac, tip
 
     def clip(self, q) -> np.ndarray:

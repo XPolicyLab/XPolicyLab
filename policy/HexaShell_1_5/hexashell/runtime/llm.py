@@ -4,12 +4,17 @@ Anthropic Messages endpoint for Claude (``AnthropicGateway``, at the end of this
 The client never reads proxy settings from the environment.  Failures are sorted three ways:
 
 * rate limited (429): waited out with a growing pause; does not count as a failed attempt;
-* out of credit (403 billing error): waited out too, for at most BILLING_WAIT seconds - the account
+* out of credit (a 402 or 403 billing error): waited out too, for at most BILLING_WAIT seconds - the account
   is often topped up within minutes, and every episode running then would otherwise end at once.
   An account close to empty refuses a share of the requests while several are in flight, and the
   next try often passes, so the first pauses are short;
-* transient (no answer, 408, 409, 425, 5xx): retried a limited number of times;
-* anything else (other 4xx): our request is wrong and retrying will not help.
+* transient (no answer, 408, 409, 425, 5xx): retried until ``retries`` failures, or ``TRANSIENT_WAIT``
+  seconds of failures in a row, whichever comes first.  A 400 that does not say what is wrong with the
+  request (:data:`UNEXPLAINED`) is one of them: a gateway's own trouble, where the same request often
+  passes a few seconds later;
+* anything else (other 4xx): our request is wrong and retrying will not help.  A request longer than
+  the model's context window is told apart (``GatewayError.kind`` "context"): the episode compacts
+  the conversation and asks again (runtime/compaction.py).
 
 Every attempt is reported through ``log`` so the episode record shows where the time went, and
 ``Gateway.lost_s`` adds up the time spent on failed attempts and the pauses after them.  An attempt's
@@ -19,8 +24,13 @@ included - ``cached`` and ``reasoning``).
 
 Replies are streamed by default (``stream=True``; the gateway allows each user only a few
 non-streaming requests a minute).  The pieces are put back together into the answer a
-non-streaming request would have returned, so nothing past ``_post`` can tell the two apart.  A
-stream that breaks off before its finish reason counts as a transient failure.
+non-streaming request would have returned.  A stream that breaks off before its finish reason counts as
+a transient failure; with ``stream_exec`` it can be retried only until the first piece of Python has been
+handed to the worker (runtime/stream_exec.py).
+
+Prompt caching: every request of an episode carries the same ``prompt_cache_key`` (``cache_key``), as
+OpenAI's Codex sends its conversation id, so that they reach the cache that holds the episode's earlier
+requests.  vLLM ignores fields it does not know.
 
 One episode, one replica.  Every request resends the whole conversation, and each replica of a
 self-hosted model keeps its own prefix cache, so the requests of an episode should reach the replica
@@ -40,6 +50,7 @@ import copy
 import hashlib
 import json
 import random
+import re
 import ssl
 import time
 from dataclasses import dataclass, field
@@ -52,11 +63,21 @@ import httpx
 RATE_PAUSE = (5.0, 2.0, 120.0)
 #: Pauses after a transient failure: start, factor, ceiling (seconds).
 RETRY_PAUSE = (2.0, 2.0, 60.0)
+#: The longest run of transient failures one reply waits out (seconds; ``Gateway.retries`` caps their number).
+TRANSIENT_WAIT = 1800.0
 #: Pauses while the account is out of credit: start, factor, ceiling (seconds); and the longest such
 #: wait for one reply before giving up (seconds).
 BILLING_PAUSE = (4.0, 1.5, 60.0)
 BILLING_WAIT = 900.0
 TRANSIENT = {0, 408, 409, 425}
+#: the statuses of an empty account (with billing words in the message)
+OUT_OF_CREDIT = {402, 403}
+#: How a refusal of a request longer than the model's context window reads: vLLM ("Input length (263225) exceeds
+#: model's maximum context length (262144)", "This model's maximum context length is 262144 tokens"), OpenAI
+#: (context_length_exceeded), Anthropic ("prompt is too long", "... exceed context limit").
+TOO_LONG = re.compile(r"context[ _-]?(length|window|limit)|prompt is too long|too many tokens", re.I)
+#: How a 400 reads that blames the request without saying why, a gateway's stand-in for a failure behind it.
+UNEXPLAINED = re.compile(r"request could not be processed", re.I)
 #: the header that names the episode on every request (only with session_header)
 SESSION_HEADER = "X-Session-Id"
 #: vLLM's header that sends a request to one data-parallel engine
@@ -76,7 +97,7 @@ class GatewayError(Exception):
 
     def __init__(self, message: str, kind: str, status: int | None = None):
         super().__init__(message)
-        self.kind = kind  # "refused", "failing", "time" or "stopped"
+        self.kind = kind  # "refused", "context" (refused: longer than the context window), "failing", "time", "stopped"
         self.status = status
 
 
@@ -111,9 +132,12 @@ class Gateway:
     path = "/chat/completions"
 
     def __init__(self, base_url: str, api_key: str, model: str, *, reasoning_effort: str | None = "high",
-                 max_tokens: int | None = 8192, request_timeout_s: float = 900.0, retries: int = 10,
+                 max_tokens: int | None = 8192, request_timeout_s: float = 900.0, retries: int = 40,
                  stream: bool = True, log: Callable[[dict], None] | None = None, ca_file: str | None = None,
-                 session: str = "", session_header: bool = False, data_parallel_size: int = 0):
+                 cache_key: str | None = None, session: str = "", session_header: bool = False,
+                 data_parallel_size: int = 0):
+        """``cache_key``: the ``prompt_cache_key`` every request carries (None: none).  ``session``: the episode's
+        name, which picks the replica (see the module's text)."""
         self.urls = [base + self.path for base in endpoints(base_url)]
         # the session picks the replica (and the data-parallel engine): the same name, the same place
         spot = int(hashlib.sha256(session.encode("utf-8")).hexdigest(), 16) if session else 0
@@ -127,6 +151,7 @@ class Gateway:
         self.request_timeout_s = request_timeout_s
         self.stream = stream
         self.retries = retries
+        self.cache_key = cache_key or None
         self.log = log or (lambda event: None)
         self.lost_s = 0.0  # seconds spent on failed attempts and the pauses after them
         # ca_file: a private CA the gateway's certificate is signed with (else the usual ones)
@@ -154,6 +179,8 @@ class Gateway:
                "replica": self.replica}
         if self.data_parallel_rank is not None:
             out["data_parallel_rank"] = self.data_parallel_rank
+        if self.cache_key:
+            out["prompt_cache_key"] = self.cache_key
         return out
 
     def _move(self, status: int) -> None:
@@ -162,29 +189,35 @@ class Gateway:
             was, self.replica = self.replica, (self.replica + 1) % len(self.urls)
             self.log({"kind": "replica", "from": was, "to": self.replica, "status": status})
 
-    def body(self, messages: list[dict], tools: list[dict]) -> dict[str, Any]:
+    def body(self, messages: list[dict], tools: list[dict], tool_choice: str = "auto") -> dict[str, Any]:
         body: dict[str, Any] = {"model": self.model, "messages": messages}
         if tools:
-            body.update(tools=tools, tool_choice="auto")
+            body.update(tools=tools, tool_choice=tool_choice)
         if self.max_tokens:
             body["max_tokens"] = self.max_tokens
         if self.reasoning_effort:
             body["reasoning_effort"] = self.reasoning_effort
         if self.stream:
             body.update(stream=True, stream_options={"include_usage": True})
+        if self.cache_key:
+            body["prompt_cache_key"] = self.cache_key
         return body
 
     def ask(self, messages: list[dict], tools: list[dict], *, deadline: float,
-            stop: Callable[[], bool] = lambda: False) -> Reply:
+            stop: Callable[[], bool] = lambda: False, tool_choice: str = "auto", stream_cell=None) -> Reply:
         """One reply.  ``deadline`` is a ``time.monotonic()`` instant; ``stop`` is polled while waiting.
+        ``tool_choice`` "none" offers the tools but asks for text only (a compaction's summary).
 
         Raises :class:`GatewayError` when the request cannot succeed (or time / retries ran out).
         """
-        payload = json.dumps(self.body(messages, tools), ensure_ascii=False).encode("utf-8")
+        # Replace half a surrogate pair, which cannot be encoded in UTF-8.
+        payload = json.dumps(self.body(messages, tools, tool_choice), ensure_ascii=False,
+                             separators=(",", ":")).encode("utf-8", "replace")
         failures = 0
         limited = 0
         broke = 0
         broke_since = None
+        failing_since = None
         attempts = 0
         t_first = time.monotonic()
         while True:
@@ -196,7 +229,13 @@ class Gateway:
             attempts += 1
             t0 = time.monotonic()
             at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            status, data, problem = self._post(payload, min(self.request_timeout_s, left))
+            timeout = min(self.request_timeout_s, left)
+            if stream_cell is None:
+                status, data, problem = self._post(payload, timeout)
+            else:
+                status, data, problem = self._post_stream(payload, timeout, stream_cell)
+                if stream_cell.cancelled:
+                    raise GatewayError("episode ended while reading the reply", "stopped")
             took = time.monotonic() - t0
             event = {"kind": "request", "attempt": attempts, "status": status, "at": at,
                      "seconds": round(took, 2), "bytes": len(payload)}
@@ -221,26 +260,31 @@ class Gateway:
                 status, problem = 0, f"answer without choices: {str(data)[:300]}"
             event["error"] = (problem or "")[:500]
             self.log(event)
+            if stream_cell is not None and stream_cell.prefix:
+                return Reply("", [], "broken", {}, attempts=attempts, seconds=time.monotonic() - t_first)
             self.lost_s += took
             if status == 429:
                 limited += 1
                 pause = _pause(RATE_PAUSE, limited)
-            elif status == 403 and self._out_of_credit(problem):
+            elif status in OUT_OF_CREDIT and self._out_of_credit(problem):
                 broke += 1
                 broke_since = broke_since or t0
                 if time.monotonic() - broke_since > BILLING_WAIT:
                     raise GatewayError(f"the gateway account stayed out of credit for "
                                        f"{time.monotonic() - broke_since:.0f}s: {problem}", "failing", status)
                 pause = _pause(BILLING_PAUSE, broke)
-            elif status in TRANSIENT or status >= 500:
+            elif status in TRANSIENT or status >= 500 or _unexplained(status, problem):
                 failures += 1
-                if failures > self.retries:
-                    raise GatewayError(f"the gateway failed {failures} times; last: {status} {problem}", "failing",
+                failing_since = failing_since or t0
+                if failures > self.retries or time.monotonic() - failing_since > TRANSIENT_WAIT:
+                    raise GatewayError(f"the gateway failed {failures} times in "
+                                       f"{time.monotonic() - failing_since:.0f}s; last: {status} {problem}", "failing",
                                        status)
                 pause = _pause(RETRY_PAUSE, failures)
                 self._move(status)
             else:
-                raise GatewayError(f"the gateway refused the request: {status} {problem}", "refused", status)
+                kind = "context" if status in (400, 413) and TOO_LONG.search(problem or "") else "refused"
+                raise GatewayError(f"the gateway refused the request: {status} {problem}", kind, status)
             t_pause = time.monotonic()
             self._sleep(min(pause, max(0.0, deadline - time.monotonic() - 1.0)), stop)
             self.lost_s += time.monotonic() - t_pause
@@ -256,9 +300,9 @@ class Gateway:
             return 0, None, f"{type(exc).__name__}: {exc}"
         return _whole(response)
 
-    def _post_stream(self, payload: bytes, timeout_s: float) -> tuple[int, Any, str | None]:
+    def _post_stream(self, payload: bytes, timeout_s: float, stream_cell=None) -> tuple[int, Any, str | None]:
         t0 = time.monotonic()
-        parts = self.pieces()
+        parts = self.pieces() if stream_cell is None else self.pieces(stream_cell)
         done = False
         try:
             with self._http.stream("POST", self.url, content=payload, timeout=timeout_s) as response:
@@ -268,6 +312,8 @@ class Gateway:
                 # The body is read to its end, past [DONE] (as the OpenAI SDK does): the gateway logs a
                 # stream the client closes before the server ends it as failed, complete answer or not.
                 for data in _sse_data(_lines(response.iter_bytes())):
+                    if stream_cell is not None and stream_cell.cancelled:
+                        break
                     if done:
                         if time.monotonic() - t0 > timeout_s:
                             break
@@ -299,6 +345,11 @@ class Gateway:
             if left <= 0:
                 return
             time.sleep(min(1.0, left))
+
+
+def _unexplained(status: int, problem: str | None) -> bool:
+    """A 400 that does not say what is wrong with the request (one too long for the model does)."""
+    return status == 400 and bool(UNEXPLAINED.search(problem or "")) and not TOO_LONG.search(problem or "")
 
 
 def _out_of_credit(problem: str | None) -> bool:
@@ -367,7 +418,8 @@ def _sse_data(lines: Iterable[str]) -> Iterator[str]:
 class _Pieces:
     """A streamed answer, put back together into the shape of a non-streaming one."""
 
-    def __init__(self):
+    def __init__(self, stream_cell=None):
+        self.stream_cell = stream_cell
         self.text: list[str] = []
         self.reasoning: list[str] = []
         self.calls: dict[int, dict[str, Any]] = {}
@@ -409,7 +461,7 @@ class _Pieces:
             seen = [i for i, c in self.calls.items() if c["id"] and c["id"] == piece.get("id")]
             index = seen[0] if seen else (len(self.calls) if piece.get("id") or not self.calls else max(self.calls))
         call = self.calls.setdefault(index, {"id": None, "type": "function",
-                                             "function": {"name": "", "arguments": ""}})
+                                             "function": {"name": "", "arguments": []}})
         if piece.get("id"):
             call["id"] = piece["id"]
         if piece.get("type"):
@@ -418,14 +470,21 @@ class _Pieces:
         if function.get("name") and not call["function"]["name"]:
             call["function"]["name"] = function["name"]
         if isinstance(function.get("arguments"), str):
-            call["function"]["arguments"] += function["arguments"]
+            pieces = call["function"]["arguments"]
+            pieces.append(function["arguments"])
+            if self.stream_cell is not None and index == 0 and call["id"] and call["function"]["name"] == "python":
+                self.stream_cell.offer(call["id"], pieces)
 
     def answer(self) -> tuple[int, Any, str | None]:
         if self.finish is None:
             return 0, None, "the answer broke off before it was complete"
         message: dict[str, Any] = {"role": "assistant", "content": "".join(self.text) or None}
         if self.calls:
-            message["tool_calls"] = [self.calls[i] for i in sorted(self.calls)]
+            calls = [self.calls[i] for i in sorted(self.calls)]
+            for call in calls:
+                fn = call["function"]
+                fn["arguments"] = "".join(fn["arguments"])
+            message["tool_calls"] = calls
         if self.reasoning:
             message["reasoning_content"] = "".join(self.reasoning)
         return 200, {"choices": [{"index": 0, "message": message, "finish_reason": self.finish}],
@@ -475,7 +534,7 @@ class AnthropicGateway(Gateway):
     def _out_of_credit(problem: str | None) -> bool:
         return _claude_out_of_credit(problem)
 
-    def body(self, messages: list[dict], tools: list[dict]) -> dict[str, Any]:
+    def body(self, messages: list[dict], tools: list[dict], tool_choice: str = "auto") -> dict[str, Any]:
         system, turns = to_anthropic(messages)
         body: dict[str, Any] = {"model": self.model, "max_tokens": self.max_tokens or 8192, "system": system,
                                 "messages": turns, "thinking": {"type": "adaptive", "display": self.display},
@@ -483,7 +542,7 @@ class AnthropicGateway(Gateway):
         if tools:
             body["tools"] = [{"name": t["function"]["name"], "description": t["function"].get("description", ""),
                               "input_schema": t["function"]["parameters"]} for t in tools]
-            body["tool_choice"] = {"type": "auto"}
+            body["tool_choice"] = {"type": tool_choice}
         if self.reasoning_effort:
             body["output_config"] = {"effort": self.reasoning_effort}
         return body
@@ -562,7 +621,7 @@ class _MessagePieces:
 
     def __init__(self):
         self.blocks: dict[int, dict[str, Any]] = {}
-        self.json: dict[int, str] = {}  # tool-call arguments as they stream in
+        self.json: dict[int, list[str]] = {}  # tool-call arguments as they stream in
         self.stop: str | None = None
         self.usage: dict[str, Any] = {}
         self.model: str | None = None
@@ -589,7 +648,7 @@ class _MessagePieces:
             index = event.get("index", len(self.blocks))
             self.blocks[index] = dict(event.get("content_block") or {})
             if self.blocks[index].get("type") == "tool_use":
-                self.json[index] = ""
+                self.json[index] = []
         elif kind == "content_block_delta":
             index = event.get("index", 0)
             block = self.blocks.setdefault(index, {"type": "text", "text": ""})
@@ -602,7 +661,7 @@ class _MessagePieces:
             elif step == "signature_delta":
                 block["signature"] = block.get("signature", "") + delta.get("signature", "")
             elif step == "input_json_delta":
-                self.json[index] = self.json.get(index, "") + delta.get("partial_json", "")
+                self.json.setdefault(index, []).append(delta.get("partial_json", ""))
         elif kind == "message_delta":
             self.stop = (event.get("delta") or {}).get("stop_reason") or self.stop
             self.usage.update(event.get("usage") or {})
@@ -616,7 +675,7 @@ class _MessagePieces:
             block = self.blocks[index]
             kind = block.get("type")
             if kind == "tool_use":
-                arguments = self.json.get(index) or "{}"
+                arguments = "".join(self.json.get(index, ())) or "{}"
                 block["input"] = _json_object(arguments)
                 calls.append({"id": block.get("id"), "type": "function",
                               "function": {"name": block.get("name", ""), "arguments": arguments}})
