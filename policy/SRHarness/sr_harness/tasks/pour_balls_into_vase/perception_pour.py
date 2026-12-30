@@ -82,15 +82,17 @@ def _bare_wood_z_table(calib: dict, z_fallback: float) -> float:
             d_v = v["depth"].astype(np.float64)
             pw_v, val_v = _oc_backproject(d_v, K_w, v["T_w_c"])
             rv = v["rgb"][..., 0].astype(np.int16)
+            gv = v["rgb"][..., 1].astype(np.int16)
             bv = v["rgb"][..., 2].astype(np.int16)
-            wood_v = (rv > 70) & ((rv - bv) > 25) & (bv < 115)
+            # Strict bare-wood color (excludes yellow cup where rv-gv is small and bright vases)
+            wood_v = (rv > 70) & (rv < 195) & ((rv - bv) > 30) & (bv < 105) & ((rv - gv) > 10)
             m_t = (
-                val_v & wood_v & (d_v > 0.16)
-                & (pw_v[..., 2] > 0.70) & (pw_v[..., 2] < 0.81)
+                val_v & wood_v & (d_v > 0.18)
+                & (pw_v[..., 2] > 0.70) & (pw_v[..., 2] < 0.80)
                 & (np.abs(pw_v[..., 0]) < 0.44) & (pw_v[..., 1] > -0.28) & (pw_v[..., 1] < 0.18)
             )
             if int(m_t.sum()) >= 800:
-                zts.append(float(np.percentile(pw_v[m_t, 2], 15)))
+                zts.append(float(np.percentile(pw_v[m_t, 2], 5)))
     return float(np.median(zts)) if zts else float(z_fallback)
 
 
@@ -299,12 +301,16 @@ def refine_vase_with_wrist(env, side: str, vase: dict, z_table: float):
         dy = pts_w[..., 1] - est_xy[1]
         R_c, G_c, B_c = rgb[..., 0].astype(np.int16), rgb[..., 1].astype(np.int16), rgb[..., 2].astype(np.int16)
         yel = (R_c > 115) & (G_c > 95) & (B_c < 110) & (((R_c + G_c) // 2 - B_c) > 35)
+        H_w = rgb.shape[0]
         m_base = (
             valid & (~yel) & ((dx * dx + dy * dy) < 0.085 ** 2)
             & (pts_w[..., 2] > z_table + 0.095) & (pts_w[..., 2] < z_table + 0.21)
         )
+        m_base[:18, :] = False
+        m_base[max(0, H_w - 48):, :] = False
         m = m_base
         src = "3d_top"
+        best_sc = 1.0
         try:
             sam = segment_sam3(rgb, _VASE_PROMPTS, score_thresh=0.20)
             best_m, best_sc = None, -1.0
@@ -326,7 +332,8 @@ def refine_vase_with_wrist(env, side: str, vase: dict, z_table: float):
         rim = pts[pts[:, 2] > z_hi - 0.018]
         v_xy, v_rad = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 50 else pts[:, :2])
         shift = float(np.linalg.norm(v_xy - est_xy))
-        if shift < 0.045:
+        max_shift = 0.050
+        if shift < max_shift and v_rad < 0.055:
             z_out = float(np.clip(z_hi, z_table + 0.135, z_table + 0.158))
             out = dict(vase)
             out["pos"] = np.array([v_xy[0], v_xy[1], z_out], dtype=float)
@@ -334,6 +341,8 @@ def refine_vase_with_wrist(env, side: str, vase: dict, z_table: float):
             out["rad"] = float(np.clip(v_rad, 0.020, 0.026))
             print(f"WRIST_REFINE_VASE_DA3 side={side} src={src} xy={np.round(v_xy,4).tolist()} z={z_out:.4f} shift_mm={shift*1000:.1f}", flush=True)
             return out
+        else:
+            print(f"WRIST_REFINE_VASE_REJECT side={side} src={src} cand={np.round(v_xy,4).tolist()} shift_mm={shift*1000:.1f} > {max_shift*1000:.0f}mm", flush=True)
     except Exception as e:
         print(f"WRIST_REFINE_VASE_DA3 err={e}", flush=True)
     return vase

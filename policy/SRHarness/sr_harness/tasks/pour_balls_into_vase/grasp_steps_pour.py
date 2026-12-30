@@ -105,15 +105,82 @@ def _move_arm(env, active, other, other_pose, other_g, start_pose, start_g, goal
     return cur, float(goal_g)
 
 
-def _find_horiz_table_relay(env, side, cup, z_table, relay_cup_xy, lift_dz=0.06):
-    """Horizontal middle-lower grasp by grasp_side -> move to clear center table spot -> set upright -> retreat!
-    Reaches ~14.5cm further forward (+Y) than vertical rim pinch, easily handling front-of-table cups."""
+
+def _approach_clears_vase(target_xy, x_ee, vase_xy, min_clear=0.095, seg_start=0.045, seg_end=0.30):
+    """Check that the horizontal gripper/wrist/forearm approach corridor behind target_xy clears vase_xy."""
+    t = np.asarray(target_xy[:2], dtype=float)
+    v = np.asarray(vase_xy[:2], dtype=float)
+    d = np.asarray(x_ee[:2], dtype=float)
+    dn = float(np.linalg.norm(d))
+    if dn < 1e-6:
+        return True
+    d /= dn
+    p0 = t - seg_start * d
+    p1 = t - seg_end * d
+    seg = p1 - p0
+    L2 = float(np.dot(seg, seg))
+    u = float(np.clip(np.dot(v - p0, seg) / max(L2, 1e-9), 0.0, 1.0))
+    closest = p0 + u * seg
+    return float(np.linalg.norm(v - closest)) >= min_clear
+
+
+def _safe_place_candidates(cup_xy, vase_xy, x_ee, side):
+    """Return prioritized open table placement spots that clear the vase AND horizontal retract corridor."""
+    c = np.asarray(cup_xy[:2], dtype=float)
+    v = np.asarray(vase_xy[:2], dtype=float)
+    out = []
+    if float(np.linalg.norm(c - v)) >= 0.120 and _approach_clears_vase(c, x_ee, v, min_clear=0.110, seg_start=0.0, seg_end=0.26):
+        out.append(c)
+    sx = -1.0 if side == "left" else 1.0
+    away_x = -1.0 if c[0] <= v[0] else 1.0
+    raw = []
+    for dx in (0.0, 0.08 * away_x, 0.13 * away_x, 0.10 * sx):
+        for dy in (-0.05, -0.10, 0.0, 0.04):
+            raw.append(np.array([np.clip(c[0] + dx, -0.35, 0.35), np.clip(c[1] + dy, -0.19, 0.03)], dtype=float))
+    raw.extend([
+        np.array([0.16 * sx, -0.14], dtype=float),
+        np.array([0.24 * sx, -0.12], dtype=float),
+        np.array([0.08 * sx, -0.16], dtype=float),
+        np.array([0.0, -0.16], dtype=float),
+    ])
+    for p in raw:
+        if float(np.linalg.norm(p - v)) >= 0.135 and _approach_clears_vase(p, x_ee, v, min_clear=0.115, seg_start=0.0, seg_end=0.26):
+            if not any(float(np.linalg.norm(p - q)) < 0.025 for q in out):
+                out.append(p)
+        if len(out) >= 5:
+            break
+    if not out:
+        out.append(c)
+    return out
+
+
+def _clamp_ibvs_xy_for_ik(env, robot, ref_xy, fallback_xy, z_grasp, x_ee, q_g):
+    """Ensure post-IBVS grasp_pos has valid IK; if pushed past workspace, pull back toward fallback_xy."""
+    r = np.asarray(ref_xy[:2], dtype=float)
+    f = np.asarray(fallback_xy[:2], dtype=float)
+    for alpha in (1.0, 0.75, 0.50, 0.25, 0.0):
+        cand = f + alpha * (r - f)
+        g_pos = np.array([cand[0], cand[1], z_grasp], dtype=float) - 0.128 * x_ee
+        if env.robot_manager.solve_ik(target_pose=[*g_pos, *q_g], env_idx=0, robot=robot)["status"] == "Success":
+            if alpha < 1.0:
+                print(f"IBVS_IK_CLAMP alpha={alpha:.2f} ref={np.round(r,4).tolist()} -> {np.round(cand,4).tolist()}", flush=True)
+            return cand
+    return f
+
+
+def _find_horiz_table_relay(env, side, cup, z_table, relay_cup_xy, lift_dz=0.06, vase_xy=None):
+    """Horizontal middle-lower grasp by grasp_side -> move to clear center table spot -> set upright -> pure-horizontal retract -> vertical lift!"""
     robot = _get_robot(env, side)
     cup_grasp_pt = np.array([cup["pos"][0], cup["pos"][1], z_table + 0.028], dtype=float)
-    rel_pt = np.array([relay_cup_xy[0], relay_cup_xy[1], z_table + 0.028], dtype=float)
-    for yaw_deg in (0.0, 15.0, -15.0, 30.0, -30.0):
+    rel_pt = np.array([relay_cup_xy[0], relay_cup_xy[1], z_table + 0.027], dtype=float)
+    for yaw_deg in (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0, 55.0, -55.0):
         yaw = np.deg2rad(yaw_deg)
         x_ee = np.array([np.sin(yaw), np.cos(yaw), 0.0], dtype=float)
+        if vase_xy is not None:
+            if not _approach_clears_vase(cup["pos"][:2], x_ee, vase_xy, min_clear=0.095):
+                continue
+            if not _approach_clears_vase(relay_cup_xy, x_ee, vase_xy, min_clear=0.095):
+                continue
         z_ee = np.array([0.0, 0.0, 1.0], dtype=float)
         y_ee = np.cross(z_ee, x_ee)
         R_g = Rotation.from_matrix(np.column_stack((x_ee, y_ee, z_ee)))
@@ -123,26 +190,29 @@ def _find_horiz_table_relay(env, side, cup, z_table, relay_cup_xy, lift_dz=0.06)
         pre_pos = grasp_pos - 0.08 * x_ee
         pre_high = pre_pos + np.array([0.0, 0.0, 0.15])
         lift_pos = grasp_pos + np.array([0.0, 0.0, lift_dz])
-        rel_dn = rel_pt - 0.128 * x_ee + np.array([0.0, 0.0, 0.002])
+        rel_dn = rel_pt - 0.128 * x_ee
         rel_ab = rel_dn + np.array([0.0, 0.0, lift_dz])
-        rel_ret = rel_dn - 0.08 * x_ee + np.array([0.0, 0.0, 0.02])
 
         if env.robot_manager.solve_ik(target_pose=[*grasp_pos, *q_g], env_idx=0, robot=robot)["status"] != "Success":
             continue
         if env.robot_manager.solve_ik(target_pose=[*rel_dn, *q_g], env_idx=0, robot=robot)["status"] != "Success":
             continue
-        chain = (
-            [np.r_[pre_high, q_g]]
-            + _interp_poses(np.r_[pre_high, q_g], np.r_[pre_pos, q_g], 4)
-            + _interp_poses(np.r_[pre_pos, q_g], np.r_[grasp_pos, q_g], 4)
-            + _interp_poses(np.r_[grasp_pos, q_g], np.r_[lift_pos, q_g], 4)
-            + _interp_poses(np.r_[lift_pos, q_g], np.r_[rel_ab, q_g], 6)
-            + _interp_poses(np.r_[rel_ab, q_g], np.r_[rel_dn, q_g], 4)
-            + _interp_poses(np.r_[rel_dn, q_g], np.r_[rel_ret, q_g], 4)
-        )
-        ok, _, _ = _check_chained_ik(env, robot, chain, max_dq=0.50)
-        if ok:
-            return ("horiz", R_g, q_g, pre_high, pre_pos, grasp_pos, lift_pos, rel_ab, rel_dn, rel_ret)
+        for ret_dist in (0.115, 0.095):
+            rel_ret_hor = rel_dn - ret_dist * x_ee
+            rel_ret_up = rel_ret_hor + np.array([0.0, 0.0, 0.15])
+            chain = (
+                [np.r_[pre_high, q_g]]
+                + _interp_poses(np.r_[pre_high, q_g], np.r_[pre_pos, q_g], 4)
+                + _interp_poses(np.r_[pre_pos, q_g], np.r_[grasp_pos, q_g], 4)
+                + _interp_poses(np.r_[grasp_pos, q_g], np.r_[lift_pos, q_g], 4)
+                + _interp_poses(np.r_[lift_pos, q_g], np.r_[rel_ab, q_g], 6)
+                + _interp_poses(np.r_[rel_ab, q_g], np.r_[rel_dn, q_g], 4)
+                + _interp_poses(np.r_[rel_dn, q_g], np.r_[rel_ret_hor, q_g], 5)
+                + _interp_poses(np.r_[rel_ret_hor, q_g], np.r_[rel_ret_up, q_g], 4)
+            )
+            ok, _, _ = _check_chained_ik(env, robot, chain, max_dq=0.50)
+            if ok:
+                return ("horiz", R_g, q_g, pre_high, pre_pos, grasp_pos, lift_pos, rel_ab, rel_dn, rel_ret_hor, rel_ret_up)
     return None
 
 
@@ -206,9 +276,12 @@ def _plan_horiz_roll_pour(env, side, cup_xy, cup_bottom_z, cup_height, vase, z_t
         r_vase = float(np.clip(vase.get("rad", 0.032), 0.022, 0.065))
         lat_back_rim = max(0.015, r_vase - 0.008)
         for lat_back in (lat_back_rim, max(0.010, lat_back_rim - 0.008)):
-            for yaw_deg in (0.0, 15.0, -15.0, 30.0, -30.0):
+            for yaw_deg in (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0, 55.0, -55.0):
                 yaw = np.deg2rad(yaw_deg)
                 x_ee = np.array([np.sin(yaw), np.cos(yaw), 0.0], dtype=float)
+                # Strict vase-corridor clearance check so wrist/forearm NEVER wedges against the vase (L40/L16 fix!)
+                if not _approach_clears_vase(cup_xy, x_ee, vase["pos"][:2], min_clear=0.095):
+                    continue
                 z_ee = np.array([0.0, 0.0, 1.0], dtype=float)
                 y_ee = np.cross(z_ee, x_ee)
                 R_g = Rotation.from_matrix(np.column_stack((x_ee, y_ee, z_ee)))
@@ -220,12 +293,6 @@ def _plan_horiz_roll_pour(env, side, cup_xy, cup_bottom_z, cup_height, vase, z_t
                 pre_pos_high = pre_pos + np.array([0.0, 0.0, 0.15])
                 z_transit = max(grasp_pos[2] + 0.12, float(vase["z_max"]) + 0.075)
                 lift_pos = np.array([grasp_pos[0], grasp_pos[1], z_transit], dtype=float)
-
-                # Place-down pose on the table (upright!)
-                place_pt = np.array([place_xy[0], place_xy[1], z_table + 0.028], dtype=float)
-                place_ee = place_pt - 0.128 * x_ee
-                place_ab = np.array([place_ee[0], place_ee[1], z_transit], dtype=float)
-                place_ret = place_ee - 0.08 * x_ee + np.array([0.0, 0.0, 0.02])
 
                 spout_w0 = np.array([cup_xy[0], cup_xy[1], z_rim], dtype=float) + r_cup * spout_dir
                 spout_local = R_g.inv().apply(spout_w0 - grasp_pos)
@@ -239,8 +306,28 @@ def _plan_horiz_roll_pour(env, side, cup_xy, cup_bottom_z, cup_height, vase, z_t
                     continue
                 if env.robot_manager.solve_ik(target_pose=[*ee_pour_start, *q_g], env_idx=0, robot=robot)["status"] != "Success":
                     continue
-                if env.robot_manager.solve_ik(target_pose=[*place_ee, *q_g], env_idx=0, robot=robot)["status"] != "Success":
+
+                # Pick first IK-reachable vase-clear upright place-down pose on the table (L16 + L23 fix!)
+                place_pick = None
+                for cand_pxy in _safe_place_candidates(place_xy, vase["pos"][:2], x_ee, side):
+                    pt_c = np.array([cand_pxy[0], cand_pxy[1], z_table + 0.026], dtype=float)
+                    pee_c = pt_c - 0.128 * x_ee
+                    if env.robot_manager.solve_ik(target_pose=[*pee_c, *q_g], env_idx=0, robot=robot)["status"] != "Success":
+                        continue
+                    ret_h = None
+                    for rd in (0.115, 0.095, 0.080):
+                        rh_c = pee_c - rd * x_ee
+                        ru_c = rh_c + np.array([0.0, 0.0, 0.15])
+                        if (env.robot_manager.solve_ik(target_pose=[*rh_c, *q_g], env_idx=0, robot=robot)["status"] == "Success"
+                            and env.robot_manager.solve_ik(target_pose=[*ru_c, *q_g], env_idx=0, robot=robot)["status"] == "Success"):
+                            ret_h = (rh_c, ru_c)
+                            break
+                    if ret_h is not None:
+                        place_pick = (cand_pxy, pee_c, np.array([pee_c[0], pee_c[1], z_transit], dtype=float), ret_h[0], ret_h[1])
+                        break
+                if place_pick is None:
                     continue
+                safe_place_xy, place_ee, place_ab, place_ret_hor, place_ret_up = place_pick
 
                 for pour_deg in (120.0, 105.0):
                     tilt_poses = []
@@ -270,13 +357,15 @@ def _plan_horiz_roll_pour(env, side, cup_xy, cup_bottom_z, cup_height, vase, z_t
                         + _interp_poses(np.r_[ee_pre_pour, q_g], np.r_[ee_pre_pour_high, q_g], 4)
                         + _interp_poses(np.r_[ee_pre_pour_high, q_g], np.r_[place_ab, q_g], 6)
                         + _interp_poses(np.r_[place_ab, q_g], np.r_[place_ee, q_g], 4)
+                        + _interp_poses(np.r_[place_ee, q_g], np.r_[place_ret_hor, q_g], 5)
+                        + _interp_poses(np.r_[place_ret_hor, q_g], np.r_[place_ret_up, q_g], 4)
                     )
                     ok, _, _ = _check_chained_ik(env, robot, full_chain, max_dq=0.45)
                     if ok:
-                        print(f"HORIZ_CHAIN_IK_OK side={side} yaw={yaw_deg} z_clear={z_clear} lat_back={lat_back} deg={pour_deg}", flush=True)
+                        print(f"HORIZ_CHAIN_IK_OK side={side} yaw={yaw_deg} z_clear={z_clear} lat_back={lat_back} deg={pour_deg} place={np.round(safe_place_xy,3).tolist()}", flush=True)
                         return {
                             "side": side, "R_g": R_g, "q_g": q_g, "pre_pos_high": pre_pos_high, "pre_pos": pre_pos, "grasp_pos": grasp_pos,
-                            "lift_pos": lift_pos, "place_ab": place_ab, "place_ee": place_ee, "place_ret": place_ret,
+                            "lift_pos": lift_pos, "place_ab": place_ab, "place_ee": place_ee, "place_ret_hor": place_ret_hor, "place_ret_up": place_ret_up,
                             "spout_local": spout_local, "spout_target": spout_target,
                             "ee_pre_pour_high": ee_pre_pour_high, "ee_pre_pour": ee_pre_pour, "ee_pour_start": ee_pour_start,
                             "pour_sign": pour_sign, "pour_deg": pour_deg,
@@ -314,7 +403,7 @@ def _plan_obs_45deg_pose(env, side, target_xy, target_z, home_pose, is_vase=Fals
             float(target_z) + dz,
         ], dtype=float)
         pose = np.r_[pos, q_obs]
-        if _check_chained_ik(env, robot, [home_pose, pose], max_dq=0.60):
+        if _check_chained_ik(env, robot, [home_pose] + _interp_poses(home_pose, pose, 8), max_dq=0.55)[0]:
             return pose
     return None
 
@@ -395,10 +484,8 @@ def run_vision_pour_balls(env, preview_dir: Path):
     if near_base:
         arm_order = [other_side]
         grasp_side = other_side
-    elif abs(float(cup["pos"][0])) < 0.12:
-        arm_order = [grasp_side, other_side]
     else:
-        arm_order = [grasp_side]
+        arm_order = [grasp_side, other_side]
     direct_plan = None
     direct_side = None
     for cand_side in arm_order:
@@ -430,7 +517,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
                 tuck_p[0] += dx
                 tuck_p[1] += dy
                 tuck_p[2] += dz
-                if _check_chained_ik(env, oth_robot, [oth_p, tuck_p], max_dq=0.60):
+                if _check_chained_ik(env, oth_robot, [oth_p] + _interp_poses(oth_p, tuck_p, 6), max_dq=0.55)[0]:
                     oth_p, oth_g = _move_arm(env, other, side, cur_p, cur_g, oth_p, oth_g, tuck_p, 1.0, 10, writers, preview_dir)
                     other_tucked = True
                     print(f"TUCK_OTHER_ARM side={other} pos={[round(float(x),3) for x in tuck_p[:3]]}", flush=True)
@@ -448,6 +535,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
                 break
             pre_sv = np.array([ref_xy[0], ref_xy[1], z_table + 0.028], dtype=float) - (0.128 + 0.08) * x_ee_g
             cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[pre_sv, q_g], 1.0, 5, writers, preview_dir)
+        ref_xy = _clamp_ibvs_xy_for_ik(env, robot, ref_xy, cup["pos"][:2], z_table + 0.028, x_ee_g, q_g)
         g_pos_ref = np.array([ref_xy[0], ref_xy[1], z_table + 0.028], dtype=float) - 0.128 * x_ee_g
         l_pos_ref = np.array([g_pos_ref[0], g_pos_ref[1], plan["lift_pos"][2]], dtype=float)
         for xyz, gv, cnt in [(g_pos_ref, 1.0, 8), (g_pos_ref, g_hold, 14), (l_pos_ref, g_hold, 10)]:
@@ -471,7 +559,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
             cand_plan = _plan_horiz_roll_pour(env, pour_side, rxy, z_table, cup_height, vase, z_table, place_xy=rxy)
             if cand_plan is None:
                 continue
-            h_info = _find_horiz_table_relay(env, grasp_side, cup, z_table, rxy, lift_dz=0.06)
+            h_info = _find_horiz_table_relay(env, grasp_side, cup, z_table, rxy, lift_dz=0.06, vase_xy=vase["pos"][:2])
             if h_info is not None:
                 relay_info, plan, relay_xy = h_info, cand_plan, rxy
                 break
@@ -499,14 +587,14 @@ def run_vision_pour_balls(env, preview_dir: Path):
                 tuck_p[0] += dx
                 tuck_p[1] += dy
                 tuck_p[2] += dz
-                if _check_chained_ik(env, g_oth_robot, [arm_p[g_oth], tuck_p], max_dq=0.60):
+                if _check_chained_ik(env, g_oth_robot, [arm_p[g_oth]] + _interp_poses(arm_p[g_oth], tuck_p, 6), max_dq=0.55)[0]:
                     arm_p[g_oth], arm_g[g_oth] = _move_arm(env, g_oth, grasp_side, arm_p[grasp_side], arm_g[grasp_side], arm_p[g_oth], arm_g[g_oth], tuck_p, 1.0, 10, writers, preview_dir)
                     relay_oth_tucked = True
                     print(f"TUCK_RELAY_OTHER side={g_oth} pos={[round(float(x),3) for x in tuck_p[:3]]}", flush=True)
                     break
 
         if relay_info[0] == "horiz":
-            _, R_r, q_r, pre_h, pre_r, grasp_r, lift_r, rel_ab, rel_dn, rel_ret = relay_info
+            _, R_r, q_r, pre_h, pre_r, grasp_r, lift_r, rel_ab, rel_dn, rel_ret_hor, rel_ret_up = relay_info
             for xyz, gv, cnt in [(pre_h, 1.0, 12), (pre_r, 1.0, 8)]:
                 arm_p[grasp_side], arm_g[grasp_side] = _move_arm(env, grasp_side, g_oth, arm_p[g_oth], arm_g[g_oth], arm_p[grasp_side], arm_g[grasp_side], np.r_[xyz, q_r], gv, cnt, writers, preview_dir)
             x_ee_r = R_r.as_matrix()[:, 0]
@@ -519,12 +607,14 @@ def run_vision_pour_balls(env, preview_dir: Path):
                     break
                 pre_sv = np.array([ref_xy_r[0], ref_xy_r[1], z_table + 0.028], dtype=float) - (0.128 + 0.08) * x_ee_r
                 arm_p[grasp_side], arm_g[grasp_side] = _move_arm(env, grasp_side, g_oth, arm_p[g_oth], arm_g[g_oth], arm_p[grasp_side], arm_g[grasp_side], np.r_[pre_sv, q_r], 1.0, 5, writers, preview_dir)
+            ref_xy_r = _clamp_ibvs_xy_for_ik(env, _get_robot(env, grasp_side), ref_xy_r, cup["pos"][:2], z_table + 0.028, x_ee_r, q_r)
             grasp_r = np.array([ref_xy_r[0], ref_xy_r[1], z_table + 0.028], dtype=float) - 0.128 * x_ee_r
             lift_r = np.array([grasp_r[0], grasp_r[1], lift_r[2]], dtype=float)
+            # Pure horizontal pull-back (dz=0) THEN vertical lift (+15cm) BEFORE home -> NEVER clips cup (L07 fix!)
             for xyz, gv, cnt in [
                 (grasp_r, 1.0, 10), (grasp_r, g_hold, 14),
                 (lift_r, g_hold, 10), (rel_ab, g_hold, 14), (rel_dn, g_hold, 10),
-                (rel_dn, 1.0, 8), (rel_ret, 1.0, 8), (home_poses[grasp_side][:3], 1.0, 14)
+                (rel_dn, 1.0, 8), (rel_ret_hor, 1.0, 8), (rel_ret_up, 1.0, 6), (home_poses[grasp_side][:3], 1.0, 12)
             ]:
                 qt = home_poses[grasp_side][3:] if np.allclose(xyz, home_poses[grasp_side][:3]) else q_r
                 arm_p[grasp_side], arm_g[grasp_side] = _move_arm(env, grasp_side, g_oth, arm_p[g_oth], arm_g[g_oth], arm_p[grasp_side], arm_g[grasp_side], np.r_[xyz, qt], gv, cnt, writers, preview_dir)
@@ -560,6 +650,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
                 break
             pre_sv = np.array([ref_xy_p[0], ref_xy_p[1], z_table + 0.028], dtype=float) - (0.128 + 0.08) * x_ee_p
             arm_p[pour_side], arm_g[pour_side] = _move_arm(env, pour_side, p_oth, arm_p[p_oth], arm_g[p_oth], arm_p[pour_side], arm_g[pour_side], np.r_[pre_sv, q_g], 1.0, 5, writers, preview_dir)
+        ref_xy_p = _clamp_ibvs_xy_for_ik(env, _get_robot(env, pour_side), ref_xy_p, relay_xy, z_table + 0.028, x_ee_p, q_g)
         g_pos_p = np.array([ref_xy_p[0], ref_xy_p[1], z_table + 0.028], dtype=float) - 0.128 * x_ee_p
         l_pos_p = np.array([g_pos_p[0], g_pos_p[1], plan["lift_pos"][2]], dtype=float)
         for xyz, gv, cnt in [(g_pos_p, 1.0, 8), (g_pos_p, g_hold, 14), (l_pos_p, g_hold, 10)]:
@@ -599,8 +690,14 @@ def run_vision_pour_balls(env, preview_dir: Path):
     for pose_rev in rev_traj:
         cur_p = _safe_step(env, side, robot, other, oth_p, oth_g, pose_rev, g_hold, cur_p, writers, preview_dir)
 
-    # Place cup upright back on table, release, retreat horizontally, return home
-    for xyz, gv, cnt in [(plan["place_ab"], g_hold, 10), (plan["place_ee"], g_hold, 10), (plan["place_ee"], 1.0, 6), (plan["place_ret"], 1.0, 8)]:
+    # Place cup upright gently back on clear table spot, open 10 steps, pure horizontal retract, vertical lift, then home (L16 fix!)
+    for xyz, gv, cnt in [
+        (plan["place_ab"], g_hold, 10),
+        (plan["place_ee"], g_hold, 10),
+        (plan["place_ee"], 1.0, 8),
+        (plan["place_ret_hor"], 1.0, 8),
+        (plan["place_ret_up"], 1.0, 6),
+    ]:
         cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
     cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, home_poses[side], 1.0, 14, writers, preview_dir)
     if other_tucked:
