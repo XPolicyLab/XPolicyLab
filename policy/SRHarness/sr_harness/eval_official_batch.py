@@ -85,6 +85,7 @@ hook = r'''
             continue
         layout_data = json.loads(l_json_path.read_text())
         env._sr_online_calib = None
+        env._sr_stereo_calib = None
         env.env_seeds = [l_idx]
         env.seed_manager.get_seed_scene_info = lambda seed, _ld=layout_data: copy.deepcopy(_ld)
         ev = {

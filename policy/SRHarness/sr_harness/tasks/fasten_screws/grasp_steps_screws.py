@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from sr_harness.stereo_calib import ensure_stereo_calibration
 from perception_screws import (
     perceive_screws_scene,
     inspect_hex_nut_wrist,
@@ -142,9 +143,19 @@ def run_vision_fasten_screws(env, preview_dir: Path):
         cur_p, cur_g = _val(st[f"{side}_ee_pose"]), float(_val(st[f"{side}_ee_joint_state"]).reshape(-1)[0])
         oth_p, oth_g = _val(st[f"{other}_ee_pose"]), float(_val(st[f"{other}_ee_joint_state"]).reshape(-1)[0])
 
-        # 2A. Top-down wrist inspection of the BOLT
+        # 2A. Coaxial nadir wrist inspection of the BOLT (centers camera optical axis straight over bolt -> 0 deg parallax!)
         b_obs = np.array([bolt_xy[0], bolt_xy[1], z_table + 0.27])
         _, q_bobs = _find_hex_topdown_yaw(env, side, b_obs, 0.0)
+        try:
+            _cal = ensure_stereo_calibration(env, need_head=False)
+            _t_ec = np.asarray(_cal[side]["T_ee_c"][:3, 3], dtype=float)
+            _R_b = Rotation.from_quat([q_bobs[1], q_bobs[2], q_bobs[3], q_bobs[0]]).as_matrix()
+            _cam_off = _R_b @ _t_ec
+            _b_cand = np.array([bolt_xy[0] - _cam_off[0], bolt_xy[1] - _cam_off[1], z_table + 0.27], dtype=float)
+            if env.robot_manager.solve_ik(target_pose=[*_b_cand, *q_bobs], env_idx=0, robot=_get_robot(env, side))["status"] == "Success":
+                b_obs = _b_cand
+        except Exception:
+            pass
         cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[b_obs, q_bobs], 1.0, 10, writers, preview_dir)
         bolt_xy, z_bolt_top, bolt_yaw = inspect_bolt_wrist(env, bolt_xy, z_table, alias=f"{side}_wrist")
 

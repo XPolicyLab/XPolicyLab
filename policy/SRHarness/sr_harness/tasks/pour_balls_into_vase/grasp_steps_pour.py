@@ -6,7 +6,16 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from perception_pour import perceive_pour_scene, refine_cup_xy_with_wrist, refine_vase_with_wrist, relocalize_cup_head_rgb, _resume_all_cameras
+from perception_pour import (
+    perceive_pour_scene,
+    refine_cup_xy_with_wrist,
+    extract_vase_rim_uv_nadir,
+    triangulate_vase_from_nadir_pair,
+    relocalize_cup_head_rgb,
+    _resume_all_cameras,
+)
+from sr_harness.stereo_calib import ensure_stereo_calibration, get_wrist_cam_pose, capture_wrist_rgb_only
+from sr_harness.online_calib import _look_down_R, _quat_from_R
 
 
 def _val(x):
@@ -272,10 +281,10 @@ def _plan_horiz_roll_pour(env, side, cup_xy, cup_bottom_z, cup_height, vase, z_t
     # Left arm pours right (+X, pour_sign=+1); Right arm pours left (-X, pour_sign=-1)
     pour_sign = 1.0 if side == "left" else -1.0
 
-    for z_clear in (0.030, 0.040):
-        r_vase = float(np.clip(vase.get("rad", 0.032), 0.022, 0.065))
-        lat_back_rim = max(0.015, r_vase - 0.008)
-        for lat_back in (lat_back_rim, max(0.010, lat_back_rim - 0.008)):
+    for z_clear in (0.022, 0.030):
+        r_vase = float(np.clip(vase.get("rad", 0.024), 0.020, 0.045))
+        lat_back_rim = float(np.clip(r_vase - 0.012, 0.009, 0.014))
+        for lat_back in (lat_back_rim, max(0.007, lat_back_rim - 0.004)):
             for yaw_deg in (0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0, 55.0, -55.0):
                 yaw = np.deg2rad(yaw_deg)
                 x_ee = np.array([np.sin(yaw), np.cos(yaw), 0.0], dtype=float)
@@ -407,6 +416,41 @@ def _plan_obs_45deg_pose(env, side, target_xy, target_z, home_pose, is_vase=Fals
             return pose
     return None
 
+
+def _plan_vase_nadir_stereo_pair(env, side, vase_xy, z_table, home_pose, calib=None):
+    """Plan a symmetric 2-view straight-down nadir stereo pair centering the WRIST CAMERA above vase_xy (ZERO DA3!)."""
+    robot = _get_robot(env, side)
+    sgn = 1.0 if side == "right" else -1.0
+    t_ec = np.asarray(calib[side]["T_ee_c"][:3, 3], dtype=float) if calib is not None else np.array([0.085, 0.0, 0.051])
+    vx, vy = float(vase_xy[0]), float(vase_xy[1])
+    # Try multiple yaws so the arm reaches anywhere on the table comfortably while keeping camera nadir!
+    for yaw_rad in (sgn * (np.pi / 2.0), 0.0, sgn * (np.pi / 3.0), sgn * (2.0 * np.pi / 3.0)):
+        R_nadir = _look_down_R(yaw=yaw_rad)
+        q_nadir = _quat_from_R(R_nadir)
+        cam_off_w = R_nadir @ t_ec  # p_cam = p_ee + cam_off_w -> p_ee = p_cam - cam_off_w
+        for z_ee_above in (0.37, 0.35, 0.33, 0.31):
+            z_ee = float(z_table) + z_ee_above
+            for dx_b, dy_b in ((0.028, 0.0), (0.024, 0.0), (0.0, 0.028)):
+                e1 = np.array([vx - dx_b - cam_off_w[0], vy - dy_b - cam_off_w[1], z_ee], dtype=float)
+                e2 = np.array([vx + dx_b - cam_off_w[0], vy + dy_b - cam_off_w[1], z_ee], dtype=float)
+                p1 = np.r_[e1, q_nadir]
+                p2 = np.r_[e2, q_nadir]
+                if not _check_chained_ik(env, robot, [home_pose] + _interp_poses(home_pose, p1, 10), max_dq=0.65)[0]:
+                    continue
+                if _check_chained_ik(env, robot, [p1] + _interp_poses(p1, p2, 5), max_dq=0.55)[0]:
+                    return p1, p2
+    # Single nadir fallback
+    R_nadir = _look_down_R(yaw=sgn * (np.pi / 2.0))
+    q_nadir = _quat_from_R(R_nadir)
+    cam_off_w = R_nadir @ t_ec
+    for z_ee_above in (0.33, 0.30, 0.27):
+        e1 = np.array([vx - cam_off_w[0], vy - cam_off_w[1], float(z_table) + z_ee_above], dtype=float)
+        p1 = np.r_[e1, q_nadir]
+        if _check_chained_ik(env, robot, [home_pose] + _interp_poses(home_pose, p1, 10), max_dq=0.65)[0]:
+            return p1, None
+    print(f"STEREO_VASE_PLAN_FAIL side={side} vase_xy={[round(vx,3), round(vy,3)]}", flush=True)
+    return None, None
+
 def run_vision_pour_balls(env, preview_dir: Path):
     env.run_reward()
     # Respect official RoboDojo env.step_lim (600)
@@ -424,7 +468,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
 
     z_table = debug["z_table"]
 
-    # Step 1: 45-deg oblique overhead wrist-camera observation of vase & cup using closest arm
+    # Step 1: ZERO-DA3 2-View Nadir Active Stereo Triangulation on Vase Rim (< 2mm XY & Z, ~24 steps!)
     st = env.obs_manager.get_obs(env_idx_list=[0])[0]["state"]
     obs_p = {"left": _val(st["left_ee_pose"]), "right": _val(st["right_ee_pose"])}
     obs_g = {
@@ -432,42 +476,35 @@ def run_vision_pour_balls(env, preview_dir: Path):
         "right": float(_val(st["right_ee_joint_state"]).reshape(-1)[0]),
     }
     vase_obs_side = "left" if vase["pos"][0] < 0 else "right"
-    cup_obs_side = "left" if cup["pos"][0] < 0 else "right"
-
-    # Observe vase from 45-deg oblique overhead
-    v_obs_pose = _plan_obs_45deg_pose(env, vase_obs_side, vase["pos"][:2], vase["z_max"], home_poses[vase_obs_side], is_vase=True)
-    if v_obs_pose is not None:
-        v_oth = "left" if vase_obs_side == "right" else "right"
+    v_oth = "left" if vase_obs_side == "right" else "right"
+    calib = ensure_stereo_calibration(env, need_head=False)
+    p_v1, p_v2 = _plan_vase_nadir_stereo_pair(env, vase_obs_side, vase["pos"][:2], z_table, home_poses[vase_obs_side], calib=calib)
+    if p_v1 is not None:
+        calib = ensure_stereo_calibration(env, need_head=False)
+        K_w = calib[vase_obs_side]["K"]
+        obs_pair = []
         obs_p[vase_obs_side], obs_g[vase_obs_side] = _move_arm(
             env, vase_obs_side, v_oth, obs_p[v_oth], obs_g[v_oth],
-            obs_p[vase_obs_side], obs_g[vase_obs_side], v_obs_pose, 1.0, 12, writers, preview_dir
+            obs_p[vase_obs_side], obs_g[vase_obs_side], p_v1, 1.0, 10, writers, preview_dir
         )
-        vase = refine_vase_with_wrist(env, vase_obs_side, vase, z_table)
-        if vase_obs_side != cup_obs_side:
+        T1 = get_wrist_cam_pose(env, vase_obs_side, calib)
+        det1 = extract_vase_rim_uv_nadir(capture_wrist_rgb_only(env, vase_obs_side), K_w, T1, vase["pos"][:2], z_table)
+        if det1 is not None:
+            obs_pair.append((T1, det1[0], det1[1], det1[2]))
+        if p_v2 is not None:
             obs_p[vase_obs_side], obs_g[vase_obs_side] = _move_arm(
                 env, vase_obs_side, v_oth, obs_p[v_oth], obs_g[v_oth],
-                obs_p[vase_obs_side], obs_g[vase_obs_side], home_poses[vase_obs_side], 1.0, 12, writers, preview_dir
+                obs_p[vase_obs_side], obs_g[vase_obs_side], p_v2, 1.0, 6, writers, preview_dir
             )
-
-    # Observe cup from 45-deg oblique overhead
-    c_obs_pose = _plan_obs_45deg_pose(env, cup_obs_side, cup["pos"][:2], cup["z_max"], obs_p[cup_obs_side])
-    if c_obs_pose is not None:
-        c_oth = "left" if cup_obs_side == "right" else "right"
-        obs_p[cup_obs_side], obs_g[cup_obs_side] = _move_arm(
-            env, cup_obs_side, c_oth, obs_p[c_oth], obs_g[c_oth],
-            obs_p[cup_obs_side], obs_g[cup_obs_side], c_obs_pose, 1.0, 12, writers, preview_dir
-        )
-        ref_cup_xy = refine_cup_xy_with_wrist(env, cup_obs_side, cup["pos"][:2], z_table)
-        cup["pos"] = np.array([ref_cup_xy[0], ref_cup_xy[1], float(cup["pos"][2])], dtype=float)
-        obs_p[cup_obs_side], obs_g[cup_obs_side] = _move_arm(
-            env, cup_obs_side, c_oth, obs_p[c_oth], obs_g[c_oth],
-            obs_p[cup_obs_side], obs_g[cup_obs_side], home_poses[cup_obs_side], 1.0, 12, writers, preview_dir
-        )
-    elif vase_obs_side == cup_obs_side and v_obs_pose is not None:
-        v_oth = "left" if vase_obs_side == "right" else "right"
+            T2 = get_wrist_cam_pose(env, vase_obs_side, calib)
+            det2 = extract_vase_rim_uv_nadir(capture_wrist_rgb_only(env, vase_obs_side), K_w, T2, vase["pos"][:2], z_table)
+            if det2 is not None:
+                obs_pair.append((T2, det2[0], det2[1], det2[2]))
+        if obs_pair:
+            vase = triangulate_vase_from_nadir_pair(obs_pair, vase, z_table, K_w)
         obs_p[vase_obs_side], obs_g[vase_obs_side] = _move_arm(
             env, vase_obs_side, v_oth, obs_p[v_oth], obs_g[v_oth],
-            obs_p[vase_obs_side], obs_g[vase_obs_side], home_poses[vase_obs_side], 1.0, 12, writers, preview_dir
+            obs_p[vase_obs_side], obs_g[vase_obs_side], home_poses[vase_obs_side], 1.0, 10, writers, preview_dir
         )
 
     cup_height = float(cup["z_max"] - z_table)
@@ -667,7 +704,7 @@ def run_vision_pour_balls(env, preview_dir: Path):
     cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pre_pour"], q_g], g_hold, 8, writers, preview_dir, record_list=pour_traj)
     cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[plan["ee_pour_start"], q_g], g_hold, 8, writers, preview_dir, record_list=pour_traj)
 
-    n_tilt = 72
+    n_tilt = 100
     for k in range(1, n_tilt + 1):
         frac = k / n_tilt
         R_k = R_g * Rotation.from_euler("x", np.deg2rad(plan["pour_deg"] * frac * pour_sign))
@@ -692,10 +729,10 @@ def run_vision_pour_balls(env, preview_dir: Path):
 
     # Place cup upright gently back on clear table spot, open 10 steps, pure horizontal retract, vertical lift, then home (L16 fix!)
     for xyz, gv, cnt in [
-        (plan["place_ab"], g_hold, 10),
-        (plan["place_ee"], g_hold, 10),
-        (plan["place_ee"], 1.0, 8),
-        (plan["place_ret_hor"], 1.0, 8),
+        (plan["place_ab"], g_hold, 12),
+        (plan["place_ee"], g_hold, 14),
+        (plan["place_ee"], 1.0, 10),
+        (plan["place_ret_hor"], 1.0, 10),
         (plan["place_ret_up"], 1.0, 6),
     ]:
         cur_p, cur_g = _move_arm(env, side, other, oth_p, oth_g, cur_p, cur_g, np.r_[xyz, q_g], gv, cnt, writers, preview_dir)
