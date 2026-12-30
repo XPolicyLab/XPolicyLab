@@ -1,6 +1,6 @@
 # EffectWAM Large (s020000)
 
-**Contributor** — iFLYTEK and LindenBot · **Paper** — [EffectWAM](https://arxiv.org/abs/2611.32053) · **Model** — [pinned Hugging Face release](https://huggingface.co/haocui/xx-wam-mem-0.5-preview/tree/22b36d80aa5f439b79381b9b4875c908bd7ee80b)
+**Contributor** — iFLYTEK and LindenBot · **Paper** — [EffectWAM](https://arxiv.org/abs/2611.32053) · **Model** — [pinned Hugging Face release](https://huggingface.co/haocui/xx-wam-mem-0.5-preview/tree/6791123ac4ba235b2340b3918ff0aed35a69cec7/weights/robodojo_release_20K_44nodes_261123_s020000)
 
 EffectWAM is a 26.7B world-action model with a vision-language encoder. RynnBrain-8B encodes the first head-camera observation and instruction online on CPU. The action policy uses the current three RGB views, EE16 state and episode history to generate actions. The XPolicyLab name is `XX_WAM_MEM`. The submission package includes the model and training source under `upstream/`.
 

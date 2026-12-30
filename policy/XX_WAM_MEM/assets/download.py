@@ -7,7 +7,7 @@ from pathlib import Path
 from huggingface_hub import hf_hub_download
 
 REPO = "haocui/xx-wam-mem-0.5-preview"
-REVISION = "4ad5edd0eaf2420b1392a5352959181a929b6a81"
+REVISION = "6791123ac4ba235b2340b3918ff0aed35a69cec7"
 
 
 def matches(path, oid):

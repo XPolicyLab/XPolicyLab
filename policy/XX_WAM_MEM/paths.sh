@@ -9,5 +9,5 @@ else
     source_root="${EFFECTWAM_SOURCE:-$project_dir}"
 fi
 asset_root="${EFFECTWAM_ASSETS:-$policy_dir/checkpoints/s020000}"
-bundle="$asset_root/weights/robodojo_joint_xx_open_rynnbrain_20K_44nodes_261123_s020000"
+bundle="$asset_root/weights/robodojo_release_20K_44nodes_261123_s020000"
 vl_deps="${XX_WAM_MEM_RYNNBRAIN_DEPS:-$policy_dir/.venv/rynnbrain-deps}"
