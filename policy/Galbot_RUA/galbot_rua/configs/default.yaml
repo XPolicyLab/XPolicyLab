@@ -1,0 +1,21 @@
+model: gpt-6.3-astra
+reasoning_effort: max
+tool_mode: lean
+
+benchmark:
+  hf_dataset_id: RoboDojo-Benchmark/RoboDojo
+  hf_dataset_commit: 7289160159f9
+
+kv_cache:
+  max_live_images: 36
+  evict_live_images: 18
+  max_image_edge: 640
+  jpeg_quality: 82
+
+official_demo:
+  required: true
+  storyboard_frames: 27
+  grid_cols: 3
+  grid_rows: 3
+  tile_edge: 320
+  endpoint_edge: 640
