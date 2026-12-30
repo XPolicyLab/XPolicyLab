@@ -339,15 +339,18 @@ def refine_vase_with_wrist(env, side: str, vase: dict, z_table: float):
     return vase
 
 
+
 def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
-    """Dual-mode wrist cup refiner:
-    - Horizontal approach (pre_pos): ZERO-DEPTH pure-RGB pinhole lateral centering (<1mm, <2ms!)
-    - Oblique/top-down inspection (c_obs_pose): 3D DA3 top-rim extraction (zero 45-deg wall shift!)
+    """High-elevation wrist 3D DA3 cup top-rim refiner.
+
+    - Skips close-range horizontal pre_pos (T_w_c[2,2] > -0.72, 8cm from cup where gripper fingers
+      occlude the cup and Steps 1+2 have already localized the cup to 1.4-3.4mm!).
+    - At high-elevation c_obs_pose (T_w_c[2,2] <= -0.72), requires >= 4000 yellow cup 3D points
+      and clamps max correction to 18mm to reject any single-frame noise jumps.
     """
     est = np.asarray(est_xy[:2], dtype=np.float64)
     try:
         calib = ensure_online_calibration(env)
-        K_w = calib[side]["K"]
         T_ee_c = calib[side]["T_ee_c"]
         alias = f"{side}_wrist"
 
@@ -358,43 +361,11 @@ def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
         ee_pose = np.asarray(ee_raw, dtype=np.float64).reshape(-1)
         T_w_c = pose7_to_mat(ee_pose) @ T_ee_c
 
-        # Check if horizontal approach view (T_w_c[2,2] > -0.50 -> camera optical axis nearly horizontal!)
-        if float(T_w_c[2, 2]) > -0.50:
-            f = capture_geometry(env, slot=0, cameras=[alias], depth_enabled=False, calibration_enabled=False)[alias]
-            _resume_all_cameras(env)
-            rgb = np.asarray(f["rgb"])[..., :3].astype(np.uint8)
-            R_ch = rgb[..., 0].astype(np.int16)
-            G_ch = rgb[..., 1].astype(np.int16)
-            B_ch = rgb[..., 2].astype(np.int16)
-            yellow = (R_ch > 115) & (G_ch > 95) & (B_ch < 110) & (((R_ch + G_ch) // 2 - B_ch) > 35)
-            u8 = cv2.morphologyEx((yellow.astype(np.uint8)) * 255, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-            m_cc, area = _largest_cc(u8 > 0)
-            if m_cc is None or area < 600:
-                print(f"WRIST_REFINE_SKIP side={side} src=rgb_horiz pts={area}", flush=True)
-                return est
-            ys, xs = np.where(m_cc)
-            u_mid = 0.5 * (float(np.percentile(xs, 3)) + float(np.percentile(xs, 97)))
-            v_mid = float(np.median(ys))
-            ray_c = np.array([(u_mid - K_w[0, 2]) / K_w[0, 0], (v_mid - K_w[1, 2]) / K_w[1, 1], 1.0], dtype=np.float64)
-            ray_w = T_w_c[:3, :3] @ ray_c
-            ray_xy = ray_w[:2]
-            r_norm = float(np.linalg.norm(ray_xy))
-            if r_norm < 0.2:
-                return est
-            ray_dir = ray_xy / r_norm
-            cam_xy = T_w_c[:2, 3]
-            d_along = float((est - cam_xy) @ ray_dir)
-            if not (0.05 < d_along < 0.45):
-                return est
-            ref_xy = cam_xy + d_along * ray_dir
-            shift = float(np.linalg.norm(ref_xy - est))
-            if shift > 0.030:
-                ref_xy = est + (ref_xy - est) * (0.030 / shift)
-                shift = 0.030
-            print(f"WRIST_REFINE_CUP_HORIZ side={side} est={np.round(est,4).tolist()} ref={np.round(ref_xy,4).tolist()} shift_mm={shift*1000:.1f} px={area}", flush=True)
-            return ref_xy
+        # Skip horizontal close-up pre_pos (wrist cam tilts ~30deg down so T_w_c[2,2] ~ -0.52)
+        if float(T_w_c[2, 2]) > -0.72:
+            print(f"WRIST_REFINE_CUP_KEEP_HORIZ side={side} tz={float(T_w_c[2,2]):.2f} keep={np.round(est,4).tolist()}", flush=True)
+            return est
 
-        # Oblique / overhead inspection pose: 3D DA3 top-rim extraction (immune to 45-deg side-wall projection!)
         rgb, _, pts_w, valid, _, _ = capture_wrist_rgbd_online(env, alias)
         R_ch = rgb[..., 0].astype(np.int16)
         G_ch = rgb[..., 1].astype(np.int16)
@@ -404,16 +375,16 @@ def refine_cup_xy_with_wrist(env, side: str, est_xy, z_table: float):
         dy = pts_w[..., 1] - est[1]
         m = valid & yellow & ((dx * dx + dy * dy) < 0.085 ** 2) & (pts_w[..., 2] > z_table + 0.015) & (pts_w[..., 2] < z_table + 0.10)
         pts = pts_w[m]
-        if len(pts) < 400:
-            print(f"WRIST_REFINE_SKIP side={side} src=da3_oblique pts={len(pts)}", flush=True)
+        if len(pts) < 4000:
+            print(f"WRIST_REFINE_SKIP side={side} src=da3_high pts={len(pts)}", flush=True)
             return est
         z_hi = float(np.percentile(pts[:, 2], 97))
-        rim = pts[pts[:, 2] > z_hi - 0.022]
-        ref_xy, _ = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 100 else pts[:, :2])
+        rim = pts[pts[:, 2] > max(z_hi - 0.022, z_table + 0.042)]
+        ref_xy, _ = _fit_circle_center_xy(rim[:, :2] if len(rim) >= 200 else pts[:, :2])
         shift = float(np.linalg.norm(ref_xy - est))
-        if shift > 0.035:
-            ref_xy = est + (ref_xy - est) * (0.035 / shift)
-            shift = 0.035
+        if shift > 0.018:
+            print(f"WRIST_REFINE_CUP_REJECT_BIG side={side} est={np.round(est,4).tolist()} cand={np.round(ref_xy,4).tolist()} shift_mm={shift*1000:.1f} pts={len(pts)}", flush=True)
+            return est
         print(f"WRIST_REFINE_CUP_DA3 side={side} est={np.round(est,4).tolist()} ref={np.round(ref_xy,4).tolist()} shift_mm={shift*1000:.1f} pts={len(pts)}", flush=True)
         return ref_xy
     except Exception as e:
