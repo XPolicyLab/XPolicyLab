@@ -1,0 +1,14 @@
+name = "robodojo"
+python = "python3.11"
+repository = "https://github.com/RoboDojo-Benchmark/RoboDojo.git"
+revision = "d419d611ff7c5541be986c43e63420fa70e792c8"
+asset_repository = "RoboDojo-Benchmark/RoboDojo"
+asset_revision = "7289160159f99f9a65d3dc56921b053e14676326"
+asset_preparation = "private-robot-config-overlay-v1"
+isaaclab_build_compat = "starlette-0.45.3+twinrua.1-source-layout"
+isaaclab_extensions = ["isaaclab", "isaaclab_assets", "isaaclab_tasks", "isaaclab_rl", "isaaclab_mimic", "isaaclab_contrib"]
+build_tools = ["setuptools>=77,<82", "setuptools-scm>=8,<9", "wheel==0.45.1", "toml==0.10.2"]
+torch = ["torch==2.7.0", "torchvision==0.22.0", "torchaudio==2.7.0"]
+torch_index = "https://download.pytorch.org/whl/cu128"
+packages = ["numpy==1.26.0", "scipy==1.15.3", "scikit-learn", "trimesh>=4,<5", "python-fcl>=0.7,<0.8", "imageio>=2", "imageio-ffmpeg>=0.4", "opencv-python-headless==4.11.0.86", "warp-lang==1.11.0"]
+constraints = ["numpy==1.26.0", "packaging==23.0", "typing_extensions==4.12.2", "filelock==3.13.1", "websockets==12.0", "scipy==1.15.3", "warp-lang==1.11.0", "click==8.1.7", "psutil==5.9.8", "wheel==0.45.1", "starlette==0.45.3", "pydantic==2.11.7", "fastapi==0.115.7", "uvicorn==0.29.0", "onnx>=1.18,<1.22", "ipython<9", "virtualenv==20.30.0"]
