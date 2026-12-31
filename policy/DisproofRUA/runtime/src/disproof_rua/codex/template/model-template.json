@@ -1,0 +1,11 @@
+{
+  "base_model": "gpt-6.1-sol",
+  "tool_mode": "direct",
+  "shell_type": "unified_exec",
+  "apply_patch_tool_type": "freeform",
+  "input_modalities": ["text", "image"],
+  "prefer_websockets": false,
+  "use_responses_lite": false,
+  "supports_reasoning_summaries": false,
+  "supports_reasoning_summary_parameter": false
+}

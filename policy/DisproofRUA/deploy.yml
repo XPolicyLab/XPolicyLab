@@ -1,0 +1,25 @@
+policy_name: DisproofRUA
+protocol: ws
+host: localhost
+port: null
+bench_name: RoboDojo
+task_name: null
+ckpt_name: no-checkpoint
+env_cfg_type: arx_x5
+action_type: joint
+seed: null
+gpu_id: null
+eval_batch: false
+
+# Policy-host configuration. Do not put credentials in this file.
+disproof_rua_settings: null
+disproof_rua_output: null
+x5_urdf: null
+x5_mounts: null
+fixed_fixture: null
+curobo_python: null
+curobo_device: cuda:0
+segmentation_endpoint: null
+reconstruction_endpoint: null
+grasp_model_endpoint: null
+grasp_geometry_path: null
