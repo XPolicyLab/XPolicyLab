@@ -1,0 +1,34 @@
+{
+  "schema_version": 2,
+  "model_repo": "NoematrixTeam/Noe-0-Preview-RoboTwin2.0",
+  "revision": "ab85ad43fa28a189445c96a11eef6147c6223838",
+  "assets": {
+    "eval": {
+      "filename": "posttrained.pt",
+      "destination": "checkpoints/posttrained/native/mp_rank_00_model_states.pt",
+      "sha256": "c5c6d60ace794b7b6fce70242e9543aac2a87cd6f6101d9fadbcfb7f179fea78",
+      "bytes": 36848946125
+    },
+    "posttrain": {
+      "filename": "pretrained-110k.pt",
+      "destination": "assets/pretrain_110k/checkpoints/step_00110000/model.pt",
+      "sha256": "f4d12ee3ba2f023ea78834bd2c251eb42d0bc0e0504cc810c1af742f6d1a2638",
+      "bytes": 36849036576
+    },
+    "wan21": {
+      "repo": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+      "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+      "destination": "assets/wan21_i2v_14b",
+      "required_files": [
+        "vae/config.json",
+        "vae/diffusion_pytorch_model.safetensors",
+        "text_encoder/config.json",
+        "text_encoder/model.safetensors.index.json",
+        "image_encoder/config.json",
+        "image_encoder/model.safetensors",
+        "tokenizer/tokenizer_config.json",
+        "image_processor/preprocessor_config.json"
+      ]
+    }
+  }
+}
