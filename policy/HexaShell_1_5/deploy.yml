@@ -3,8 +3,9 @@
 # e.g. HEXASHELL_API_BASE=..., HEXASHELL_MODEL=... (booleans: 1, true, yes or on); config.env is the
 # place for them, and wins over the caller's environment. sam3_url is set from its SAM3_PORT. One more
 # setting is left at its default here: request_timeout_s (900).
-# The only task-specific text the model gets is the instruction and RoboDojo's official Description and
-# Scoring (obs["extra_info"]["detailed_instruction"], RoboDojo fbfbbcb or later), verbatim in the task card.
+# The task-specific content the model gets is the instruction and RoboDojo's official Description and Scoring
+# (obs["extra_info"]["detailed_instruction"], RoboDojo fbfbbcb or later), verbatim in the task card, and in the
+# tasks of demo_tasks (below) one official demonstration.
 policy_name: HexaShell_1_5
 protocol: ws
 host: localhost
