@@ -1,6 +1,6 @@
 # GW-HVLA-Preview
 
-**Contributor:** GewuAI | **Paper:** In preparation | **arXiv:** Not yet available | **Original code:** GW-HVLA-Preview (release pending)
+**Contributor:** GewuAI | **Paper:** [Technical report](https://github.com/SuhangXia/GW-HVLA-Preview/blob/d305b5cfd83af123eaaa9d35e81a451afdd78751/docs/TECHNICAL_REPORT.md) | **arXiv:** Not yet available | **Original code:** [GW-HVLA-Preview](https://github.com/SuhangXia/GW-HVLA-Preview/tree/d305b5cfd83af123eaaa9d35e81a451afdd78751)
 
 GW-HVLA-Preview combines task-specific RGB-D motion dictionaries, geometric adaptation and frozen Hi3R-VLA inference. This adapter supports post-training and serial RoboTwin 2.0 evaluation on Aloha-AgileX with joint targets. All model code lives in the separate GW-HVLA-Preview package.
 
@@ -11,15 +11,14 @@ Shared conventions — argument meanings, checkpoint naming, split-machine deplo
 Use the [RoboTwin setup](https://robotwin-platform.github.io/doc/usage/robotwin-install.html) with the [reference driver](https://github.com/RoboTwin-Platform/RoboTwin/tree/11702113eb0ef07d57222e2de88770d020b925c5) and assets. Keep the simulator environment separate. Install the XPolicyLab dependencies in both environments. The policy requires the main project's editable [Hi3R-VLA dependency](https://github.com/cshizhe/Hi3R-VLA/tree/43cab20edd99557c4630186e9ac691e46a3da363), including its server script. The reference policy environment uses Python 3.10, PyTorch 2.7.0 CUDA 12.6, BF16 and FlashAttention 2.8.3.
 
 ```bash
-# From this directory, with GW-HVLA-Preview and RoboTwin side by side
+# From RoboTwin/XPolicyLab/policy/GW_HVLA_Preview
 conda create -n gw-hvla -c conda-forge python=3.10 ffmpeg=6 -y
 conda activate gw-hvla
-bash ../../../../GW-HVLA-Preview/install.sh
-bash install.sh ../../../../GW-HVLA-Preview
+bash install.sh
 conda run -n robotwin python -m pip install -e ../..
 ```
 
-`install.sh <source-directory-or-full-commit>` accepts a local checkout for private review. The release form is `bash install.sh "$GW_HVLA_SOURCE_SHA"` after the main source and its exact commit are public. Keep the upstream editable dependency installed. The adapter does not track a moving branch.
+By default, `bash install.sh` checks out [GW-HVLA-Preview at `d305b5c`](https://github.com/SuhangXia/GW-HVLA-Preview/tree/d305b5cfd83af123eaaa9d35e81a451afdd78751) alongside `RoboTwin` and runs its installer, including the pinned Hi3R-VLA dependency. An existing checkout must match that revision. If you already installed the dependencies, use `bash install.sh <source-directory-or-full-commit>` to install the model package and XPolicyLab.
 
 ## Data Processing
 
@@ -43,10 +42,10 @@ Post-training fits and calibrates dictionaries on CPU. The GPU argument is retai
 
 ## Evaluation
 
-From the adapter directory, use the local preview and an existing simulator environment named `robotwin`. Environment arguments can also be absolute directories with `bin/python`.
+Set `GW_BUNDLE` to the absolute path of a local v11 checkpoint bundle. The model weights are distributed separately from the code. Run these commands from the adapter directory with an existing simulator environment named `robotwin`. Environment arguments can also be absolute directories with `bin/python`.
 
 ```bash
-bash download.sh --bundle ../../../../HuggingFace/GW-HVLA-Preview
+bash download.sh --bundle "$GW_BUNDLE"
 bash download.sh --verify
 # bash eval.sh <bench> <task> <ckpt> <env_cfg> <action> <seed> <policy_gpu> <env_gpu> <policy_env> <env_env>
 args=(RoboTwin lift_pot gw-hvla-v11 aloha_agilex joint 0 0 0 gw-hvla robotwin)
@@ -66,9 +65,11 @@ The preview path `checkpoints/gw-hvla-v11/` contains all 50 `weights/<task>.npz`
 
 ## Notes
 
+This adapter follows the [XPolicyLab Apache-2.0 license](../../LICENSE). It adapts the [demo policy](../demo_policy/) for GW-HVLA-Preview. The deployment loop is unchanged. The configuration selects this policy and the evaluation scripts adapt environment setup, client routing and server cleanup. The [upstream model](https://huggingface.co/cshizhe/hi3r_vla), data and separately supplied motion dictionaries have their own terms.
+
 The server consumes RGB arrays without channel swaps. Three cameras supply calibrated RGB and millimetre depth. The controller also uses joint state, grippers, end-effector poses and the instruction. It produces 16-step chunks using the shared joint schema. Standard TestEnv has all-zero depth, so debug uses a synthetic 2,250 mm plane with the received RGB arrays and scaled intrinsics. Simulation uses the observed depth unchanged. Debug outputs measure interface compatibility only.
 
-The historical author run achieved **93.86%** using complete job receipts. The earliest complete group convention gives **93.81%**. The technical report documents nine group reruns and prior seed overlap. The new adapter has no independent 50-task result. Request classification of this hybrid depth-based policy before formal evaluation on [RoboTwin](https://robotwin-platform.github.io/leaderboard.html).
+We evaluated the frozen v11 policy with the [RoboTwin serial evaluator](https://github.com/RoboTwin-Platform/RoboTwin/blob/11702113eb0ef07d57222e2de88770d020b925c5/scripts/eval_policy_xpolicylab.py), our wrapper and an earlier XPolicyLab WebSocket implementation. This evaluation predates this adapter. Using the final complete run for each task and split gives **93.86%** (9,386 / 10,000). Using the first complete run gives **93.81%**. The technical report documents the nine reruns and prior seed overlap.
 
 <p>
   <a href="https://github.com/SuhangXia"><img src="https://avatars.githubusercontent.com/u/153343006?s=96" width="40" height="40" alt="Suhang Xia"></a>
