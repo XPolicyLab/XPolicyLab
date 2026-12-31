@@ -1,0 +1,37 @@
+BetaHarness
+
+The bundled wheel contains an X5 kinematic representation and a simplified
+rendering mesh derived from the published X5A robot description and link
+geometry. The upstream dataset card identifies Apache-2.0 at revision
+7289160159f99f9a65d3dc56921b053e14676326, RoboDojo-Benchmark/RoboDojo,
+https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo/tree/7289160159f99f9a65d3dc56921b053e14676326/Assets/Robots/x5
+Modifications include local-frame transforms, compact mesh conversion and
+simplification for rendering. No video clips or simulator assets beyond
+the robot representation are distributed in the policy. See docs/sources.md
+for scope and licensed upstream dependencies.
+
+BetaHarness builds on PyRUA-Lean and includes the following upstream notices. Paths in the original notice refer to the upstream source tree.
+
+PyRUA-Lean
+Copyright 2026 PyRUA-Lean Contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product builds on RPent (https://github.com/RLinf/RPent),
+Copyright 2026 The RPent Authors, licensed under the Apache License, Version 2.0.
+RPent's robot stacks (LIBERO-PRO, RoboTwin 2.0, RoboCasa365), its services (the
+simulator servers and the frozen VLA and perception models it serves) and its
+primitive implementations do the work behind the `robo` object: PyRUA-Lean calls
+them through RPent's Toolkit and does not redistribute them.  The tool-calling
+baseline of the comparison is RPent itself.
+
+Parts of this repository are derived from RPent and were modified:
+  - src/pyrualean/mcp_server.py is adapted from RPent's HttpMcpServer;
+  - src/pyrualean/knowledge/*.md distil the operating knowledge of RPent's
+    prompts and guides for a program author;
+  - the robot classes in src/pyrualean/ mirror RPent's tool schemas (tool
+    names, argument names and defaults).
+
+RPent is described in: Harness VLA: Steering Frozen VLAs into Reliable
+Manipulation Primitives via Memory-Guided Agents, arXiv:2607.08448
+(https://arxiv.org/abs/2607.08448).

@@ -1,0 +1,8 @@
+results/
+checkpoints/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+official/
+.local/
+.env
