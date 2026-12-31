@@ -1,0 +1,6 @@
+# Only train.sh pipeline reads these additions to self_distill.yaml.
+output_dir: ${oc.env:LOGIC_POLICY_DIR,.}/runs/pipeline
+
+# Overrides for the regular RoboDojo training stage on a single eight-GPU host.
+finetune:
+  gradient_accumulation_steps: 12

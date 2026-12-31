@@ -23,7 +23,7 @@ CUSTOM_LOOPS = {
 }
 SINGLE_ONLY = {
     "CloudRobo_WM", "LingBot_VA", "ME_Dex_1_0", "Q0_Preview", "VPP2",
-    "WorldScape_Policy_2", "MotuBrain2_0",
+    "WorldScape_Policy_2", "MotuBrain2_0", "Logic_S0_5",
 }
 
 

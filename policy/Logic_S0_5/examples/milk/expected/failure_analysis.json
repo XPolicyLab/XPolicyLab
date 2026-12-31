@@ -1,0 +1,22 @@
+{
+  "status": "localized",
+  "summary": "The robot fails to seat the cap properly on the bottle neck; the cap is held above the bottle opening without making contact or centering.",
+  "operation": "Seat the milk-bottle cap and release it after it is centered on the neck.",
+  "first_cue": "The robot's gripper moves the cap toward the bottle neck, but the cap does not make contact with the bottle opening.",
+  "last_cue": "The robot holds the cap above the bottle neck for an extended period without releasing it or seating it.",
+  "completion_cue": "The cap is visibly seated on the bottle neck and the robot releases it.",
+  "window": {
+    "first_frame": 66,
+    "last_frame": 125
+  },
+  "evidence": [
+    {
+      "frame": 66,
+      "observation": "The robot's gripper is positioned directly above the bottle opening, holding the cap, with no visible contact or alignment with the neck."
+    },
+    {
+      "frame": 125,
+      "observation": "The cap remains suspended above the bottle neck, not seated, and the robot has not released it, indicating failure to complete the task."
+    }
+  ]
+}
