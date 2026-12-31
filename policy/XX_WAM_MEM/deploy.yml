@@ -1,0 +1,26 @@
+policy_name: XX_WAM_MEM
+protocol: ws
+eval_batch: false
+host: localhost
+port: 19960
+bench_name: RoboDojo
+task_name: null
+ckpt_name: s020000
+gpu_id: null
+env_cfg_type: arx_x5
+action_type: ee
+action_dim: 16
+deployment_adapter: robodojo_ee16
+checkpoint_path: null
+action_grounding_checkpoint_path: null
+dataset_stats_path: null
+wan_model_dir: null
+rynnbrain_vl_model_dir: null
+device: cuda
+mixed_precision: bf16
+action_horizon: 32
+replan_steps: 16
+num_inference_steps: 10
+sigma_shift: 1.0
+seed: 1
+default_instruction: follow the instruction
