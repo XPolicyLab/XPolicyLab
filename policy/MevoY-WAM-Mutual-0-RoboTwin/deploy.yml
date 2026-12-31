@@ -1,0 +1,12 @@
+policy_name: MevoY-WAM-Mutual-0-RoboTwin
+protocol: ws
+host: localhost
+port: null
+bench_name: RoboTwin
+task_name: null
+ckpt_name: MevoY-WAM-Mutual-0
+env_cfg_type: aloha_agilex
+seed: 42
+action_type: ee
+gpu_id: null
+eval_batch: false

@@ -1,0 +1,12 @@
+policy_name: MevoY-WAM-Mux-0
+protocol: ws
+host: localhost
+port: null
+bench_name: RoboDojo
+task_name: null
+ckpt_name: MevoY-WAM-Mux-0
+env_cfg_type: arx_x5
+seed: 0
+action_type: ee
+gpu_id: null
+eval_batch: true
