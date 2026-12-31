@@ -1,0 +1,59 @@
+# RoboTwin 2.0 results
+
+100 accepted rollouts per task per split, 50 tasks. Clean: seen instructions; Randomized: unseen instructions. All scores below are percentages.
+
+| Task | Clean | Randomized | Average |
+| --- | ---: | ---: | ---: |
+| adjust_bottle | 77.00 | 82.00 | 79.50 |
+| beat_block_hammer | 98.00 | 57.00 | 77.50 |
+| blocks_ranking_rgb | 92.00 | 87.00 | 89.50 |
+| blocks_ranking_size | 73.00 | 67.00 | 70.00 |
+| click_alarmclock | 100.00 | 99.00 | 99.50 |
+| click_bell | 100.00 | 100.00 | 100.00 |
+| dump_bin_bigbin | 97.00 | 83.00 | 90.00 |
+| grab_roller | 100.00 | 100.00 | 100.00 |
+| handover_block | 99.00 | 98.00 | 98.50 |
+| handover_mic | 99.00 | 100.00 | 99.50 |
+| hanging_mug | 66.00 | 62.00 | 64.00 |
+| lift_pot | 100.00 | 100.00 | 100.00 |
+| move_can_pot | 99.00 | 95.00 | 97.00 |
+| move_pillbottle_pad | 100.00 | 97.00 | 98.50 |
+| move_playingcard_away | 98.00 | 100.00 | 99.00 |
+| move_stapler_pad | 92.00 | 68.00 | 80.00 |
+| open_laptop | 92.00 | 83.00 | 87.50 |
+| open_microwave | 95.00 | 52.00 | 73.50 |
+| pick_diverse_bottles | 90.00 | 85.00 | 87.50 |
+| pick_dual_bottles | 100.00 | 90.00 | 95.00 |
+| place_a2b_left | 100.00 | 90.00 | 95.00 |
+| place_a2b_right | 96.00 | 92.00 | 94.00 |
+| place_bread_basket | 97.00 | 99.00 | 98.00 |
+| place_bread_skillet | 93.00 | 90.00 | 91.50 |
+| place_burger_fries | 96.00 | 98.00 | 97.00 |
+| place_can_basket | 72.00 | 80.00 | 76.00 |
+| place_cans_plasticbox | 99.00 | 98.00 | 98.50 |
+| place_container_plate | 98.00 | 96.00 | 97.00 |
+| place_dual_shoes | 92.00 | 62.00 | 77.00 |
+| place_empty_cup | 100.00 | 96.00 | 98.00 |
+| place_fan | 98.00 | 96.00 | 97.00 |
+| place_mouse_pad | 93.00 | 97.00 | 95.00 |
+| place_object_basket | 89.00 | 87.00 | 88.00 |
+| place_object_scale | 100.00 | 94.00 | 97.00 |
+| place_object_stand | 100.00 | 99.00 | 99.50 |
+| place_phone_stand | 92.00 | 98.00 | 95.00 |
+| place_shoe | 100.00 | 99.00 | 99.50 |
+| press_stapler | 73.00 | 80.00 | 76.50 |
+| put_bottles_dustbin | 90.00 | 86.00 | 88.00 |
+| put_object_cabinet | 43.00 | 46.00 | 44.50 |
+| rotate_qrcode | 92.00 | 82.00 | 87.00 |
+| scan_object | 98.00 | 90.00 | 94.00 |
+| shake_bottle | 100.00 | 100.00 | 100.00 |
+| shake_bottle_horizontally | 100.00 | 99.00 | 99.50 |
+| stack_blocks_three | 99.00 | 97.00 | 98.00 |
+| stack_blocks_two | 100.00 | 100.00 | 100.00 |
+| stack_bowls_three | 84.00 | 68.00 | 76.00 |
+| stack_bowls_two | 96.00 | 89.00 | 92.50 |
+| stamp_seal | 100.00 | 89.00 | 94.50 |
+| turn_switch | 83.00 | 67.00 | 75.00 |
+| **Overall** | **92.80** | **87.38** | **90.09** |
+
+See [results.json](results.json) for the complete machine-readable protocol and counts.

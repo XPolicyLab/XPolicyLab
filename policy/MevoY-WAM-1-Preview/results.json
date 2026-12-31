@@ -1,0 +1,309 @@
+{
+  "model": "MevoY-WAM-1-Preview",
+  "benchmark": "RoboTwin 2.0",
+  "evaluation": "Reported evaluation of the accompanying benchmark-finetuned checkpoint",
+  "embodiment": "aloha_agilex",
+  "action_type": "ee",
+  "instruction_type": {
+    "clean": "seen",
+    "random": "unseen"
+  },
+  "tasks": 50,
+  "rollouts_per_task_per_split": 100,
+  "predicted_actions": 32,
+  "executed_actions": 8,
+  "denoising_steps": 10,
+  "model_seed": 42,
+  "first_candidate_scene_seed": 100000,
+  "expert_check": true,
+  "instruction_count": 100,
+  "instruction_selection": "build_instruction(config, info, kind, 100, candidate_scene_seed)",
+  "legacy_play_once_tasks": [
+    "stamp_seal",
+    "hanging_mug",
+    "open_microwave",
+    "put_object_cabinet",
+    "put_bottles_dustbin"
+  ],
+  "measured_ee": [
+    {
+      "task": "click_alarmclock",
+      "mode": "demo_clean"
+    }
+  ],
+  "geometry": "Pointmap",
+  "aggregate": {
+    "clean": {
+      "success": 4640,
+      "total": 5000,
+      "percent": 92.8
+    },
+    "random": {
+      "success": 4369,
+      "total": 5000,
+      "percent": 87.38
+    },
+    "average": {
+      "success": 9009,
+      "total": 10000,
+      "percent": 90.09
+    }
+  },
+  "per_task_columns": [
+    "task",
+    "clean_success_out_of_100",
+    "random_success_out_of_100"
+  ],
+  "per_task": [
+    [
+      "adjust_bottle",
+      77,
+      82
+    ],
+    [
+      "beat_block_hammer",
+      98,
+      57
+    ],
+    [
+      "blocks_ranking_rgb",
+      92,
+      87
+    ],
+    [
+      "blocks_ranking_size",
+      73,
+      67
+    ],
+    [
+      "click_alarmclock",
+      100,
+      99
+    ],
+    [
+      "click_bell",
+      100,
+      100
+    ],
+    [
+      "dump_bin_bigbin",
+      97,
+      83
+    ],
+    [
+      "grab_roller",
+      100,
+      100
+    ],
+    [
+      "handover_block",
+      99,
+      98
+    ],
+    [
+      "handover_mic",
+      99,
+      100
+    ],
+    [
+      "hanging_mug",
+      66,
+      62
+    ],
+    [
+      "lift_pot",
+      100,
+      100
+    ],
+    [
+      "move_can_pot",
+      99,
+      95
+    ],
+    [
+      "move_pillbottle_pad",
+      100,
+      97
+    ],
+    [
+      "move_playingcard_away",
+      98,
+      100
+    ],
+    [
+      "move_stapler_pad",
+      92,
+      68
+    ],
+    [
+      "open_laptop",
+      92,
+      83
+    ],
+    [
+      "open_microwave",
+      95,
+      52
+    ],
+    [
+      "pick_diverse_bottles",
+      90,
+      85
+    ],
+    [
+      "pick_dual_bottles",
+      100,
+      90
+    ],
+    [
+      "place_a2b_left",
+      100,
+      90
+    ],
+    [
+      "place_a2b_right",
+      96,
+      92
+    ],
+    [
+      "place_bread_basket",
+      97,
+      99
+    ],
+    [
+      "place_bread_skillet",
+      93,
+      90
+    ],
+    [
+      "place_burger_fries",
+      96,
+      98
+    ],
+    [
+      "place_can_basket",
+      72,
+      80
+    ],
+    [
+      "place_cans_plasticbox",
+      99,
+      98
+    ],
+    [
+      "place_container_plate",
+      98,
+      96
+    ],
+    [
+      "place_dual_shoes",
+      92,
+      62
+    ],
+    [
+      "place_empty_cup",
+      100,
+      96
+    ],
+    [
+      "place_fan",
+      98,
+      96
+    ],
+    [
+      "place_mouse_pad",
+      93,
+      97
+    ],
+    [
+      "place_object_basket",
+      89,
+      87
+    ],
+    [
+      "place_object_scale",
+      100,
+      94
+    ],
+    [
+      "place_object_stand",
+      100,
+      99
+    ],
+    [
+      "place_phone_stand",
+      92,
+      98
+    ],
+    [
+      "place_shoe",
+      100,
+      99
+    ],
+    [
+      "press_stapler",
+      73,
+      80
+    ],
+    [
+      "put_bottles_dustbin",
+      90,
+      86
+    ],
+    [
+      "put_object_cabinet",
+      43,
+      46
+    ],
+    [
+      "rotate_qrcode",
+      92,
+      82
+    ],
+    [
+      "scan_object",
+      98,
+      90
+    ],
+    [
+      "shake_bottle",
+      100,
+      100
+    ],
+    [
+      "shake_bottle_horizontally",
+      100,
+      99
+    ],
+    [
+      "stack_blocks_three",
+      99,
+      97
+    ],
+    [
+      "stack_blocks_two",
+      100,
+      100
+    ],
+    [
+      "stack_bowls_three",
+      84,
+      68
+    ],
+    [
+      "stack_bowls_two",
+      96,
+      89
+    ],
+    [
+      "stamp_seal",
+      100,
+      89
+    ],
+    [
+      "turn_switch",
+      83,
+      67
+    ]
+  ]
+}
