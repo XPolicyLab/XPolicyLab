@@ -11,7 +11,7 @@ case "$#" in
         revision="${CHECKPOINT_REVISION:-}"
         if [[ -z "$repo" && -z "$revision" ]]; then
             repo="SimpleWorldLab/Simple-X1.0-Preview-RoboDojo"
-            revision="f9784981c776c47e558964c4c2e3217b4261960f"
+            revision="a9b01b9c25028d504a49953a2aa95b85abdb3a45"
         elif [[ -z "$repo" || -z "$revision" ]]; then
             echo "Set both CHECKPOINT_REPO and CHECKPOINT_REVISION to override the default." >&2
             exit 2
