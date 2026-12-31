@@ -1,0 +1,11 @@
+sam3 @ git+https://github.com/facebookresearch/sam3.git@f1647e8d0c1d280991f4d1b7d974c2704537fe66
+torch==2.9.1
+torchvision==0.24.1
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+python-multipart>=0.0.18
+pillow>=10
+setuptools==80.9.0
+einops>=0.8
+psutil>=5.9
+pycocotools>=2.0.7
