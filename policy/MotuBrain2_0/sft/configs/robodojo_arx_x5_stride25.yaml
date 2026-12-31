@@ -1,0 +1,78 @@
+# 32-slot RoboDojo teacher, original stride-25 teacher recipe.
+# Set --init to the matching native bundle for exact initialization.
+profile_name: robodojo_arx_x5_stride25
+embodiment: arx_x5
+label_source: state
+seed: 6198
+micro_batch_size: 4
+global_batch_size: 128
+save_every: 5000
+sampling:
+  balance_tasks: true
+  default_task_weight: 1.0
+  task_weights:
+    task_01: 3.0
+    task_03: 3.0
+    task_06: 3.0
+    task_08: 3.0
+    task_09: 3.0
+    task_10: 3.0
+    task_11: 3.0
+    task_14: 3.0
+    task_15: 3.0
+    task_16: 3.0
+    task_17: 3.0
+    task_19: 3.0
+    task_23: 3.0
+    task_24: 3.0
+    task_25: 3.0
+    task_26: 3.0
+    task_28: 3.0
+    task_29: 3.0
+    task_30: 3.0
+    task_31: 3.0
+    task_32: 3.0
+    task_33: 3.0
+    task_34: 3.0
+  critical_phase: {fps: 25, mixture: 0.5, density_cap: 3.0, protected_prefix: 24}
+num_frames: 9
+video_downsample_rate: 4
+video_action_freq: 4
+action_frequency_scale: 0.0625  # Set to 0.125 for the 1/8 RoPE variant.
+sparse_history: {encoding: causal_9_to_3, frame_stride: 25}
+prompt_template: |-
+  指令：{instruction}
+  本体：Arx X5。
+  动作：55维；左臂关节 [0-6]（激活 [0-5]），左末端执行器位姿 [7-15]，左夹爪 [16]，右臂关节 [17-23]（激活 [17-22]），右末端执行器位姿 [24-32]，右夹爪 [33]。其余槽位均为填充。
+normalization: {epsilon: 0.000001, stepwise: none}
+encoders:
+  wan: Wan-AI/Wan2.2-TI2V-5B
+  wan_file: Wan2.2_VAE.pth
+  da3: depth-anything/DA3-LARGE-1.1
+  vae_precision: bf16
+  text_precision: bf16_fp32_autocast
+  text_max_length: 4096
+flow:
+  timeshift: 6.0
+  rf_sigma: 1.0
+  action_rf_mu: 0.0
+  p_uncond: 0.1
+  action_loss_weight: 1.0
+  video_loss_weight: 2.0
+  video_reduction: full_span
+  rtc_max_delay: 0
+  color_jitter: {brightness: 0.15, contrast: 0.15, saturation: 0.15, hue: 0.0}
+  pixel_condition_noise: {probability: 0.5, range: [0.0, 0.05]}
+  latent_condition_noise: {probability: 0.5, range: [0.3, 0.7]}
+ema: {enabled: true, power: 0.75, max_decay: 0.9999}
+optimizer:
+  lr: 0.00002
+  betas: [0.9, 0.95]
+  weight_decay: 0.01
+  eps: 1.0e-8
+  warmup_steps: 5000
+  final_lr_ratio: 0.16666666666666666
+  grad_clip: 1.0
+  grad_spike_factor: 20.0
+  lr_schedule: cosine
+  steps: 100000

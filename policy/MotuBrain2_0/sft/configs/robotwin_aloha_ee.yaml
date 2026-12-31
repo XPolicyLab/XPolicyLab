@@ -1,0 +1,37 @@
+# Clean full-data EEF training budget is 100k; DMD selected the 10k EMA checkpoint.
+# For rows already on the action grid use downsample_rate=2 and action_index_mode=dense.
+profile_name: robotwin_aloha_ee
+embodiment: aloha_agilex
+label_source: state
+seed: 6198
+micro_batch_size: 8
+global_batch_size: 128
+save_every: 5000
+num_frames: 13
+video_downsample_rate: 6
+video_action_freq: 2
+action_index_mode: interpolate
+action_frequency_scale: 0.125
+prompt_template: "{instruction}"
+normalization: {epsilon: 0.001, stepwise: eef, clip: [-5, 5]}
+encoders:
+  wan: Wan-AI/Wan2.2-TI2V-5B
+  wan_file: Wan2.2_VAE.pth
+  da3: depth-anything/DA3-LARGE-1.1
+  vae_precision: fp32
+  text_precision: bf16
+  text_max_length: 4096
+flow:
+  timeshift: 6.0
+  rf_sigma: 1.0
+  action_rf_mu: 0.0
+  p_uncond: 0.1
+  action_loss_weight: 1.0
+  video_loss_weight: 2.0
+  video_reduction: full_span
+  rtc_max_delay: 0
+  color_jitter: {brightness: 0.15, contrast: 0.15, saturation: 0.15, hue: 0.0}
+  pixel_condition_noise: {probability: 0.0, range: [0.0, 0.05]}
+  latent_condition_noise: {probability: 0.5, range: [0.3, 0.7]}
+ema: {enabled: true, power: 0.75, max_decay: 0.9999}
+optimizer: {lr: 0.00002, steps: 100000, warmup_steps: 0, lr_schedule: constant, grad_clip: 1.0, grad_spike_factor: 40.0}

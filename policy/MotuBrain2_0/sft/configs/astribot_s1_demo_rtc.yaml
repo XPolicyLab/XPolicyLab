@@ -1,0 +1,41 @@
+# 29-slot Demo SFT with RTC. Use the success-only Demo membership and frozen stats.
+profile_name: astribot_s1_demo_rtc
+embodiment: astribot_s1
+label_source: state
+seed: 6198
+micro_batch_size: 8
+global_batch_size: 512
+sampling: {sample_unit: episode}
+mbdf_caption_levels: [instruction_qwen38_max_fine_ch, fine_ch, fine_zh, fine_en]
+lerobot_caption_levels: [fine]
+num_frames: 13
+video_downsample_rate: 6
+video_action_freq: 2
+action_frequency_scale: 0.125
+prompt_template: |-
+  指令：{instruction}
+  本体：Astribot S1。
+  动作：55维；左末端执行器位姿 [7-15]，左夹爪 [16]，右末端执行器位姿 [24-32]，右夹爪 [33]，躯干末端执行器位姿 [41-49]。其余槽位均为填充。
+normalization: {epsilon: 0.001, stepwise: relative, clip: [-5, 5]}
+encoders:
+  wan: Wan-AI/Wan2.2-TI2V-5B
+  wan_file: Wan2.2_VAE.pth
+  da3: depth-anything/DA3-LARGE-1.1
+  vae_precision: bf16
+  text_precision: bf16
+  text_max_length: 4096
+flow:
+  timeshift: 6.0
+  rf_sigma: 1.0
+  action_rf_mu: 0.0
+  p_uncond: 0.1
+  action_loss_weight: 1.0
+  video_loss_weight: 2.0
+  video_reduction: full_span
+  rtc_max_delay: 14
+  rtc_distribution: uniform
+  color_jitter: {brightness: 0.15, contrast: 0.15, saturation: 0.15, hue: 0.0}
+  pixel_condition_noise: {probability: 0.5, range: [0.0, 0.05]}
+  latent_condition_noise: {probability: 0.5, range: [0.3, 0.7]}
+ema: {enabled: true, power: 0.75, max_decay: 0.9999}
+optimizer: {lr: 0.00003, steps: 100000, warmup_steps: 0, lr_schedule: constant}
