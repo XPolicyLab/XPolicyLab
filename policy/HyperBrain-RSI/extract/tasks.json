@@ -1,0 +1,1055 @@
+{
+ "source": "Official RoboDojo task cards",
+ "tasks": [
+  {
+   "task": "align_blocks",
+   "category": "Open",
+   "data_source": "null (eval-only)",
+   "random_version": false,
+   "card_instruction": "Use the set square to push the three blocks into a straight, aligned row, then reset the robot arm.",
+   "demo_instruction": null,
+   "card_description": "There is a set square and three blocks. The robot needs to use the set square to push the blocks until they are aligned in parallel in a straight row.",
+   "card_scoring": [
+    [
+     0,
+     "The alignment, reset, or no-lift condition is not satisfied."
+    ],
+    [
+     100,
+     "The three cubes are in one straight aligned row, the robot returns to origin, and no cube has been lifted above the allowed height during the episode."
+    ]
+   ]
+  },
+  {
+   "task": "arrange_largest_number",
+   "category": "Generalization",
+   "data_source": "DateGen / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Arrange the numbers from left to right to form the largest possible number, and place them on the pad.",
+   "demo_instruction": "Arrange the numbers from left to right to form the largest possible number, and place them on the pad.",
+   "card_description": "There are several number tiles on the table and a pad for placement. The robot needs to determine the order that forms the largest possible number, then place the four numbers on the pad from left to right in that order.",
+   "card_scoring": [
+    [
+     0,
+     "No digit is placed correctly."
+    ],
+    [
+     5,
+     "Any one digit is placed on its correct pad in descending-number order, with valid orientation and the gripper open."
+    ],
+    [
+     15,
+     "Any two digits are correctly placed."
+    ],
+    [
+     25,
+     "In a 5-digit layout, any three digits are correctly placed."
+    ],
+    [
+     30,
+     "In a 4-digit layout, any three digits are correctly placed."
+    ],
+    [
+     40,
+     "In a 5-digit layout, any four digits are correctly placed."
+    ],
+    [
+     100,
+     "All digits are correctly ordered on the pads, have valid orientation, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "build_tower",
+   "category": "Precision",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Build a stable multi-layer tower with the wooden blocks and boards.",
+   "demo_instruction": "Build a tower using the wooden blocks and wooden boards.",
+   "card_description": "There are wooden blocks and wooden boards on the table. The robot needs to place each board or block on the supports below it, keep each layer centered over the layer beneath it, and keep all pieces upright.",
+   "card_scoring": [
+    [
+     0,
+     "No tower layer is completed."
+    ],
+    [
+     10,
+     "The lower board is placed across two upright supports, remains stable and centered on them, and the gripper is open."
+    ],
+    [
+     30,
+     "The middle board is placed on the completed lower layer, stays centered over it, and all lower and middle pieces remain upright."
+    ],
+    [
+     100,
+     "The full tower is completed with the top pieces, all eight pieces remain upright, each layer stays centered over the layer below it, the gripper is open, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "classify_objects",
+   "category": "Long-Horizon",
+   "data_source": "Teleop",
+   "random_version": false,
+   "card_instruction": "Sort the objects by category into the three baskets.",
+   "demo_instruction": "Sort the objects by category into the three baskets.",
+   "card_description": "There are three categories of objects and three baskets. The robot needs to group the objects by category and place each category into a separate basket. Any basket can be used for any category, as long as objects of the same category are placed together.",
+   "card_scoring": [
+    [
+     0,
+     "No category basket is completed."
+    ],
+    [
+     15,
+     "One basket contains exactly one complete object category, with no objects from other categories, and the gripper is open."
+    ],
+    [
+     40,
+     "Two baskets each contain exactly one complete category."
+    ],
+    [
+     100,
+     "All three categories are separated into three baskets, the objects are settled inside the baskets, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "classify_objects_by_language",
+   "category": "Open",
+   "data_source": "null (eval-only)",
+   "random_version": false,
+   "card_instruction": "Put category₁ objects into the left basket, category₂ objects into the middle basket, and category₃ objects into the right basket, then reset the robot arm.",
+   "demo_instruction": null,
+   "card_description": "There are three baskets and three categories of unseen objects. The robot needs to understand the language instruction, identify the category of each object, and place the objects into the specified baskets from left to right.",
+   "card_scoring": [
+    [
+     0,
+     "No specified category is placed into its assigned basket."
+    ],
+    [
+     10,
+     "One specified category is placed into its assigned basket, no other objects are in that basket, and the gripper is open."
+    ],
+    [
+     40,
+     "Two specified categories are placed into their assigned baskets, with no extra objects in those baskets."
+    ],
+    [
+     100,
+     "All three specified categories are placed into the left, middle, and right baskets as instructed, no basket contains objects from another category, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "cover_blocks",
+   "category": "Memory",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Cover the blocks from left to right, remember their colors, then uncover them in the order: red, green, and blue.",
+   "demo_instruction": "Cover the blocks from left to right, remember their colors, then uncover them in the order: red, green, and blue.",
+   "card_description": "There are three covers and three blocks arranged in a random order. The blocks are red, green, and blue. The robot needs to cover the blocks from left to right, remember the color under each cover, and then uncover the blocks in the order of red, green, and blue.",
+   "card_scoring": [
+    [
+     0,
+     "No block-covering step is completed."
+    ],
+    [
+     5,
+     "All three blocks are covered by cups from left to right."
+    ],
+    [
+     15,
+     "After all blocks are covered, the red block is uncovered first while the green and blue blocks remain covered."
+    ],
+    [
+     30,
+     "The red and green blocks are uncovered in order while the blue block remains covered."
+    ],
+    [
+     100,
+     "All three blocks are first covered from left to right, then uncovered in red, green, and blue order; cup orientation remains valid and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "deposit_coin",
+   "category": "Precision",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Pick up the coin from the holder and insert it precisely into the coin bank.",
+   "demo_instruction": "Pick up the coin from the holder and insert it precisely into the coin bank.",
+   "card_description": "There is a coin placed on a holder and a coin bank. The robot needs to pick up the coin and accurately insert it into the slot of the coin bank.",
+   "card_scoring": [
+    [
+     0,
+     "The coin is not lifted."
+    ],
+    [
+     20,
+     "The coin is lifted at least 8 cm."
+    ],
+    [
+     100,
+     "The coin bounding box is inside the coin bank slot region, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "fasten_screws",
+   "category": "Precision",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Insert and tighten each screw into the nut of the same color.",
+   "demo_instruction": "Insert and tighten each screw into the nut of the same color.",
+   "card_description": "There are three screws and three nuts on the table. The screws and nuts come from five possible colors: red, blue, gray, yellow, and purple. In each episode, three different colors are selected, and the robot needs to match each screw with the nut of the same color, insert it, and tighten it. The screw positions vary within a small range, while the nut positions vary within a larger range. If a handover is needed, the robot can first place the screw in the middle and then let the other arm pick it up and fasten it.",
+   "card_scoring": [
+    [
+     0,
+     "No nut is fastened onto its matching bolt."
+    ],
+    [
+     20,
+     "Any one nut is upright, aligned with its matching bolt, rotated onto the bolt to the required depth, and the gripper is open."
+    ],
+    [
+     50,
+     "Any two matching nut-bolt pairs are fastened correctly."
+    ],
+    [
+     100,
+     "All three nut-bolt pairs are fastened, the gripper is open, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "fill_egg_holder",
+   "category": "Long-Horizon",
+   "data_source": "Teleop",
+   "random_version": false,
+   "card_instruction": "Place the four eggs from the basket into the egg holder, then close the lid.",
+   "demo_instruction": "Place the four eggs from the basket into the egg holder, then close the lid.",
+   "card_description": "There is a woven basket containing four eggs and an egg holder. The robot needs to pick up the eggs one by one, place all four into the egg holder, and then close the lid.",
+   "card_scoring": [
+    [
+     0,
+     "No egg is placed into the egg holder."
+    ],
+    [
+     10,
+     "Any one egg is inside the egg holder and close to the holder bottom, with the gripper open."
+    ],
+    [
+     25,
+     "Any two eggs are placed correctly into the egg holder."
+    ],
+    [
+     40,
+     "Any three eggs are placed correctly into the egg holder."
+    ],
+    [
+     90,
+     "All four eggs are placed in the holder, but the lid is not fully closed yet."
+    ],
+    [
+     100,
+     "All four eggs are in the holder, the holder lid is correctly and fully closed, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "fill_pen_holder",
+   "category": "Long-Horizon",
+   "data_source": "Teleop",
+   "random_version": false,
+   "card_instruction": "Hold the pen holder with one hand, place all pens into it with the other hand, then put it back down.",
+   "demo_instruction": "Hold the pen holder with one hand, place all pens into it with the other hand, then put it back down.",
+   "card_description": "There is a pen holder and several pens. The robot needs to grasp the pen holder with one hand, use the other hand to place the pens into the holder one by one, and finally put the filled pen holder back on the table.",
+   "card_scoring": [
+    [
+     0,
+     "No pen is correctly inserted into the pen holder."
+    ],
+    [
+     10,
+     "Any one pen is correctly inserted tip-up into the upright pen holder."
+    ],
+    [
+     25,
+     "Any two pens are correctly inserted into the pen holder."
+    ],
+    [
+     40,
+     "Any three pens are correctly inserted into the pen holder."
+    ],
+    [
+     90,
+     "All four pens are inserted into the upright pen holder, but the robot has not returned to origin yet."
+    ],
+    [
+     100,
+     "All four pens are inserted, the pen holder is upright, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "fold_clothes",
+   "category": "Generalization",
+   "data_source": "DateGen / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Fold the clothes neatly.",
+   "demo_instruction": "Fold the clothes neatly.",
+   "card_description": "There is a piece of clothing. The robot needs to fold it neatly.",
+   "card_scoring": [
+    [
+     0,
+     "The sleeve-fold condition is not reached."
+    ],
+    [
+     20,
+     "When the gripper opens, both sleeves are folded inward close to the opposite chest points."
+    ],
+    [
+     100,
+     "Both sleeves are folded inward, the hems are close to the shoulder points in x/y, the hem line is aligned with the shoulder line within the angle threshold, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "general_pickup",
+   "category": "Open",
+   "data_source": "null (eval-only)",
+   "random_version": false,
+   "card_instruction": "Pick up the target object by 10 cm.",
+   "demo_instruction": null,
+   "card_description": "There are multiple objects. The robot needs to understand the language instruction, identify the target object, and pick it up.",
+   "card_scoring": [
+    [
+     0,
+     "The target object is not lifted high enough."
+    ],
+    [
+     100,
+     "The target object is lifted at least 10 cm."
+    ]
+   ]
+  },
+  {
+   "task": "hang_mugs",
+   "category": "Generalization",
+   "data_source": "Teleop / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Hang all the mugs on the mug rack.",
+   "demo_instruction": "Hang all the mugs on the mug rack.",
+   "card_description": "There are three mugs and one mug rack. The robot needs to pick up each mug and hang all of them on the rack.",
+   "card_scoring": [
+    [
+     0,
+     "No mug is hung on the mug rack."
+    ],
+    [
+     15,
+     "Any one mug is hung on the mug rack and the gripper is open."
+    ],
+    [
+     40,
+     "Any two mugs are hung on the mug rack."
+    ],
+    [
+     100,
+     "All three mugs are hung on the rack and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "imitate_sorting_sequence",
+   "category": "Memory",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Observe the object placement order, remember it, then place the corresponding objects into the basket in the same order.",
+   "demo_instruction": "Observe the object placement order, remember it, then place the corresponding objects into the basket in the same order.",
+   "card_description": "There are five categories of objects, with five objects on each side. The opposite robot places its objects into the basket on the right side in a certain order. The robot needs to observe and remember this sequence, then place its corresponding objects into the basket in the same order. This is a memory-based imitation task.",
+   "card_scoring": [
+    [
+     0,
+     "The first sequence step is not completed, or the policy robot moves before the opposite robot arm finishes."
+    ],
+    [
+     5,
+     "The first target object is placed into the policy basket, later target objects are still outside it, all demonstration objects remain in the demo basket, and the gripper is open."
+    ],
+    [
+     15,
+     "The first two target objects are placed in the correct sequence."
+    ],
+    [
+     30,
+     "The first three target objects are placed in the correct sequence."
+    ],
+    [
+     50,
+     "The first four target objects are placed in the correct sequence."
+    ],
+    [
+     100,
+     "All five target objects are placed in sequence, all demonstration objects remain in the demo basket, the gripper is open, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "insert_key",
+   "category": "Precision",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Pick up the key, hand it over to the other hand, insert it into the keyhole, then turn it.",
+   "demo_instruction": "Pick up the key, hand it over to the other hand, insert it into the keyhole, then turn it.",
+   "card_description": "There is a key and a keyhole on the table. The robot needs to pick up the key, hand it over to the other hand for pose adjustment, insert it accurately into the keyhole, and then turn it.",
+   "card_scoring": [
+    [
+     0,
+     "The key is not lifted."
+    ],
+    [
+     15,
+     "The key is lifted at least 5 cm."
+    ],
+    [
+     100,
+     "The key is inserted deep enough into the slot, aligned closely in x/y, kept upright, and successfully turned after insertion."
+    ]
+   ]
+  },
+  {
+   "task": "insert_tubes",
+   "category": "Precision",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Insert the three tubes into the rack one by one.",
+   "demo_instruction": "Insert the three tubes into the rack one by one.",
+   "card_description": "There is a tube rack and three tubes. The robot needs to pick up each tube in sequence and insert all tubes into the rack.",
+   "card_scoring": [
+    [
+     0,
+     "No tube is inserted into a slot."
+    ],
+    [
+     20,
+     "Any one tube is inside the slot, inserted to the required depth, upright, and the gripper is open."
+    ],
+    [
+     40,
+     "Any two tubes are inserted correctly."
+    ],
+    [
+     100,
+     "All three tubes are inserted correctly and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "make_kong",
+   "category": "Long-Horizon",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Wait for the opponent to discard a tile, then declare a kong with the matching tiles.",
+   "demo_instruction": "Wait for the opponent to discard a tile, then declare a kong with the matching tiles.",
+   "card_description": "There is a Mahjong setup. The opponent first pushes out a tile. The robot needs to observe the discarded tile, identify the matching tiles on its side, and perform a valid kong action. The setup guarantees that a kong is possible.",
+   "card_scoring": [
+    [
+     0,
+     "The kong declaration state is not completed."
+    ],
+    [
+     100,
+     "The three matching Mahjong tiles are pushed down, the non-matching tiles remain upright on the table, the target tile is correctly grasped and placed at the required position, the gripper is open, and no invalid robot motion is detected."
+    ]
+   ]
+  },
+  {
+   "task": "make_toast",
+   "category": "Generalization",
+   "data_source": "Teleop / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Pick up two slices of bread, place them into the toaster, and press the lever down.",
+   "demo_instruction": "Pick up two slices of bread, place them into the toaster, and press the lever down.",
+   "card_description": "There is a basket containing multiple slices of bread and a toaster. The robot needs to pick up two slices one by one, place them into the toaster, and then press the lever down to start toasting.",
+   "card_scoring": [
+    [
+     0,
+     "No bread slice is inserted into a toaster slot."
+    ],
+    [
+     25,
+     "One bread slice is inserted into a toaster slot and all bread axes satisfy the required orientation."
+    ],
+    [
+     50,
+     "Two bread slices are inserted into the toaster slots and all bread axes satisfy the required orientation."
+    ],
+    [
+     100,
+     "Both toaster slots are filled, exactly two bread slices remain on the shelf, the toaster control is pressed down, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "match_and_pick_from_conveyor",
+   "category": "Memory",
+   "data_source": "Teleop",
+   "random_version": false,
+   "card_instruction": "Remember the first object on the conveyor, then pick the matching object when it appears again.",
+   "demo_instruction": "Remember the first object on the conveyor, then pick the matching object when it appears again.",
+   "card_description": "An object first appears on the conveyor and is carried away. The robot needs to remember this object, observe the following objects on the conveyor, and pick the one that matches the first object.",
+   "card_scoring": [
+    [
+     0,
+     "The matching target object is not lifted high enough."
+    ],
+    [
+     100,
+     "The matching target object is lifted at least 10 cm."
+    ]
+   ]
+  },
+  {
+   "task": "organize_table",
+   "category": "Long-Horizon",
+   "data_source": "Teleop",
+   "random_version": false,
+   "card_instruction": "Place the mouse on the mouse pad, push the keyboard into the frame, put the figurine on the stand, place the alarm clock on the drawer, then open the drawer and put all remaining miscellaneous items inside.",
+   "demo_instruction": "Place the alarm clock on the drawer, put the figurine on the stand, place the mouse on the mouse pad, and push the keyboard into the frame.",
+   "card_description": "There are a computer, a keyboard, a mouse, an alarm clock, a cartoon figurine, three miscellaneous items, and a drawer. The robot needs to organize the table by placing the mouse on the mouse pad, pushing the keyboard into the frame, putting the figurine on the stand, placing the alarm clock on top of the drawer, opening the drawer, and putting all remaining miscellaneous items into it.",
+   "card_scoring": [
+    [
+     0,
+     "No target item is organized correctly."
+    ],
+    [
+     25,
+     "Any one target item is organized correctly: mouse on mouse pad, keyboard in the frame, figurine on its stand, or alarm clock on the drawer, with the gripper open."
+    ],
+    [
+     50,
+     "Any two target items are organized correctly."
+    ],
+    [
+     75,
+     "Any three target items are organized correctly."
+    ],
+    [
+     100,
+     "All four target items are organized correctly and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "pack_objects_into_box",
+   "category": "Generalization",
+   "data_source": "Teleop / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Place all the objects into the box with their front sides facing left.",
+   "demo_instruction": "Place all the objects into the box with their front sides facing left.",
+   "card_description": "There are several objects on the table and a box. The robot needs to pick up all the objects, place them into the box, and ensure that each object is oriented with its front side facing left.",
+   "card_scoring": [
+    [
+     0,
+     "No object is placed correctly into the box."
+    ],
+    [
+     10,
+     "Any one object is inside the box with its front side facing left, the box is aligned, and the gripper is open."
+    ],
+    [
+     25,
+     "Any two objects are placed correctly into the box."
+    ],
+    [
+     50,
+     "Any three objects are placed correctly into the box."
+    ],
+    [
+     100,
+     "All four objects are placed in the aligned box with correct facing direction, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "pick_from_conveyor_by_image",
+   "category": "Open",
+   "data_source": "null (eval-only)",
+   "random_version": false,
+   "card_instruction": "Lift the basket more than 8 cm, identify the target object on the conveyor according to the image on the board, pick it up, and place it into the basket.",
+   "demo_instruction": null,
+   "card_description": "There is a board displaying an image of the target object, a basket, and a conveyor carrying multiple objects. The robot needs to first lift the basket more than 8 cm, identify the target object on the conveyor based on the image shown on the board, pick up the target object, and place it into the basket.",
+   "card_scoring": [
+    [
+     0,
+     "The target object is not placed into the lifted basket."
+    ],
+    [
+     100,
+     "The image-specified target object is in the basket and lifted at least 8 cm."
+    ]
+   ]
+  },
+  {
+   "task": "play_Xylophone",
+   "category": "Precision",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Pick up the mallet and strike all xylophone keys from left to right.",
+   "demo_instruction": "Pick up the mallet and strike all xylophone keys from left to right.",
+   "card_description": "There is a xylophone and a mallet. The robot needs to pick up the mallet with one hand and strike all the xylophone keys from left to right.",
+   "card_scoring": [
+    [
+     0,
+     "The full left-to-right strike sequence is not completed."
+    ],
+    [
+     100,
+     "The mallet tip hits all xylophone keys from left to right, and after each hit the mallet is lifted by at least 0.025 m."
+    ]
+   ]
+  },
+  {
+   "task": "play_stacking_toy",
+   "category": "Long-Horizon",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Place all stacking toy pieces onto the correct pegs.",
+   "demo_instruction": "Place all stacking toy pieces onto the correct pegs.",
+   "card_description": "There is a stacking toy with four pegs and four types of pieces. The numbers of pieces in the four types are 4, 3, 2, and 1, and each peg matches one type. The robot needs to place all pieces onto their corresponding pegs correctly.",
+   "card_scoring": [
+    [
+     0,
+     "No peg group is completed."
+    ],
+    [
+     10,
+     "One peg group is completed with its pieces aligned on the correct peg and inserted into the base, with the gripper open."
+    ],
+    [
+     30,
+     "Two peg groups are completed."
+    ],
+    [
+     60,
+     "Three peg groups are completed."
+    ],
+    [
+     100,
+     "All four peg groups are completed and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "play_tic_tac_toe",
+   "category": "Long-Horizon",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Play tic-tac-toe as the first player and fill the board with the opponent.",
+   "demo_instruction": "Play tic-tac-toe as the first player and fill the board with the opponent.",
+   "card_description": "There is a 3-by-3 tic-tac-toe board. The robot plays as the first player, while the opponent follows a random strategy. The robot and the opponent take turns placing their marks until the board is filled.",
+   "card_scoring": [
+    [
+     0,
+     "No player piece reaches a board cell, or the policy robot moves while the opponent robot arm is moving."
+    ],
+    [
+     10,
+     "Any one player piece is placed on a board cell and the gripper is open."
+    ],
+    [
+     30,
+     "Any two player pieces are placed on board cells."
+    ],
+    [
+     50,
+     "Any three player pieces are placed on board cells."
+    ],
+    [
+     75,
+     "Any four player pieces are placed on board cells."
+    ],
+    [
+     100,
+     "All five player pieces are on board cells at the correct height and the gripper is open."
+    ]
+   ]
+  },
+  {
+   "task": "plug_in_charger",
+   "category": "Precision",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Plug the charger into the power strip.",
+   "demo_instruction": "Plug the charger into the power strip.",
+   "card_description": "There is a charger plug and a power strip. The robot needs to pick up the charger plug and insert it into the power strip.",
+   "card_scoring": [
+    [
+     0,
+     "The charger is not fully plugged into the socket."
+    ],
+    [
+     100,
+     "The charger is inside the socket, inserted to the required depth, upright, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "pour_balls_into_vase",
+   "category": "Precision",
+   "data_source": "Teleop",
+   "random_version": false,
+   "card_instruction": "Pour all the balls from the cup into the vase.",
+   "demo_instruction": "Pour all the balls from the cup into the vase.",
+   "card_description": "There is a cup containing many small balls and a vase. The robot needs to pick up the cup and pour all the balls into the vase.",
+   "card_scoring": [
+    [
+     0,
+     "Not all balls are transferred into the vase."
+    ],
+    [
+     100,
+     "All seven balls are inside the vase, the cup is upright, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "pour_by_language",
+   "category": "Open",
+   "data_source": "null (eval-only)",
+   "random_version": false,
+   "card_instruction": "Pour the liquid from the first color₁ bottle into the first color₂ bowl, from the second color₃ bottle into the second color₄ bowl, and from the third color₅ bottle into the third color₆ bowl. Then reset the robot arm.",
+   "demo_instruction": null,
+   "card_description": "There are three colored bottles and three colored bowls on the table. The robot needs to follow the language instruction and pour the liquid from each specified bottle into the corresponding specified bowl.",
+   "card_scoring": [
+    [
+     0,
+     "The first target pour is not completed."
+    ],
+    [
+     20,
+     "The liquid from the first specified bottle is poured into its specified bowl, and the other two liquids have not been poured into their bowls."
+    ],
+    [
+     50,
+     "The first two specified liquids are poured into their bowls, and the third liquid has not yet been poured."
+    ],
+    [
+     100,
+     "All three specified liquids are poured into their corresponding bowls."
+    ]
+   ]
+  },
+  {
+   "task": "pour_liquid_into_cup",
+   "category": "Generalization",
+   "data_source": "Teleop / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Pour the liquid from the bottle into the cup.",
+   "demo_instruction": "Pour the liquid from the bottle into the cup.",
+   "card_description": "There is a bottle containing liquid and a cup. The robot needs to pick up the bottle and pour the liquid into the cup.",
+   "card_scoring": [
+    [
+     0,
+     "The liquid is not successfully poured into the cup."
+    ],
+    [
+     100,
+     "The cup contains the required amount of liquid and the bottle is upright."
+    ]
+   ]
+  },
+  {
+   "task": "press_by_number",
+   "category": "Memory",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Press the two red buttons the required number of times according to the number cards, then press the blue button to confirm.",
+   "demo_instruction": "Press the two red buttons the required number of times according to the number cards, then press the blue button to confirm.",
+   "card_description": "There are two number cards, two red buttons, and one blue confirmation button. The robot needs to read the numbers, press each red button the corresponding number of times, and then press the blue button to confirm. Pressing the blue button ends the task immediately.",
+   "card_scoring": [
+    [
+     0,
+     "The required press counts or confirm sequence is not completed exactly."
+    ],
+    [
+     100,
+     "Button `0` is pressed exactly the number shown by `num0`, the blue confirm button is pressed, button `1` is pressed exactly the number shown by `num1`, the blue confirm button is pressed again, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "push_T",
+   "category": "Generalization",
+   "data_source": "Teleop / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Push the T-shaped block to align it precisely with the gray T-shaped pad.",
+   "demo_instruction": "Push the T-shaped block to align it precisely with the gray T-shaped pad.",
+   "card_description": "There is a thin gray T-shaped pad and a T-shaped block. The robot needs to push the T-shaped block until it is precisely aligned with and fitted onto the gray pad.",
+   "card_scoring": [
+    [
+     0,
+     "The target pose, reset, or no-lift condition is not satisfied."
+    ],
+    [
+     100,
+     "The T-shaped block is within the target xy threshold, its orientation matches the target, the robot returns to origin, and the block is never lifted above the allowed height."
+    ]
+   ]
+  },
+  {
+   "task": "put_bottles_into_dustbin",
+   "category": "Long-Horizon",
+   "data_source": "Teleop",
+   "random_version": false,
+   "card_instruction": "Pick up the bottles and throw them into the dustbin, using handover when needed.",
+   "demo_instruction": "Pick up the bottles and throw them into the dustbin, using handover when needed.",
+   "card_description": "There are four bottles on the table, and they may be either standing or lying down. A dustbin is placed beside the table. The robot needs to pick up the bottles and throw them into the dustbin. Because of the shifted table layout, bottles on the right side require a handover between the two hands before being discarded.",
+   "card_scoring": [
+    [
+     0,
+     "No bottle is placed into the dustbin."
+    ],
+    [
+     10,
+     "Any one bottle is inside the dustbin, and the gripper is open."
+    ],
+    [
+     25,
+     "Any two bottles are inside the dustbin."
+    ],
+    [
+     40,
+     "Any three bottles are inside the dustbin."
+    ],
+    [
+     100,
+     "All four bottles are inside the dustbin and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "solve_equation",
+   "category": "Open",
+   "data_source": "null (eval-only)",
+   "random_version": false,
+   "card_instruction": "Complete the equation by selecting the correct missing number or operator and placing it on the pad, then reset the robot arm.",
+   "demo_instruction": null,
+   "card_description": "There is an arithmetic equation on the table and a pad for the answer. The equation is missing either a number or an operator. The robot needs to choose the correct missing item from the randomly arranged numbers and operators on the table and place it on the pad to complete the equation.",
+   "card_scoring": [
+    [
+     0,
+     "The missing equation piece is not placed correctly."
+    ],
+    [
+     100,
+     "The correct missing number/operator piece is placed on the missing mat and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "sort_nesting_dolls_by_size",
+   "category": "Generalization",
+   "data_source": "DateGen / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Arrange the five nesting dolls in a row from left to right, from smallest to largest.",
+   "demo_instruction": "Arrange the five nesting dolls in a row from left to right, from smallest to largest.",
+   "card_description": "There are five nesting dolls of different sizes on the table. The robot needs to sort them by size and arrange them in a straight row from left to right, from smallest to largest.",
+   "card_scoring": [
+    [
+     0,
+     "The dolls are not arranged in the required size order."
+    ],
+    [
+     100,
+     "All five nesting dolls stand in a one horizontal straight row, are ordered from left to right from smallest to largest, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "stack_blocks",
+   "category": "Generalization",
+   "data_source": "DateGen / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Stack the three blocks with different textures.",
+   "demo_instruction": "Stack the three blocks with different textures.",
+   "card_description": "There are three blocks with different textures on the table. The robot needs to pick them up and stack them into a stable pile.",
+   "card_scoring": [
+    [
+     0,
+     "No two-block stack is completed."
+    ],
+    [
+     15,
+     "Any two of the three blocks are stacked, and the gripper is open."
+    ],
+    [
+     100,
+     "All three blocks are stacked together and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "stack_blocks_by_language",
+   "category": "Open",
+   "data_source": "null (eval-only)",
+   "random_version": false,
+   "card_instruction": "Stack the three blocks on top of each other in the order of color₁, color₂, and color₃, then reset the robot arm.",
+   "demo_instruction": null,
+   "card_description": "There are several colored blocks. The robot needs to understand the language instruction and stack the blocks in the specified color order.",
+   "card_scoring": [
+    [
+     0,
+     "The first ordered stack is not completed."
+    ],
+    [
+     20,
+     "The first two specified blocks are stacked in the instructed order, the bottom block remains on the table, and the gripper is open."
+    ],
+    [
+     100,
+     "All three specified blocks are stacked in order and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "stack_bowls",
+   "category": "Generalization",
+   "data_source": "Teleop / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Stack the three bowls together.",
+   "demo_instruction": "Stack the three bowls together.",
+   "card_description": "There are three bowls. The robot needs to stack all the bowls together.",
+   "card_scoring": [
+    [
+     0,
+     "No two bowls are stacked correctly."
+    ],
+    [
+     15,
+     "Any two bowls are stacked upright and the gripper is open."
+    ],
+    [
+     100,
+     "All three bowls are stacked together, all bowls are upright, the bottom bowl is strictly and stably placed on the table, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "store_laptop_and_headphones",
+   "category": "Generalization",
+   "data_source": "Teleop / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Hang the headphones on the headphone stand, close the laptop, then place it into the vertical laptop stand.",
+   "demo_instruction": "Hang the headphones on the headphone stand, close the laptop, then place it into the vertical laptop stand.",
+   "card_description": "There is an open laptop on a laptop stand, a vertical laptop stand, a pair of headphones, and a headphone stand. The laptop opening angle is random but greater than 30 degrees. The robot needs to first hang the headphones on the headphone stand, then close the laptop, pick it up from the stand, and insert it into the vertical laptop stand.",
+   "card_scoring": [
+    [
+     0,
+     "Neither the headphones nor the laptop is stored correctly."
+    ],
+    [
+     20,
+     "The headphones are placed on the stand: the headband bridge is close to the support cradle and aligned, with the gripper open."
+    ],
+    [
+     80,
+     "The headphones are correctly placed on the stand, and the laptop is closed, vertically inserted into the laptop rack, and within the required range."
+    ],
+    [
+     100,
+     "Both the headphones and laptop conditions are satisfied and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "store_tools_in_toolbox",
+   "category": "Open",
+   "data_source": "null (eval-only)",
+   "random_version": false,
+   "card_instruction": "Place each tool into its matching position in the toolbox, then reset the robot arm.",
+   "demo_instruction": null,
+   "card_description": "There are several tools and a toolbox with designated slots. The robot needs to pick up each tool and place it into the corresponding position in the toolbox.",
+   "card_scoring": [
+    [
+     0,
+     "No tool is placed into its matching toolbox slot."
+    ],
+    [
+     25,
+     "Any one tool is placed in its matching toolbox slot with the gripper open."
+    ],
+    [
+     50,
+     "Any two tools are placed into their matching toolbox slots."
+    ],
+    [
+     75,
+     "Any three tools are placed into their matching toolbox slots."
+    ],
+    [
+     100,
+     "All four tools are placed in their matching slots, covered by the toolbox, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "swap_T",
+   "category": "Memory",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Pick up the two T-shaped blocks, swap their positions, and place them back with the correct orientations.",
+   "demo_instruction": "Pick up the two T-shaped blocks, swap their positions, and place them back with the correct orientations.",
+   "card_description": "There are two T-shaped blocks on the table. The robot needs to grasp them with both hands, swap their positions, and place them back so that each block matches the original pose of the other one, including both position and orientation. This is a memory-based task.",
+   "card_scoring": [
+    [
+     0,
+     "The two T blocks are not swapped with the required pose accuracy."
+    ],
+    [
+     100,
+     "The two T-shaped blocks swap their original xy positions, their orientations match the swapped targets, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "swap_blocks",
+   "category": "Memory",
+   "data_source": "DateGen",
+   "random_version": false,
+   "card_instruction": "Swap the two blocks using the empty mat, pressing the button after each move.",
+   "demo_instruction": "Swap the two blocks using the empty mat, pressing the button after each move.",
+   "card_description": "There are three mats, two blocks placed on two of the mats, and one button. The robot needs to swap the positions of the two blocks by using the empty mat as a temporary place. After each move, the robot must press the button.",
+   "card_scoring": [
+    [
+     0,
+     "The swap sequence is not completed, or the button is not pressed after each move."
+    ],
+    [
+     100,
+     "The two target blocks are swapped using the empty mat, the button is pressed once after each of the three moves, the blocks finish on each other's original mats, and the robot returns to origin."
+    ]
+   ]
+  },
+  {
+   "task": "sweep_blocks",
+   "category": "Generalization",
+   "data_source": "Teleop / Random eval-only",
+   "random_version": true,
+   "card_instruction": "Pick up the broom, hand it over to the right hand, then use the dustpan to sweep the blocks.",
+   "demo_instruction": "Pick up the broom, hand it over to the right hand, then use the dustpan to sweep the blocks.",
+   "card_description": "There is a broom and a dustpan on the left side, and the blocks are on the right side. The robot needs to pick up the broom, hand it over to the right hand, grasp the dustpan with the left hand, and sweep the blocks into the dustpan.",
+   "card_scoring": [
+    [
+     0,
+     "The blocks are not fully swept into the dustpan."
+    ],
+    [
+     100,
+     "The dustpan is positioned left of the broom, stably placed upright on the table, all blocks are inside the dustpan, and the robot returns to origin."
+    ]
+   ]
+  }
+ ]
+}

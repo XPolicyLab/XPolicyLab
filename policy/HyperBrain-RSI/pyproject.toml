@@ -1,0 +1,41 @@
+[project]
+name = "HyperBrain-RSI"
+version = "0.0.0"
+requires-python = "==3.11.*"
+dependencies = [
+    "numpy",
+    "pillow",
+    "pyarrow",
+    # XPolicyLab's own dependencies (XPolicyLab/pyproject.toml); the policy server
+    # imports XPolicyLab from PYTHONPATH instead of installing it.
+    "h5py>=3.8",
+    "msgpack>=1.0.8",
+    "msgpack-numpy>=0.4.8",
+    "opencv-python-headless>=4.8",
+    "pydantic>=2.5",
+    "pyyaml>=6",
+    "websockets>=14.0",
+    # Perception and motion (step 3): SAM3 needs transformers >= 5.
+    "scipy",
+    "torch==2.10.0",
+    "torchvision==0.25.0",
+    "transformers==5.13.0",
+    # GPU IK and collision-free arm paths (robo/ik_curobo.py): cuRobo v2 from RoboDojo's fork, at the
+    # commit RoboDojo's installer uses. Its kernels compile at run time (NVRTC, warp); nothing builds here.
+    "nvidia-curobo[cu12]",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+# Packages from PyPI; the CUDA 12.8 torch wheels from PyTorch's own index.
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+nvidia-curobo = { git = "https://github.com/yuechen0614/curobo", rev = "895c6517243f8cb091c73c018c8167192d39599a" }
