@@ -1,0 +1,3 @@
+# Use install.sh for the editable XPolicyLab checkout in addition to these packages.
+-r requirements-runtime.txt
+-r requirements-agent.txt
