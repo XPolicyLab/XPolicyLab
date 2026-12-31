@@ -2,11 +2,7 @@
 thin (cloth, a coin, a card).  Its own wrist picture tells the two apart: camera and fingers are one rigid body, so the
 closed, empty fingers always cover the same pixels (those the robot mask draws, vision/robotmask.py), with the scene
 showing round them and through the slit between them.  Something held covers the tips, fills the slit or sticks out
-above it.
-
-On wrist pictures recorded in RoboDojo episodes, of grippers that read closed fully (which also set the numbers
-below): of 144 empty ones 103 were called empty and 2 something; of 257 with a coin 210 were called something, none
-empty; of 257 with cloth 211 something and 4 empty, which show it just lost.  The rest were unclear."""
+above it."""
 
 from __future__ import annotations
 
