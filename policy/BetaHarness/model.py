@@ -65,12 +65,18 @@ class Model(ModelTemplate):
         # A last proposal may have been executed without an observation. A reset
         # or the next episode cannot confirm it. The client logs actual returns.
         if not worker.closed:
-            worker.close(None if self._outstanding else self._seen, graceful=True,
-                         reason="execution_unknown" if self._outstanding else "terminal")
-        if not worker.retirement()["closed"]:
+            # reset() may also follow a failed request or cancellation. Only
+            # an explicit host terminal signal can establish native termination.
+            reason = "adapter_failed" if self._failed else "reset"
+            if self._outstanding:
+                reason = "execution_unknown"
+            worker.close(None if self._outstanding else self._seen, graceful=True, reason=reason)
+        retirement = worker.retirement()
+        if not retirement["closed"]:
             raise RuntimeError("episode worker not retired")
         record = {"proposed": self._sent, "followed_by_observation": self._seen,
-                  "holds_proposed": self._holds, "last_unobserved": self._outstanding}
+                  "holds_proposed": self._holds, "last_unobserved": self._outstanding,
+                  "adapter_failed": self._failed, "retirement_reason": retirement["reason"]}
         (Path(worker.directory) / "standard.json").write_text(json.dumps(record), encoding="utf8")
         self._session = None
 
