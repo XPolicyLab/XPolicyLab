@@ -1,8 +1,8 @@
 # GW-HVLA-Preview
 
-**Contributor:** GewuAI | **Paper:** [Technical report](https://github.com/SuhangXia/GW-HVLA-Preview/blob/d305b5cfd83af123eaaa9d35e81a451afdd78751/docs/TECHNICAL_REPORT.md) | **arXiv:** Not yet available | **Original code:** [GW-HVLA-Preview](https://github.com/SuhangXia/GW-HVLA-Preview/tree/d305b5cfd83af123eaaa9d35e81a451afdd78751)
+**Contributor:** GewuAI | **Paper:** [Technical report](https://github.com/SuhangXia/GW-HVLA-Preview/blob/d305b5cfd83af123eaaa9d35e81a451afdd78751/docs/TECHNICAL_REPORT.md) | **arXiv:** Not yet available | **Original code:** [GW-HVLA-Preview](https://github.com/SuhangXia/GW-HVLA-Preview)
 
-GW-HVLA-Preview combines task-specific RGB-D motion dictionaries, geometric adaptation and frozen Hi3R-VLA inference. This adapter supports post-training and serial RoboTwin 2.0 evaluation on Aloha-AgileX with joint targets. All model code lives in the separate GW-HVLA-Preview package.
+GW-HVLA-Preview combines task-specific RGB-D motion dictionaries, geometric adaptation and frozen Hi3R-VLA inference. This adapter supports post-training and serial RoboTwin 2.0 evaluation on Aloha-AgileX with joint targets. The [v11 weights on Hugging Face](https://huggingface.co/SuhangXia/GW-HVLA-Preview) cover all 50 tasks.
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
@@ -42,10 +42,10 @@ Post-training fits and calibrates dictionaries on CPU. The GPU argument is retai
 
 ## Evaluation
 
-Set `GW_BUNDLE` to the absolute path of a local v11 checkpoint bundle. The model weights are distributed separately from the code. Run these commands from the adapter directory with an existing simulator environment named `robotwin`. Environment arguments can also be absolute directories with `bin/python`.
+To evaluate the [published v11 checkpoint](https://huggingface.co/SuhangXia/GW-HVLA-Preview/tree/97e48ca537170a1cdfe48506c350413c0f3049d8), skip data processing and training. Run the following commands from the adapter directory in the `gw-hvla` environment. The example assumes a separate simulator environment named `robotwin`. Environment arguments can also be absolute directories with `bin/python`.
 
 ```bash
-bash download.sh --bundle "$GW_BUNDLE"
+bash download.sh --revision 97e48ca537170a1cdfe48506c350413c0f3049d8
 bash download.sh --verify
 # bash eval.sh <bench> <task> <ckpt> <env_cfg> <action> <seed> <policy_gpu> <env_gpu> <policy_env> <env_env>
 args=(RoboTwin lift_pot gw-hvla-v11 aloha_agilex joint 0 0 0 gw-hvla robotwin)
@@ -61,7 +61,9 @@ Choose the assigned device IDs on a managed machine. For a full evaluation run e
 
 ## Model Assets
 
-The preview path `checkpoints/gw-hvla-v11/` contains all 50 `weights/<task>.npz` dictionaries, the shared `robotwin2/` checkpoint and processor, and the tokenizer. The shared resolver also accepts an explicit path. The [original model revision](https://huggingface.co/cshizhe/hi3r_vla/tree/9b841a0d88a44d9ce64c5b94399590432d0bcedc/robotwin2) is pinned. The future Hub command is `bash download.sh --revision "$GW_HVLA_REVISION"` with a full published commit. No public GewuAI revision is assigned yet.
+The download script installs 50 motion dictionaries from [GW-HVLA-Preview](https://huggingface.co/SuhangXia/GW-HVLA-Preview) under `checkpoints/gw-hvla-v11/weights/`. It fetches the frozen backbone, processor and tokenizer directly from [Hi3R-VLA](https://huggingface.co/cshizhe/hi3r_vla/tree/9b841a0d88a44d9ce64c5b94399590432d0bcedc/robotwin2). Run `bash download.sh --verify` to check the SHA-256 hashes of the 50 dictionaries and six upstream files.
+
+If you already have the dictionaries, replace `--revision …` with `--bundle /path/to/bundle`, pointing to the directory that contains `weights/`. If you already assembled the full checkpoint, pass its absolute path as the third argument to `eval.sh`.
 
 ## Notes
 
