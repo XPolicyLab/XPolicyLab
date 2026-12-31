@@ -7,7 +7,9 @@ for with ``robot.look`` follow in one ``user`` message.  The loop ends when the 
 episode, when the model calls ``finish``, or at a limit (replies, time, the gateway giving up); the
 scene is then judged as it stands.  Before the conversation would outgrow the model's context window
 (``context_window``, 256k), the model sums it up and the summary takes its place, as in OpenAI's Codex
-(:mod:`hexashell.runtime.compaction`, :meth:`Episode._compact`).
+(:mod:`hexashell.runtime.compaction`, :meth:`Episode._compact`).  In the tasks of ``demo_tasks`` the model
+first writes the episode's skill from one official demonstration (:mod:`hexashell.runtime.demo`,
+:meth:`Episode._watch_demo`).
 
 What depends on the benchmark (observations, the ``robot`` calls, the task card, the verdict) is
 the :class:`~hexashell.runtime.session.Session`'s; RoboDojo's is built by :func:`play`.
@@ -28,9 +30,10 @@ import numpy as np
 
 from .. import __version__
 from ..kernel.host import Kernel
+from ..vision.overlay import jpeg
 from . import card as cards
-from . import compaction, stream_exec
-from .conversation import Conversation
+from . import compaction, demo, stream_exec
+from .conversation import Conversation, data_url
 from .llm import AnthropicGateway, Gateway, GatewayError
 from .records import Records
 from .session import Session
@@ -80,6 +83,10 @@ class Settings:
     #: Anthropic only: what the thinking blocks show ("summarized" or "omitted")
     thinking_display: str = "summarized"
     max_tokens: int = 32000
+    #: the tasks (comma-separated, or a YAML list; "all": every task in demos/robodojo/manifest.json) in which the
+    #: model first writes the episode's own skill from one official demonstration (runtime/demo.py, prompts/demo.md).
+    #: Empty: none
+    demo_tasks: str = ""
     max_turns: int = 100
     budget_s: float = 5400.0
     nudges: int = 3
@@ -203,7 +210,8 @@ class Episode:
     def run(self) -> None:
         try:
             self._setup()
-            self._loop()
+            if self._watch_demo():
+                self._loop()
         except Exception as exc:  # noqa: BLE001 - recorded; the scene is judged as it stands
             self.end = "error"
             self.errors.append(f"{type(exc).__name__}: {exc}")
@@ -255,6 +263,54 @@ class Episode:
         self.rec.write_text("prompt.md", self.conv.messages[0]["content"] + "\n\n" + text)
         self.rec.event({"kind": "start", "settings": self._settings_record(), "card": self.used,
                         "perception": session.perception, "compact_at": self.compact_at})
+
+    def _watch_demo(self) -> bool:
+        """In a task with a demonstration: one request without tool calls shows it after the task card, and the skill
+        the model writes from it stays behind the card, through compactions too (runtime/demo.py).  It counts for the
+        episode's time and tokens, not as a reply.  Without a skill (no text, a gateway failure) the episode goes on,
+        and result.json says so.  False when the episode ended meanwhile."""
+        conv, s = self.conv, self.s
+        video = self.session.demo_video(s)
+        if video is None:
+            return True
+        t0 = time.monotonic()
+        sheets = demo.pictures(video)
+        images = [jpeg(sheet.image, s.jpeg_quality) for sheet in sheets]
+        files = [self.rec.demo(f"{n:02d}_{sheet.name}.jpg", data)
+                 for n, (sheet, data) in enumerate(zip(sheets, images), 1)]
+        self.rec.demo("prompt.md", demo.prompt() + "\n")
+        request = conv.wire() + [demo.request(sheets, [data_url(data) for data in images])]
+        skill, problem, attempts, usage, reasoning, ended = "", None, 0, {}, None, False
+        while not skill and attempts < demo.ATTEMPTS:
+            attempts += 1
+            try:
+                reply = self.gateway.ask(request, TOOLS, deadline=self.deadline, stop=lambda: self.session.over,
+                                         tool_choice="none")
+            except GatewayError as exc:
+                problem, ended = str(exc), exc.kind in ("time", "stopped")
+                if ended:
+                    self.end = "time_limit" if exc.kind == "time" else "episode_over"
+                break
+            for k in self.tokens:
+                self.tokens[k] += reply.usage.get(k, 0)
+            usage, reasoning = reply.usage, reply.reasoning
+            skill = compaction.summary_text(reply.text)
+            problem = None if skill else (f"the reply had no text (finish_reason {reply.finish_reason}, "
+                                          f"{len(reply.calls)} tool calls)")
+        if skill:
+            text = demo.HEADER + skill
+            conv.user(text)
+            conv.head = len(conv.messages)
+            self.rec.demo("skill.md", skill + "\n")
+            self.rec.write_text("prompt.md",
+                                (self.rec.dir / "prompt.md").read_text(encoding="utf-8") + "\n" + text + "\n")
+        elif not ended:
+            self.errors.append(f"no skill from the demonstration: {problem}")
+        self.used["demo"] = {"video": video.name, "skill": bool(skill), "words": len(skill.split())}
+        self.rec.event({"kind": "demo_skill", "video": video.name, "pictures": files, "skill": skill or None,
+                        "reasoning": reasoning, "problem": problem, "attempts": attempts, "usage": usage,
+                        "seconds": round(time.monotonic() - t0, 2)})
+        return not ended
 
     def _loop(self) -> None:
         s = self.s

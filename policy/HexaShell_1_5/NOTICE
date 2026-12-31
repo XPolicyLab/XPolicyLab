@@ -7,6 +7,11 @@ MIT License, Copyright (c) 2026 RoboDojo Contributors; the text is at the end of
     line endings differ).
   - hexashell/assets/robot_model.npz holds triangles derived from RoboDojo's ARX X5 meshes.
 
+RoboDojo's dataset (https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo)
+Apache License 2.0
+  - the demonstration videos that hexashell/runtime/demo.py shows the model are files of this dataset. They are
+    not part of this directory: install.sh downloads them; demos/robodojo/manifest.json lists them.
+
 PyRUA-Lean (https://github.com/DAGroup-PKU/PyRUA-Lean)
 Apache License 2.0, Copyright 2026 PyRUA-Lean Contributors
   These have the values of its RoboDojo tools (src/pyrualean/hosts/robodojo_kinematics.py,
@@ -46,6 +51,9 @@ Galbot-RUA (policy/Galbot_RUA in XPolicyLab, https://github.com/XPolicyLab/XPoli
 Apache License 2.0, Copyright 2026 Galbot-RUA Contributors
   - hexashell/motion/ik.py: JOINT_STEP and LINE_STEP_M have the values of its RoboDojo tools
     (galbot_rua/runtime/hosts/robodojo_tools.py: JOINT_STEP_RAD, LINE_STEP_M).
+  - idea: before the first move the model sees key frames of one official demonstration in a request without
+    tools, and only the text it writes from them stays for the episode (hexashell/runtime/demo.py). The code is
+    our own; prompts/demo.md asks for the same points as its synthesis prompt, reorganised and reworded.
 
 OpenAI Codex (https://github.com/openai/codex)
 Apache License 2.0, Copyright 2025 OpenAI

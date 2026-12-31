@@ -50,6 +50,13 @@ data_parallel_size: 0
 # header, so that the router keeps the episode on one replica; false: the header is not sent
 session_header: false
 
+# -- the demonstration --------------------------------------------------------------------------
+# the tasks in which the model first watches one official demonstration (demos/robodojo/<task>.mp4, which install.sh
+# downloads from the RoboDojo-Benchmark/RoboDojo dataset) and writes the episode's own skill from it, before its first
+# move (hexashell/runtime/demo.py, prompts/demo.md). A task's _random variant counts as the task. A YAML list, or
+# all (every task in demos/robodojo/manifest.json); [] or HEXASHELL_DEMO_TASKS= (empty) turns it off
+demo_tasks: [store_laptop_and_headphones, play_Xylophone, insert_key, fold_clothes, fill_egg_holder, make_kong]
+
 # -- limits of one episode ----------------------------------------------------------------------
 max_turns: 100
 budget_s: 5400

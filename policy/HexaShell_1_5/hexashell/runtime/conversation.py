@@ -37,7 +37,8 @@ def _jpeg(pixels: bytes, shape: tuple, quality: int) -> bytes:
     return jpeg(np.frombuffer(pixels, dtype=np.uint8).reshape(shape), quality)
 
 
-def _url(data: bytes) -> str:
+def data_url(data: bytes) -> str:
+    """JPEG bytes the way a request carries them."""
     return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
 
 
@@ -57,7 +58,7 @@ class Picture:
 
     @property
     def url(self) -> str:
-        return _url(self.data)
+        return data_url(self.data)
 
     @property
     def wire_size(self) -> int:
@@ -76,7 +77,7 @@ class Conversation:
         # Repeated looks can share the encoding, never the picture number or caption. Camera
         # arrays can be overwritten in place, so key on exact RGB bytes. Bound both caches per episode.
         self._jpeg = lru_cache(maxsize=4)(_jpeg)
-        self._url = lru_cache(maxsize=20)(_url)
+        self._url = lru_cache(maxsize=20)(data_url)
         self.pictures: dict[int, Picture] = {}  # number -> picture (all, for the record)
         self._live: list[int] = []  # numbers of pictures still in the conversation, oldest first
         self._count = 0

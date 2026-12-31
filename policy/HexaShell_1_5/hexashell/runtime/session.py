@@ -12,6 +12,7 @@ RoboDojo's is :class:`hexashell.xpl.session.RoboDojoSession` (XPolicyLab drives 
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
@@ -27,7 +28,7 @@ class Session:
     proxy = "hexashell.robot.proxy"
 
     def __init__(self, info: dict[str, Any]):
-        #: task_name and eval_seed (the policy server's arguments), for the records only
+        #: task_name and eval_seed (the policy server's arguments), for the records and for the demonstration's video
         self.info = dict(info or {})
         #: problems that did not stop the episode (perception unavailable ...), for result.json
         self.errors: list[str] = []
@@ -71,6 +72,11 @@ class Session:
     def card(self, settings) -> tuple[str, dict]:
         """The task card's text and what went into it (for the record)."""
         raise NotImplementedError
+
+    def demo_video(self, settings) -> Path | None:
+        """The demonstration the model writes this episode's skill from before its first move (runtime/demo.py);
+        None: the episode has none."""
+        return None
 
     def start_pictures(self) -> list[tuple[str, np.ndarray]]:
         """(camera, picture) the model gets with the task card; they stay in the conversation."""

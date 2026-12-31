@@ -13,6 +13,7 @@
 * ``states.jsonl``     the arms after every action (joints, link6 pose, gripper)
 * ``pictures/``        every picture the model was shown (JPEG)
 * ``frames/``          the three cameras after each cell that moved the robot (JPEG)
+* ``demo/``            only with a demonstration (runtime/demo.py): the sheets shown, what was asked, the skill
 * ``workspace/``       the cells' working directory (while the episode runs, a link to ``<result_dir>/.cells/<id>/``:
   its path shows in the cells' error messages, so it names neither the task nor the seed)
 """
@@ -112,6 +113,12 @@ class Records:
     def picture(self, number: int, kind: str, data: bytes) -> str:
         name = f"pictures/{number:03d}_{_clean(kind)}.jpg"
         (self.dir / name).write_bytes(data)
+        return name
+
+    def demo(self, name: str, data: bytes | str) -> str:
+        (self.dir / "demo").mkdir(exist_ok=True)
+        name = f"demo/{name}"
+        (self.dir / name).write_bytes(data if isinstance(data, bytes) else data.encode(**TEXT))
         return name
 
     def frames(self, label: str, images: dict[str, np.ndarray]) -> None:

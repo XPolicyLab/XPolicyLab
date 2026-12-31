@@ -6,12 +6,14 @@ The robot calls are answered by :class:`hexashell.robot.host.RobotHost`; the tas
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from ..robot.host import RobotHost, describe_verdict
 from ..runtime import card as cards
+from ..runtime import demo
 from ..runtime.session import Attach, Session
 from ..state import CAMERAS, Snapshot, parse_obs
 from .bridge import Bridge
@@ -77,6 +79,9 @@ class RoboDojoSession(Session):
 
     def card(self, settings) -> tuple[str, dict]:
         return cards.task_card(self.first)
+
+    def demo_video(self, settings) -> Path | None:
+        return demo.video_for(self.bench, settings.demo_tasks, self.info.get("task_name"))
 
     def start_pictures(self) -> list[tuple[str, np.ndarray]]:
         return [(cam, self.first.images[cam]) for cam in CAMERAS if cam in self.first.images]

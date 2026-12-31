@@ -46,6 +46,7 @@ class PolicyHost:
         self.last_obs: dict[str, Any] = {}
         self.episodes = 0
         self._check_robot()
+        self._check_demos()
 
     def _check_robot(self) -> None:
         action_type = self.cfg.get("action_type")
@@ -60,6 +61,14 @@ class PolicyHost:
         if list(dims["arm_dim"]) != ARM_DIM or list(dims["ee_dim"]) != EE_DIM:
             raise ValueError(f"HexaShell knows the two-arm ARX X5 (arm_dim {ARM_DIM}, ee_dim {EE_DIM}); "
                              f"{env_cfg_type} has arm_dim {dims['arm_dim']}, ee_dim {dims['ee_dim']}")
+
+    def _check_demos(self) -> None:
+        if self.debug:  # starts no agent
+            return
+        from ..runtime import demo
+        from ..runtime.episode import Settings
+
+        demo.check("robodojo", Settings.from_config(self.cfg).demo_tasks)
 
     # -- XPolicyLab calls ------------------------------------------------------------------------
     def reset(self) -> None:
@@ -76,7 +85,7 @@ class PolicyHost:
             return
         self.bridge.offer_obs(obs)
         if self.thread is None:
-            # the run's task and seed (policy server arguments), for the record's name only
+            # the run's task and seed (policy server arguments), for the record's name and the demonstration's video
             info = {key: self.cfg[arg] for key, arg in (("task_name", "task_name"), ("eval_seed", "seed"))
                     if self.cfg.get(arg) is not None}
             self.episodes += 1

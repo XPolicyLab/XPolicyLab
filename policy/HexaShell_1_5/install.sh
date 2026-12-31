@@ -1,6 +1,7 @@
 #!/bin/bash
 # HexaShell-1.5 policy environment: Python 3.11 with requirements.txt (policy server), torch 2.7 and SAM3
-# (segmentation service), and the SAM3 checkpoint. Settings come from config.env next to this file.
+# (segmentation service), the SAM3 checkpoint, and the official demonstration videos of deploy.yml's demo_tasks.
+# Settings come from config.env next to this file.
 #   bash install.sh               # conda environment $POLICY_CONDA_ENV (default hexashell)
 #   bash install.sh /path/to/venv # or a venv at this path (created with python3.11 when missing)
 set -euo pipefail
@@ -51,4 +52,6 @@ shutil.copyfile(hf_hub_download("facebook/sam3", "sam3.pt"), sys.argv[1])
 EOF
 fi
 echo "[INSTALL] SAM3 checkpoint: ${ckpt}"
+# one official demonstration per task of demo_tasks, from RoboDojo-Benchmark/RoboDojo (not gated)
+(cd "${SCRIPT_DIR}" && "${py}" -m hexashell.runtime.demo fetch)
 echo "[INSTALL] done; pass $([[ -n "${venv}" ]] && echo "${venv}" || echo "${env_name}") as <policy_env> to eval.sh"
