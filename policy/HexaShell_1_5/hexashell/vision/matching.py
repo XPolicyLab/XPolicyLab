@@ -5,7 +5,9 @@ to the table.  In another camera the same object's outline must fall inside the 
 cone, and its own cone must in turn hold the first outline's rays.  Candidate outlines come from
 SAM3: the same words, when the object was found by words, and clicks at points of the first
 outline's middle ray a few heights above the table (whatever the object's height, one of them is
-in or near it).  Each candidate is scored by how well the two cones explain each other.  Colour
+in or near it).  Each candidate is scored by how well the two cones explain each other.  A patch of
+table or one face of the object may fit as well as the object, so SAM3's own score of a clicked
+outline counts too: the lowest are not used, and the whole object goes before its parts.  Colour
 settles near ties, and of two candidates that still tie the one nearer the first camera wins: the
 first camera sees the front one.
 """
@@ -48,10 +50,19 @@ BEHIND = 0.01
 #: and the agreement it loses per unit beyond that.
 COLOUR_FREE = 15.0
 COLOUR_COST = 0.005
+#: A clicked outline SAM3 scores below this is not used, and the agreement one loses per unit its score is below
+#: 1.  (On 192 picture pairs of LIBERO-Pro 2.0's training scenes, 879 objects in both pictures: of the clicked
+#: outlines that fit, 85-94% of those scored under 0.05 show something else, 45% at 0.1-0.2, and 95% of those
+#: scored over 0.9 the object.  Another object, a patch or a part was taken for it in 6.9% without the two, 3.1%
+#: with them.  The scores of words are lower for right outlines as well, so they are left alone.)
+CLICK_MIN_SCORE = 0.15
+SCORE_COST = 0.2
 #: Clicks closer than this (|dx| + |dy| pixels) to one already tried are skipped.
 CLICK_SPACING = 6
 #: Two outlines overlapping more than this (intersection over union) are one.
 SAME_IOU = 0.85
+#: ``Candidate.how`` of the outlines found by words (the others by clicks).
+WORDS = "words"
 
 
 def iou(a: np.ndarray, b: np.ndarray) -> float:
@@ -126,7 +137,7 @@ class Candidate:
     cam: str
     mask: np.ndarray
     score: float  # SAM3's
-    how: str  # 'words' or 'click (x, y)'
+    how: str  # WORDS or 'click (x, y)'
     inside: float = 0.0  # share of its rays through the first outline's cone (of those the first camera judges)
     seen: float = 0.0  # share of its rays the first camera can judge
     cover: float = 0.0  # share of the first outline's rays through its cone (of those it can judge)
@@ -141,7 +152,8 @@ class Candidate:
     @property
     def rank(self) -> float:
         gap = self.colour_gap if math.isfinite(self.colour_gap) else 0.0
-        return self.fit - COLOUR_COST * max(0.0, gap - COLOUR_FREE)
+        doubt = 0.0 if self.how == WORDS else 1.0 - self.score
+        return self.fit - COLOUR_COST * max(0.0, gap - COLOUR_FREE) - SCORE_COST * doubt
 
     @property
     def usable(self) -> bool:
@@ -149,7 +161,7 @@ class Candidate:
 
     def describe(self) -> str:
         return (f"{self.cam} {self.how}: inside {self.inside:.2f} (seen {self.seen:.2f}) cover {self.cover:.2f} "
-                f"colour {self.colour_gap:.0f} depth {self.depth:.3f}")
+                f"colour {self.colour_gap:.0f} depth {self.depth:.3f} score {self.score:.2f}")
 
 
 def choose(found: list[Candidate]) -> Candidate | None:
@@ -188,6 +200,8 @@ class Matcher:
     def _consider(self, view, segments, how: str, found: list[Candidate]) -> None:
         blind = view.blind
         for seg in segments:
+            if how != WORDS and seg.score < CLICK_MIN_SCORE:
+                continue
             m = parts(seg.mask)
             area = int(np.count_nonzero(m))
             if area < MIN_PIXELS or area > MAX_PICTURE_SHARE * m.size:
@@ -212,7 +226,7 @@ class Matcher:
         if self.text:
             segments = text_found if text_found is not None else self.segment(
                 view, text=self.text, min_score=self.text_min_score, max_masks=8)
-            self._consider(view, segments, "words", found)
+            self._consider(view, segments, WORDS, found)
         clicked: list[tuple[float, float]] = []
         for point in list(clicks) + list(self.seeds):
             if any(c.usable and c.fit >= GOOD for c in found):

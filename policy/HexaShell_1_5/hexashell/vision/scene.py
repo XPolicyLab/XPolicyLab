@@ -60,8 +60,12 @@ ROBOT_SCORE = 0.5
 # An object clicked at a pixel the robot covers (spots.ON_ROBOT_PATCH: the pixel, or more than half of the
 # 5 x 5 pixels around it, in the robot's outline drawn without a margin) and not measured is reported as
 # covered by that arm.
-#: With three views, one whose outline the shape explains less than this is left out; with two, flagged.
+#: With three views, one whose outline the shape explains less than this is left out; with two, warned of.
 DISAGREE = 0.75
+#: A Thing whose shape explains less than this of one of its outlines is not relied on for how far down it reaches in
+#: a hand (robot/host.py).  (795 objects of LIBERO-Pro 2.0's training
+#: scenes measured from two pictures: 17% explain less, and 67% of those are over 10 mm off; of the others, 13%.)
+DOUBTFUL = 0.9
 #: A measured object whose outline overlaps a remembered one's place this much (and has its colour) is it.
 SAME_THING_IOU = 0.5
 SAME_THING_COLOUR = 25.0
@@ -409,7 +413,8 @@ class Scene:
             start = self._target(target, allowed)
             thing = start if isinstance(start, Thing) else self._measure(start, allowed)[0]
         self.log({"kind": "measure", "target": _describe(target), "id": thing.id, "found": thing.found,
-                  "views": thing.views, "center": thing.center_xyz, "size": thing.size, "warning": thing.warning,
+                  "views": thing.views, "agree": thing.agree, "center": thing.center_xyz, "size": thing.size,
+                  "warning": thing.warning,
                   "s": round(time.monotonic() - t0, 3)})
         return thing
 
@@ -673,6 +678,7 @@ class Scene:
         on, on_z, held_by = self._support(shape, thing_id)
         warnings = []
         hull_notes = [n for n in shape.notes if not n.startswith(("seen by one camera", "seen only from above"))]
+        agree = None
         if shape.single:
             cam = shape.views[0]
             above = any(n.startswith("seen only from above") for n in shape.notes)
@@ -688,9 +694,9 @@ class Scene:
             else:
                 warnings.append(f"1 view ({cam}): height guessed")
         else:
-            worst = min(shape.explained.get(c, 0.0) for c in shape.views)
-            if worst < DISAGREE:
-                warnings.append(f"the cameras agree only roughly ({100 * worst:.0f}% of an outline explained)")
+            agree = round(shape.least, 3)
+            if agree < DISAGREE:
+                warnings.append(f"the cameras agree only roughly ({100 * agree:.0f}% of an outline explained)")
         if held_by is not None:
             warnings.insert(0, f"held by {held_by}: the fingers hide part of it")
         else:
@@ -708,7 +714,7 @@ class Scene:
         if not remember:
             return Thing(id=thing_id, label=target.label, found=True, center_xyz=center, top=top, size=size,
                          grip_yaw=None if shape.round else round(float(shape.grip_yaw), 1), on=on, on_z=on_z,
-                         views=list(shape.views), err_mm=_round_err(shape.err_mm), warning=warning, masks=masks,
+                         views=list(shape.views), agree=agree, err_mm=_round_err(shape.err_mm), warning=warning, masks=masks,
                          seq=snap.seq, round=shape.round, notes=notes, step=snap.step)
         if thing_id == 0:
             thing_id = self.next_thing
@@ -718,7 +724,7 @@ class Scene:
             label = rec.thing.label  # keep the words over a pixel label
         thing = Thing(id=thing_id, label=label, found=True, center_xyz=center, top=top, size=size,
                       grip_yaw=None if shape.round else round(float(shape.grip_yaw), 1), on=on, on_z=on_z,
-                      views=list(shape.views), err_mm=_round_err(shape.err_mm), warning=warning, masks=masks,
+                      views=list(shape.views), agree=agree, err_mm=_round_err(shape.err_mm), warning=warning, masks=masks,
                       seq=snap.seq, round=shape.round, notes=notes, step=snap.step)
         bottom = float(shape.bottom)
         if not shape.single:

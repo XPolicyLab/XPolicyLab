@@ -39,10 +39,10 @@ class Robot:
         straight to the pose, the grasp point on a curve) or 'auto' (the line; where there is none,
         the swing, and a note says so).
 
-        Returns a Move (.ok, .reached, .blocked, .lag_mm, .dropped, .at, .angles, .steps).  A pose out
-        of reach, or without a way to it that is clear of the table, raises NotExecuted, and nothing
-        moves.  Objects and the other arm are not checked.  A motion that starts runs to its end, also
-        when the arm meets something on the way, and raises nothing: read .ok.
+        Returns a Move (.ok, .reached, .blocked, .lag_mm, .dropped, .at, .angles, .lowest, .steps).  A
+        pose out of reach, or without a way to it that is clear of the table, raises NotExecuted, and
+        nothing moves.  Objects and the other arm are not checked.  A motion that starts runs to its
+        end, also when the arm meets something on the way, and raises nothing: read .ok.
 
         dry_run=True only checks (no motion, no steps) and reports an unreachable pose instead of
         raising.  dry_run may also be the result of an earlier dry run (this or gripper's): the check
@@ -55,10 +55,11 @@ class Robot:
     def gripper(self, arm, opening, dry_run=False):
         """Open or close a gripper: 'open', 'close' or 0..1 (1 = fully open, ~8.9 cm gap).
         Returns a Grip (.opening, .width_m, .holding: True when the fingers stopped on something,
-        False when open or closed fully, None when told to close they stayed about fully open).  Closing keeps squeezing until
-        changed.  dry_run=True, or an earlier dry run to go on from, only plans it (nothing moves, no
-        steps): a planned close is supposed to catch what is between the fingers, and the dry runs that
-        go on from it carry it."""
+        False when open or closed fully, None when told to close they stayed about fully open; .tips:
+        closed fully, what the wrist picture shows between the fingertips).  Closing keeps squeezing
+        until changed.  dry_run=True, or an earlier dry run to go on from, only plans it (nothing moves,
+        no steps): a planned close is supposed to catch what is between the fingers, and the dry runs
+        that go on from it carry it."""
         return self._call("gripper", (arm, opening), {"dry_run": dry_run} if dry_run else {})
 
     def home(self, arm="both"):
@@ -70,6 +71,15 @@ class Robot:
     def wait(self, n):
         """Hold everything still for n steps (one step = 0.04 s of simulated time), n <= 200."""
         return self._call("wait", (n,), {})
+
+    def reach(self, arm, xyz, *, pitch=None, yaw=None, roll=None):
+        """Which angles ``arm`` reaches the point ``xyz`` with: for each pitch from 90 (straight down) to 0
+        (level), the yaws, tried every 15 degrees, at roll 0 (or ``roll``); ``pitch`` or ``yaw`` given: only
+        that one.  With both given: the heights it reaches with them over that x, y, to the mm.  The end pose
+        only: the way there is not checked (goto(..., dry_run=True) does).  Nothing moves, no steps.  Returns
+        a Reach (.ok: it reaches xyz itself; .reaches: every (pitch, yaw, roll) that does; .steepest;
+        .heights: (lowest, highest) of each range)."""
+        return self._call("reach", (arm, xyz), dict(pitch=pitch, yaw=yaw, roll=roll))
 
     # -- perception (free: no steps) -------------------------------------------------------------
     def find(self, cam="head", text=None, *, at=None, points=None, labels=None, box=None):
@@ -147,5 +157,5 @@ class Robot:
         return self._call("things", (), {})
 
     def __repr__(self) -> str:
-        return ("robot: goto, gripper, home, wait | find, measure, to_world, to_pixel | "
+        return ("robot: goto, gripper, home, wait, reach | find, measure, to_world, to_pixel | "
                 "task, state, image, look, camera, things")

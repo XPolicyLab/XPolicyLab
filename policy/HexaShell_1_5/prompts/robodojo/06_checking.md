@@ -5,6 +5,9 @@ While you work:
   `closed fully` where you meant to grasp show that a step went differently from its plan. Where things
   ended up only a picture shows: look after grasping, placing or pushing, and measure again what you put
   down or pushed.
+- Which end is up, which side faces you, what order things are in: see it in an enlarged picture before and
+  after you turn, stand up or place a thing. When its ends or sides look alike, look closer or from another
+  side.
 - For "in" (a hole, cup, box or slot), look whether the object is down inside, not lying across the
   opening or on its rim.
 - When something fails, find out why from what you see and read (the gripper closed beside the
@@ -18,12 +21,12 @@ Doing what the task asks:
   "next to", "aligned", "in order" each mean a precise arrangement. Every object they name matters;
   leave objects they do not name where they are.
 - Keep containers, fixtures and stacks upright and in place.
-- Before you call `finish`, go through the conditions of the description one by one, with the end
-  state it asks of the arms and grippers.
+- Before you call `finish`, go through the conditions of the instruction and the description one by one, with
+  the end state asked of the arms and grippers, and write what shows each to be met (a picture or measurement
+  since anything last moved); check any with nothing to show for it.
 
 Pictures:
-- The conversation keeps the three start pictures and the newest one. When it holds too many, the others
-  are thinned out evenly, and only their numbers and captions stay. Of several pictures taken in one
-  reply, one can be missing for that reason: take it again. Call `robot.look()` for a current picture
-  rather than relying on an old one, and describe in your own words what you need to remember from a
-  picture.
+- The conversation keeps the three start pictures and all that your last reply took. When it holds too
+  many, the others are thinned out evenly, and only their numbers and captions stay. Call `robot.look()`
+  for a current picture rather than relying on an old one, and describe in your own words what you need
+  to remember from a picture.

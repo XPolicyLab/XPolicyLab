@@ -56,6 +56,13 @@ class Move:
     after: bool = False
     #: Carry dry runs only. World unit vector at the close that would point down here without slip.
     down_at_grasp: tuple[float, float, float] | None = None
+    #: the height of the lowest point of the hand and what it holds - there, or for a dry run at the pose it
+    #: checks - and what that point belongs to (None: the hand's shape is not known)
+    lowest: float | None = None
+    lowest_part: str = ""
+    #: for a gripper that ends closed fully, what its wrist picture shows between the fingertips: "empty", "something"
+    #: or "unclear" (vision/fingertips.py); None: not closed fully, or not looked at (the setting fingertips)
+    tips: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -66,14 +73,17 @@ class Move:
         pose = f"{_xyz(self.at)} pitch {_deg(p)} yaw {_deg(y)} roll {_deg(r)}"
         tp, ty, tr = self.target_angles
         goal = f"{_xyz(self.target)} pitch {_deg(tp)} yaw {_deg(ty)} roll {_deg(tr)}"
-        left = "" if self.steps_used is None else f"  [{self.steps_used} steps used]"
+        low = f"  lowest z {self.lowest:.3f} ({self.lowest_part})" if self.lowest is not None else ""
+        left = low + ("" if self.steps_used is None else f"  [{self.steps_used} steps used]")
         if self.held_m is not None:
             left = f"  holding ~{100 * self.held_m:.1f} cm" + left
+        elif self.tips == "something":
+            left = "  holding something thin" + left
         if self.dry_run:
             head = f"Move {self.arm} (dry run{', continued' if self.after else ''}): " + (
                 f"reachable, {self.steps} steps by {self.path}" if self.reached else "NOT reachable"
             )
-            lines = [head + f"  target {goal}"]
+            lines = [head + f"  target {goal}{low}"]
             if self.down_at_grasp is not None and round(self.down_at_grasp[2], 2) != -1:
                 lines.append(f"  with a rigid grip, the direction {_xyz(self.down_at_grasp)} in world xyz"
                              " at the close points DOWN here")
@@ -95,6 +105,60 @@ class Move:
 
 
 @dataclass
+class Reach:
+    """robot.reach: the angles an arm reaches a point with, or - pitch and yaw given - the heights it reaches
+    with them over that x, y.  ``.ok``: it reaches the point itself; ``.reaches``: every (pitch, yaw, roll) tried
+    that does; ``.steepest``: the one of them that points most steeply down (None: none)."""
+    arm: str
+    xyz: tuple[float, float, float]
+    roll: float
+    rows: list[tuple[float, list[float], list[float]]]  # per pitch tried: (pitch, the yaws tried, those reached)
+    heights: list[tuple[float, float]] | None = None  # (lowest, highest) of each range of z reached
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def reaches(self) -> list[tuple[float, float, float]]:
+        return [(pitch, yaw, self.roll) for pitch, _, reached in self.rows for yaw in reached]
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.reaches)
+
+    @property
+    def steepest(self) -> tuple[float, float, float] | None:
+        return max(self.reaches, key=lambda a: (a[0], -abs(a[1])), default=None)
+
+    def __repr__(self) -> str:
+        head = f"Reach {self.arm} {_xyz(self.xyz)}"
+        if self.heights is not None:
+            pitch, yaws, _ = self.rows[0]
+            spans = ", ".join(f"{lo:.3f}" if lo == hi else f"{lo:.3f} to {hi:.3f}" for lo, hi in self.heights)
+            lines = [f"{head} pitch {_deg(pitch)} yaw {_deg(yaws[0])} roll {_deg(self.roll)}: "
+                     f"{'reachable' if self.ok else 'NOT reachable'}; at this x, y with these angles: z {spans or 'nowhere'}"]
+        else:
+            lines = [f"{head} at roll {_deg(self.roll)}:"]
+            for pitch, tried, reached in self.rows:
+                lines.append(f"  pitch {_deg(pitch)}: " + (f"yaw {_runs(tried, reached)}" if reached else "none"))
+        return "\n".join(lines + [f"  note: {n}" for n in self.notes])
+
+    __str__ = __repr__
+
+
+def _runs(tried: list[float], reached: list[float]) -> str:
+    """Those of the values tried that were reached, neighbours as one range: '-45 to 30, 75' ('any': all of several)."""
+    if len(reached) == len(tried) > 1:
+        return "any"
+    out, run = [], []
+    for value in [*tried, None]:
+        if value is not None and value in reached:
+            run.append(value)
+        elif run:
+            out.append(_deg(run[0]) if len(run) == 1 else f"{_deg(run[0])} to {_deg(run[-1])}")
+            run = []
+    return ", ".join(out)
+
+
+@dataclass
 class Grip:
     arm: str
     opening: float
@@ -104,6 +168,7 @@ class Grip:
     goal: float = 1.0
     steps_used: int | None = None
     notes: list[str] = field(default_factory=list)
+    tips: str | None = None  # as Move.tips
 
     def __repr__(self) -> str:
         left = "" if self.steps_used is None else f"  [{self.steps_used} steps used]"
@@ -112,6 +177,10 @@ class Grip:
                 state = f"closed on something ~{100 * self.width_m:.1f} cm wide (holding)"
             elif self.holding is None:
                 state = f"the fingers did not close (still ~{100 * self.width_m:.1f} cm apart)"
+            elif self.tips == "something":
+                state = "closed fully on something thin (seen between the fingertips in its wrist picture)"
+            elif self.tips == "empty":
+                state = "closed fully, empty (nothing between the fingertips in its wrist picture)"
             else:
                 state = "closed fully (nothing between the pads, or something as thin as cloth or paper)"
         else:
@@ -246,7 +315,8 @@ class Thing:
     on: str = "table"  # what it rests on: "table", "Thing#2", "held by left", "something at z 0.812"
     on_z: float | None = None
     views: list[str] = field(default_factory=list)
-    err_mm: float | None = None
+    agree: float | None = None  # two views or more: the share of the outlines (of the worst one) the size and place explain
+    err_mm: float | None = None  # one view: how far the centre may be off through the guessed height
     warning: str | None = None
     why_missing: str | None = None
     candidates: list[str] = field(default_factory=list)
@@ -286,10 +356,11 @@ class Thing:
             else f"{self.on} (z {self.on_z:.3f})"
         shape = " round" if self.round else ""
         yaw = "any" if self.grip_yaw is None else f"{self.grip_yaw:.0f}°"
-        err = f" ±{self.err_mm:.0f}mm" if self.err_mm is not None else ""
+        sure = f" agree {100 * self.agree:.0f}%" if self.agree is not None \
+            else f" ±{self.err_mm:.0f}mm" if self.err_mm is not None else ""
         lines = [f"{head}  center {_xyz(self.center_xyz)}  top {self.top:.3f}  size {size}{shape}  "
                  f"grip_yaw {yaw}  on {on}  {len(self.views)} view{'s' if len(self.views) != 1 else ''}"
-                 f" ({', '.join(self.views)}){err}"]
+                 f" ({', '.join(self.views)}){sure}"]
         lines += [f"  note: {n}" for n in self.notes]
         return "\n".join(lines)
 

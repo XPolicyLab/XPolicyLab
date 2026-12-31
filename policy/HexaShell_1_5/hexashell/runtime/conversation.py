@@ -6,7 +6,9 @@ them), each after a short caption so the model knows what it is looking at.  The
 pictures are pinned; when the live ones pass ``images_max`` or their data URIs pass ``bytes_max``
 (counted as sent: base64 is 4/3 of the JPEG), sample the unpinned pictures at equal intervals in order,
 keeping the latest, down to ``images_low`` and 70% of ``bytes_max``.
-Replace the others with placeholders.  Set ``images_max=0`` to disable both limits.
+Replace the others with placeholders.  Set ``images_max=0`` to disable both limits.  The newest message's
+pictures, which no request has carried yet, stay together as the last entry of that order (unless they
+alone would pass a limit), so that the model sees every picture it asked for at least once.
 
 Claude's thinking blocks (kept in a reply's ``_blocks``) are bound to everything before them, and
 the API refuses one sent back after an earlier message changed.  So when pictures are dropped, the
@@ -37,6 +39,11 @@ def _jpeg(pixels: bytes, shape: tuple, quality: int) -> bytes:
 
 def _url(data: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
+
+
+def sampled(entries: list[list[int]], slots: int) -> list[int]:
+    """The pictures of the last entry of each of ``slots`` equal parts of ``entries``."""
+    return [n for i in range(1, slots + 1) for n in entries[(i * len(entries) - 1) // slots]]
 
 
 @dataclass
@@ -120,6 +127,13 @@ class Conversation:
         """(pictures, bytes of their data URIs) still in the conversation."""
         return len(self._live), sum(self.pictures[n].wire_size for n in self._live)
 
+    def _newest(self) -> list[int]:
+        """The pictures of the latest message that has any."""
+        for message in reversed(self.messages):
+            if isinstance(message.get("content"), list):
+                return [p["_picture"] for p in message["content"] if "_picture" in p]
+        return []
+
     def trim(self) -> list[int]:
         """Sample the live window in order and return the numbers replaced by placeholders."""
         if self.images_max == 0:
@@ -127,20 +141,26 @@ class Conversation:
         count, size = self.live_counts()
         if count <= self.images_max and size <= self.bytes_max:
             return []
-        low_bytes = int(0.7 * self.bytes_max)
         candidates = [n for n in self._live if not self.pictures[n].pinned]
         pinned = count - len(candidates)
-        budget = low_bytes - sum(self.pictures[n].wire_size for n in self._live if self.pictures[n].pinned)
-        # Take the last image of each equal part of the live history. The latest observation
+
+        def size_of(numbers) -> int:
+            return sum(self.pictures[n].wire_size for n in numbers)
+
+        fixed = size - size_of(candidates)
+        # The newest message's pictures stay together, whatever that leaves for the ones before them; when
+        # they alone would pass a limit, they are sampled one by one like the others.
+        new = [n for n in self._newest() if n in candidates]
+        whole = bool(new) and pinned + len(new) <= self.images_max and fixed + size_of(new) <= self.bytes_max
+        if not whole:
+            new = candidates[-1:]
+        entries = [[n] for n in candidates if n not in new] + [new]
+        # Take the last entry of each equal part of the live history. The latest observation
         # survives even with a single slot. If a byte limit binds, resample with fewer slots.
-        slots = max(0, min(self.images_low - pinned, len(candidates)))
-        while slots:
-            keep = {candidates[(i * len(candidates) - 1) // slots] for i in range(1, slots + 1)}
-            if sum(self.pictures[n].wire_size for n in keep) <= budget:
-                break
+        slots = min(max(int(whole), self.images_low - pinned - len(new) + 1), len(entries))
+        while slots > whole and fixed + size_of(sampled(entries, slots)) > int(0.7 * self.bytes_max):
             slots -= 1
-        else:
-            keep = set()
+        keep = set(sampled(entries, slots))
         drop = [n for n in candidates if n not in keep]
         if drop:
             gone = set(drop)

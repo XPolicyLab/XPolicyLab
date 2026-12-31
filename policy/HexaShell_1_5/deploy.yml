@@ -76,6 +76,9 @@ cell_total_s: 1800
 # -- the robot API ------------------------------------------------------------------------------
 # a Move that ends holding something, and robot.state(), say how wide the hand holds (the gap between the pads)
 held_width: true
+# a gripper that reads closed fully is looked at in its wrist picture: empty, something thin between the
+# fingertips, or unclear (hexashell/vision/fingertips.py)
+fingertips: true
 
 # -- perception ---------------------------------------------------------------------------------
 # the local SAM3 service (services/sam3_server.py); setup_eval_policy_server.sh starts it when nothing

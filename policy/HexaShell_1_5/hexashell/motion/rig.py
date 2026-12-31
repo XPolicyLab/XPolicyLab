@@ -60,6 +60,8 @@ class Rig:
     #: simulated seconds one step of ``wait`` holds still
     step_s: float
     arms: tuple = ("left", "right")
+    #: the meshes of the arm and hand (see motion/hand.py), to say how low the hand comes (None: not known)
+    hand_model: Path | None = None
 
     def on_table(self, z: float, x: tuple | None = None, y: tuple | None = None) -> "Rig":
         """The same rig with the table top at height ``z`` (and, given, another extent)."""
@@ -86,4 +88,5 @@ ROBODOJO = Rig(
                          leads=True, open_gap_m=W.OPEN_GAP),
     step_s=W.SECONDS_PER_ACTION,
     arms=W.ARMS,
+    hand_model=ASSETS / "robot_model.npz",
 )

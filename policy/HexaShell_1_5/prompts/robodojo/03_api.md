@@ -39,18 +39,20 @@ Reading - no steps used:
 | `robot.image(cam)` | the current picture as an RGB numpy array (480, 640, 3) |
 | `robot.camera(cam)` | a camera's focal length, centre and pose now |
 | `robot.things` | every object measured so far (the latest measurement of each) |
+| `robot.reach(arm, xyz, pitch=, yaw=)` | the angles that reach a point (per pitch the yaws, at roll 0) or, with `pitch` and `yaw` both given, the heights over that x, y; the end pose only, not the way there. `.ok`, `.reaches` ([(pitch, yaw, roll)]), `.steepest`, `.heights` ([(lowest, highest)]) |
 
 Results print as one line or a few; `BLOCKED`, `short of target`, `⚠` and the notes below the line mark
 what is out of the ordinary. Their fields can be used in code:
 
 ```
-Move left: at (0.112, -0.083, 0.861) pitch 90 yaw 12 roll 0  ±1 mm 0°  14 steps (line)  [14 steps used]
+Move left: at (0.112, -0.083, 0.861) pitch 90 yaw 12 roll 0  ±1 mm 0°  14 steps (line)  lowest z 0.848 (fingers)  [14 steps used]
 ```
 `.ok` (reached, not blocked, not dropped), `.reached` (within 1 cm and 5° of the target; `±1 mm 0°` is
 what was left to it), `.blocked`, `.lag_mm` (how far the grasp point ended behind its command),
 `.dropped` (what the gripper had caught is gone: it closed fully, on this motion or before it; `Homing`
 has it too), `.at`, `.angles`, `.steps`, `.held_m` (the width between the pads while they hold
-something, printed as `holding ~3.4 cm`; else None). A pose out of reach, or without a way to it that is clear of
+something, printed as `holding ~3.4 cm`; else None), `.lowest` (how low the hand, and the measured Thing it
+holds, come there), `.tips` (as for a Grip). A pose out of reach, or without a way to it that is clear of
 the table, raises `NotExecuted` (`Move left: NOT executed` with the reason and, for a pose out of reach,
 any reachable ones near it: `reachable instead: ...`): nothing moved, and the rest of the cell does not
 run (another `python` call in the same reply does). A motion that starts runs to its end, also when the
@@ -67,20 +69,25 @@ then `m = robot.goto('left', place, **place_angles, dry_run=c)`. A reachable car
 assuming a rigid grip (None without a carry). For two points A and B on the object at the close,
 `np.dot(np.subtract(B, A), m.down_at_grasp)` is how far B will be BELOW A in metres (negative
 means above). A real motion invalidates earlier dry runs.
+Where a joint swing takes clearly fewer steps than the straight line, an empty hand's dry run says how many, and
+how far its curve leaves the line; objects there are not looked at.
 
 ```
 Grip right: closed on something ~3.4 cm wide (holding)  6 steps  [20 steps used]
 ```
 `.holding` (True: the fingers stopped on something; False: open, or closed fully; None: told to
-close, they stayed about fully open), `.width_m` (between the pads), `.opening`.
+close, they stayed about fully open), `.width_m` (between the pads), `.opening`, `.tips` (closed fully: what
+the wrist picture shows between the fingertips - 'something' thin, 'empty' or 'unclear'). A Move says `holding
+something thin` for the first, and `.dropped` is set when that is gone later.
 
 ```
-Thing#3 'red cup'  center (0.112, -0.083, 0.801)  top 0.836  size 0.071×0.069×0.071 round  grip_yaw any  on table  2 views (head, left_wrist) ±3mm
+Thing#3 'red cup'  center (0.112, -0.083, 0.801)  top 0.836  size 0.071×0.069×0.071 round  grip_yaw any  on table  2 views (head, left_wrist) agree 97%
 ```
 `.center` (x, y, z: the middle of the object), `.top`, `.size` (length, width, height), `.grip_yaw`
 (the yaw that closes down-pointing fingers across its narrow side; None when round: any yaw), `.on` and
-`.on_z` (what it stands on, and that surface's height), `.views`, `.err_mm`, `.masks` (by camera),
-`.found`, `.warning`. A warning comes first when there is one (`⚠ 1 view (head): height guessed`). When
+`.on_z` (what it stands on, and that surface's height), `.views`, `.agree` (two views or more: the share of
+their outlines that this place and size explain), `.err_mm` (one view: how far off the guessed height may put it),
+`.masks` (by camera), `.found`, `.warning`. A warning comes first when there is one (`⚠ 1 view (head): height guessed`). When
 the object is not found it prints `NOT FOUND` with the reason and the candidates, and `.center` raises
 NotFound.
 

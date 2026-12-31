@@ -15,7 +15,7 @@ import numpy as np
 
 from ..errors import Refused
 from ..kernel.host import CallFailed, Stop
-from ..motion.driver import Driver, EpisodeOver, MotionError, display_angles
+from ..motion.driver import Driver, EpisodeOver, MotionError, Solid, display_angles
 from ..motion.chain import slide
 from ..motion.rig import ROBODOJO, Rig
 from ..state import CAMERAS, Snapshot, parse_obs
@@ -23,11 +23,14 @@ from ..xpl.bridge import Bridge
 from . import results as R
 from ..vision import overlay
 from ..vision.cameras import cameras_for, check_cam
+from ..vision.fingertips import Watch, read as read_tips
 
-PUBLIC = ("goto", "gripper", "home", "wait", "find", "measure", "to_world", "to_pixel", "task", "state",
-          "image", "look", "camera", "things")
+PUBLIC = ("goto", "gripper", "home", "wait", "reach", "find", "measure", "to_world", "to_pixel", "task",
+          "state", "image", "look", "camera", "things")
 #: The calls that may close a hand on something or let go of it (see RobotHost._carry).
 MOTIONS = ("goto", "gripper", "home", "wait")
+#: The height of a Thing measured from one picture is a guess when its centre may be off by more than this (mm).
+ROUGH_MM = 10.0
 
 
 def describe_verdict(verdict: dict | None) -> str:
@@ -42,10 +45,14 @@ class RobotHost:
                  log: Callable[[dict], None] | None = None,
                  attach: Callable[[str, np.ndarray, str], None] | None = None,
                  on_step: Callable[[int, dict, dict], None] | None = None, rig: Rig = ROBODOJO,
-                 held_width: bool = False):
+                 held_width: bool = False, fingertips: bool = False):
         self.bridge = bridge
         #: the width a hand holds in Move and state() results (Move.held_m, ArmStatus.width_m)
         self.held_width = held_width
+        #: look in the wrist picture whether a gripper that reads closed fully holds something thin (Move.tips,
+        #: Grip.tips); off by default
+        self.fingertips = fingertips
+        self.tips = {arm: Watch() for arm in rig.arms}
         self.snap = first
         #: per camera, the snapshot of the latest picture the model has seen (the start pictures, then
         #: robot.look's from earlier turns): to_world checks picked pixels against it
@@ -154,11 +161,17 @@ class RobotHost:
         move = self.driver.goto(arm, **spec)
         if self.held_width:
             self._receipt(move)
+        if self.fingertips:
+            self._look_at_tips(move)
         if not move.moved:
             # a request that cannot be carried out: an error, as for any other bad argument, so that the
             # motions after it in the cell do not run from the wrong place
             raise CallFailed("NotExecuted", str(move))
         return move
+
+    def _reach(self, arm, xyz, *, pitch=None, yaw=None, roll=None):
+        return self.driver.reach(arm, point_of(xyz), pitch=_num(pitch, "pitch"), yaw=_num(yaw, "yaw"),
+                                 roll=_num(roll, "roll"))
 
     def _receipt(self, move: R.Move) -> None:
         """held_width: the width the hand holds at the end of a move that ran (the gap between the pads)."""
@@ -166,13 +179,45 @@ class RobotHost:
         if move.moved and d.carrying(move.arm):
             move.held_m = round(d.rig.gripper.gap(float(d.now.arms[move.arm].gripper), True), 4)
 
+    def _look_at_tips(self, done: R.Move | R.Grip | R.Homing, arm: str | None = None) -> None:
+        """fingertips: what the wrist picture shows between the fingertips of a gripper that ends closed fully, and
+        whether something thin it held is gone.  ``arm``: which one, for a Homing."""
+        arm, d = arm or done.arm, self.driver
+        if isinstance(done, R.Move) and not done.moved:
+            return
+        watch = self.tips[arm]
+        if not d.squeezing(arm) or d.now.arms[arm].gripper > d.rig.gripper.closed:
+            watch.reset()
+            d.maybe_thin[arm] = False
+            return
+        picture, cam = self.pictures_now().get(f"{arm}_wrist"), self.cameras_now().get(f"{arm}_wrist")
+        if picture is None or cam is None:
+            return
+        seen = read_tips(picture, cam, arm, self.snap.arms[arm])
+        said, gone = watch.take(seen, d.grasp_pose(arm)[:3, 3], closing=isinstance(done, R.Grip))
+        d.maybe_thin[arm] = watch.held is not False
+        self.log({"kind": "tips", "arm": arm, "seen": seen, "said": said, **({"gone": True} if gone else {})})
+        if not isinstance(done, R.Homing):
+            done.tips = said
+        if gone and not isinstance(done, R.Grip):
+            done.dropped = True
+            done.notes.insert(0, f"the {arm}_wrist picture shows nothing between the fingertips any more: what they held "
+                                 "has slipped out")
+
     def _gripper(self, arm, opening, dry_run=False):
         if dry_run:
-            return self.driver.chain_gripper(arm, opening, _after(dry_run))
-        return self.driver.gripper(arm, opening)
+            return self.driver.chain_gripper(arm, opening, _after(dry_run), things=self._solids())
+        grip = self.driver.gripper(arm, opening, things=self._solids())
+        if self.fingertips:
+            self._look_at_tips(grip)
+        return grip
 
     def _home(self, arm="both"):
-        return self.driver.home(arm)
+        done = self.driver.home(arm)
+        if self.fingertips:
+            for moved in done.arms:
+                self._look_at_tips(done, moved)
+        return done
 
     def _wait(self, n):
         try:
@@ -208,6 +253,27 @@ class RobotHost:
         if self.scene is None:
             return R.ThingList()
         return R.ThingList(self.scene.things())
+
+    def _solids(self) -> list[Solid]:
+        """The measured Things as upright boxes, for the driver to know which of them a close caught (not those
+        measured in a hand, which have moved with it)."""
+        if self.scene is None:
+            return []
+        from ..vision.scene import DOUBTFUL
+
+        solids = []
+        for t in self.scene.things():
+            if not t.found or t.center_xyz is None or t.size is None or t.top is None or t.on.startswith("held"):
+                continue
+            length, width, height = (float(v) for v in t.size)
+            ring = t.round or t.grip_yaw is None
+            solids.append(Solid(id=t.id, label=t.label, center=(float(t.center_xyz[0]), float(t.center_xyz[1])),
+                                half=(length / 2, (length if ring else width) / 2),
+                                heading=0.0 if t.grip_yaw is None else float(t.grip_yaw) - 90.0, round=ring,
+                                bottom=float(t.on_z) if t.on_z is not None else float(t.top) - height,
+                                top=float(t.top), views=len(t.views), step=t.step,
+                                rough=t.agree < DOUBTFUL if t.agree is not None else (t.err_mm or 0.0) > ROUGH_MM))
+        return solids
 
     # -- reading ---------------------------------------------------------------------------------
     def _task(self):
@@ -281,9 +347,10 @@ class RobotHost:
                                                                     else ""), notes=notes)
 
     def pictures_shown(self) -> None:
-        """The pictures robot.look took this turn have reached the model."""
+        """The pictures robot.look took this turn, and the turn's results, have reached the model."""
         self.shown.update(self.looked)
         self.looked = {}
+        self.driver.new_turn()
 
     def _outlines(self, masks, cam: str) -> list[tuple[np.ndarray, str]]:
         if masks is None:

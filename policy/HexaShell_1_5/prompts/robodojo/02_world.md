@@ -18,6 +18,9 @@ The grasp point and the gripper's angles:
 - Motions drive an arm's **grasp point**: the middle between the finger pads, 0.145 m beyond the
   wrist flange. The fingertips reach 1.3 cm beyond it, so pointing straight down the grasp point
   cannot go lower than about 1.5 cm above the table.
+- From about 5.5 cm behind the grasp point the hand is 17 cm wide (along the line the fingers close
+  on) and 6 cm thick, with its camera 7 cm out on the upper side: it needs that much room beside walls
+  and standing things. Results print how low it comes (`lowest z`).
 - Orientation is three angles. `pitch`: 0 points level, 90 straight down. `yaw`: the heading of
   the pointing direction, 0 away from the robot (+y), +90 towards the robot's left (-x). `roll`
   turns the fingers about the pointing direction, + clockwise seen from behind the hand: pointing
@@ -45,4 +48,5 @@ Reach, computed from the arm's kinematics, pointing away from the robot (the lef
 
 Across, pointing straight down at z 0.80, the right arm reaches x = -0.18 to 0.78 at y = -0.3, -0.10 to
 0.70 at y = -0.15 and 0.08 to 0.52 at y = 0.0.
-`robot.goto(..., dry_run=True)` says whether a pose is reachable without moving anything.
+`robot.reach(arm, xyz)` lists the angles that reach a point, and `robot.goto(..., dry_run=True)` says whether
+a pose and the way to it can be done; neither moves anything.

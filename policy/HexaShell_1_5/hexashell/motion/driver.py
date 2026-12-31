@@ -7,10 +7,10 @@ range per action, and reports the opening it applied (not the fingers' real posi
 
 A motion is planned in full before it starts.  A pose the arm cannot take exactly, or without a path to
 it that is clear of the table, is refused: nothing moves, and the result gives the reason and, for a pose
-out of reach, any reachable poses found near it.  Neither objects nor the other arm are looked at.  A
-planned motion runs to its end at one pace (:mod:`.ik`), whatever it meets.  Its result then states the
-readings: where the grasp point ended, how far behind its command, what the gripper reads.  What they
-mean for the task, and what to do next, is left to the model.
+out of reach, any reachable poses found near it.  ``reach`` lists the angles that reach a point.  Neither
+objects nor the other arm are looked at.  A planned motion runs to its end at one pace (:mod:`.ik`),
+whatever it meets.  Its result then states the readings: where the grasp point ended, how far behind its
+command, how low the hand came, what the gripper reads.  What they mean for the task, and what to do next, is left to the model.
 
 The rig (:mod:`.rig`; RoboDojo's by default) says where the arms stand, where the table is and how
 the gripper's reading relates to the fingers, so the same driver runs another table of X5 arms.
@@ -19,17 +19,18 @@ the gripper's reading relates to the fingers, so the same driver runs another ta
 from __future__ import annotations
 
 import math
-from dataclasses import replace
-from typing import Callable, Protocol
+from dataclasses import dataclass, replace
+from typing import Callable, Protocol, Sequence
 
 import numpy as np
 
 from ..geometry import angle_between, homogeneous, wrap_deg
-from ..robot.results import Grip, Homing, Move, PlannedGrip
+from ..robot.results import Grip, Homing, Move, PlannedGrip, Reach
 from ..state import ArmReading, Snapshot
 from ..world import ARMS, GRIPPER_EPS
 from . import ik
 from .chain import arm_chain, slide
+from .hand import Lowest, box_points, load_hand, put
 from .pose import angles_of, down_at_grasp, rotation_of
 from .rig import ROBODOJO, Rig
 
@@ -44,6 +45,9 @@ REACH_DEG = 5.0
 #: A move is reported as blocked when its grasp point ends farther than this behind its command (it only sets
 #: Move.blocked: nothing is stopped or changed by it).
 BLOCK_LAG_M = 0.005
+#: When no straight line leads to the solution chosen, another exact one that comes as near the target within this
+#: (angles counted as ik.ROT_LENGTH) is tried: the wrist at the other end of its range, say.
+AS_NEAR_M = 0.002
 #: Gripper: at most this many actions for one opening change.
 GRIP_ACTIONS = 12
 #: Pointing at least this steeply down, yaw and roll turn about nearly the same axis, so results print
@@ -52,6 +56,22 @@ FOLD_PITCH = 87.0
 #: Angles within this of those an arm holds name the orientation it holds (printouts round to whole
 #: degrees), so asking for them keeps that exact orientation.
 SAME_DEG = 0.5
+#: A dry run by a hand that holds nothing says what a joint swing would take when that is this many actions fewer than
+#: its straight line.
+SWING_SAVES = 3
+#: A pose whose lowest point (see Driver._lowest) would be more than this below the table top gets a note.
+UNDER_TABLE_M = 0.005
+#: Refused dry runs that still look for poses "reachable instead" in one turn: that takes most of a
+#: refusal's time, and a cell that tries one pose after another does not read it (Driver.reach answers
+#: such a search in one call).
+ADVISED_DRY_RUNS = 3
+#: Driver.reach tries the pitches REACH_PITCHES, and at each the yaws all round every REACH_YAW_DEG.  Heights it
+#: tries every REACH_RISE_MM, REACH_RISES times up from the lowest that clears the table and on for as long as they are
+#: reached, then finds where each range ends to the mm.
+REACH_PITCHES = (90.0, 75.0, 60.0, 45.0, 30.0, 15.0, 0.0)
+REACH_YAW_DEG = 15
+REACH_RISE_MM = 30
+REACH_RISES = 20
 #: Dry runs that go on from an earlier one (Driver.chain_goto, chain_gripper): the steps a planned gripper
 #: change is counted at (the full stroke at GRIPPER_EPS per action, and one more), and the reading a planned
 #: close that is supposed to catch something is given (any between the rig's closed and jammed readings).
@@ -78,6 +98,34 @@ class MotionError(Exception):
 
 class Link(Protocol):
     def act(self, action: dict) -> Snapshot: ...
+
+
+@dataclass(frozen=True)
+class Solid:
+    """A measured Thing as an upright box (a cylinder when round), to know which one a close caught."""
+
+    id: int
+    label: str
+    center: tuple[float, float]
+    half: tuple[float, float]  # half its length (long side) and width; a round one's radius twice
+    heading: float  # direction of the long side, degrees
+    round: bool
+    bottom: float
+    top: float
+    views: int
+    step: int | None = None  # the episode step it was measured at
+    rough: bool = False  # its height is guessed, or its outlines do not fit together: not to tell how far down it reaches
+
+    def holds(self, point, grow: float = 0.01) -> bool:
+        """``point`` is in it (grown by ``grow``)."""
+        d = np.asarray(point, float)[:2] - np.asarray(self.center, float)
+        if self.round:
+            over = np.linalg.norm(d) <= self.half[0] + grow
+        else:
+            h = math.radians(self.heading)
+            along, across = d @ np.array([math.cos(h), math.sin(h)]), d @ np.array([-math.sin(h), math.cos(h)])
+            over = abs(along) <= self.half[0] + grow and abs(across) <= self.half[1] + grow
+        return bool(over) and self.bottom - grow <= point[2] <= self.top + grow
 
 
 def parse_opening(opening) -> float:
@@ -131,6 +179,14 @@ class Driver:
         self.grip_low = {arm: float(first.arms[arm].gripper) for arm in arms}
         # per arm, the grasp pose and the step of the latest close that caught something
         self.caught: dict[str, tuple[np.ndarray, int | None] | None] = {arm: None for arm in arms}
+        # per arm, the label of the measured Thing it holds and that Thing's corners as the hand holds it (in the
+        # grasp frame, see motion/hand.py)
+        self.held_box: dict[str, tuple[str, np.ndarray] | None] = {arm: None for arm in arms}
+        # per arm, whether its fingers, closed fully, may have something thin between them (cloth, a coin), by
+        # what the wrist picture shows (see RobotHost._look_at_tips); False where nobody looks
+        self.maybe_thin = {arm: False for arm in arms}
+        # the dry runs refused with "reachable instead" in this turn (see ADVISED_DRY_RUNS)
+        self.advised = 0
         self.actions = 0
         self.log = log or (lambda event: None)
         #: where the last reachable dry run would leave its arm: (joints, rotation, angles asked, gripper
@@ -139,6 +195,10 @@ class Driver:
         #: chained dry runs: id -> (self.actions when it was made, the driver's state it supposes) - see chain_goto
         self.chained: dict[int, tuple] = {}
         self.chain_ids = 0
+
+    def new_turn(self) -> None:
+        """The model has seen this turn's results."""
+        self.advised = 0
 
     # -- low level -------------------------------------------------------------------------------
     def send(self, joints: dict[str, np.ndarray] | None = None) -> Snapshot:
@@ -173,6 +233,10 @@ class Driver:
             return None
         return reading > self.rig.gripper.closed
 
+    def empty(self, arm: str) -> bool:
+        """Open, or closed fully with nothing thin suspected between the fingertips."""
+        return self.holding(arm) is False and not (self.squeezing(arm) and self.maybe_thin[arm])
+
     def carrying(self, arm: str) -> bool:
         """It holds what a close caught, and has neither let go of it nor dropped it since."""
         return self.grasped[arm] and self.holding(arm) is True
@@ -186,12 +250,14 @@ class Driver:
 
     # -- goto ------------------------------------------------------------------------------------
     def goto(self, arm: str, xyz=None, *, by=None, pitch=None, yaw=None, roll=None, grip=None,
-             path: str = "auto", dry_run: bool = False) -> Move:
+             path: str = "auto", dry_run: bool = False, things: Sequence[Solid] = ()) -> Move:
         """Move ``arm``'s grasp point to ``xyz`` (or by ``by``) with the angles given.
 
         The pose must have an exact solution clear of the table.  ``path``: 'line' is a straight line of the
         grasp point, 'swing' turns the joints straight to the solution, 'auto' takes the line and, where there
-        is none, the swing.  Without a solution or a path nothing moves (``Move.moved`` False)."""
+        is none, the swing.  Without a solution or a path nothing moves (``Move.moved`` False).  ``things``: the
+        measured Things, only to know which of them a close caught (``Move.lowest`` counts it in); the path is not
+        checked against them."""
         arm = check_arm(arm)
         if path not in ("auto", "line", "swing"):
             raise MotionError("path must be 'auto' (a straight line, else a joint swing), 'line' or 'swing'")
@@ -218,50 +284,67 @@ class Driver:
         if point[2] < table_z + 0.003:
             return self._refused(arm, point, want, pose_now, [
                 f"z {point[2]:.3f} is at or below the table top ({table_z:.3f}); the grasp point must stay above it"],
-                self._alternatives(arm, point, want, q_now), dry_run=dry_run)
+                self._advice(arm, point, want, q_now, dry_run), dry_run=dry_run)
 
         sol, found = self._solve_ik(chain, target, q_now, extra_seeds=[self.start_q[arm]])
         if not (sol.reached and sol.clear):
             return self._refused(arm, point, want, pose_now, [_miss_reason(sol, chain, target, found)],
-                                 self._alternatives(arm, point, want, q_now), dry_run=dry_run)
-        final_pose = chain.grasp_pose(sol.q)
-
+                                 self._advice(arm, point, want, q_now, dry_run), dry_run=dry_run)
         notes = []
         plan, why = None, ""
         if path != "swing":
-            plan, why = ik.line_path(chain, q_now, sol.q, final_pose)
+            # the wrist may take the same pose at either end of its range: a line may lead to only one of them
+            for way in (sol, *_as_near(chain, target, sol, found)):
+                line, no_line = self._line(arm, q_now, way, target)
+                if line is not None:
+                    plan, sol = line, way
+                    break
+                why = why or no_line
         if plan is None and path != "line":
-            plan, swing_why = ik.swing_path(chain, q_now, sol.q)
+            plan, no_swing = ik.swing_path(self.chains[arm], q_now, sol.q)
             if plan is None:
-                why = f"{why}, and {swing_why}" if why else swing_why
+                why = f"{why}, and {no_swing}" if why else no_swing
             else:
-                notes.append((f"{why}; " if why else "") + _curve_note(*ik.swing_curve(chain, q_now, sol.q)))
+                notes.append((f"{why}; " if why else "") + "a joint swing: "
+                             + _curve_note(*ik.swing_curve(chain, q_now, sol.q)))
         if plan is None:
             return self._refused(arm, point, want, pose_now, [why], dry_run=dry_run)
         actions = ik.to_actions(plan)
+        final_q = plan.waypoints[-1]
+        final_pose = chain.grasp_pose(final_q)
+        closing = goal_grip is not None and goal_grip <= 0.05 and not self.squeezing(arm)
+        opens = goal_grip is not None and goal_grip > 0.05
         if dry_run:
+            gap = self.rig.gripper.gap(goal_grip, False) if opens else 0.0 if goal_grip is not None else \
+                self.rig.gripper.gap(float(self.now.arms[arm].gripper), self.squeezing(arm))
+            low = self._lowest(arm, final_pose, gap, keeps=not opens)
+            if low.under:
+                notes.append(low.under)
+            if plan.kind == "line" and path == "auto" and self.empty(arm) and not closing:
+                swing, _ = ik.swing_path(self.chains[arm], q_now, final_q)
+                n = len(ik.to_actions(swing)) if swing is not None else len(actions)
+                if n <= len(actions) - SWING_SAVES:
+                    notes.append(f"path='swing' takes {n + 2} steps: {_curve_note(*ik.swing_curve(chain, q_now, final_q))}")
             caught, down = self.caught[arm], None
-            if caught is not None and self.carrying(arm) and (goal_grip is None or goal_grip <= 0.05):
+            if caught is not None and self.carrying(arm) and not opens:
                 down = down_at_grasp(caught[0][:3, :3], final_pose[:3, :3])
             # where the dry run leaves the arm, for a chained dry run after it (see chain_goto)
-            self.dry_end = (sol.q.copy(), target[:3, :3].copy(), want, goal_grip)
+            self.dry_end = (final_q.copy(), target[:3, :3].copy(), want, goal_grip)
             return Move(arm=arm, reached=True, moved=False, target=tuple(point), target_angles=want,
                         at=tuple(final_pose[:3, 3]), angles=display_angles(final_pose[:3, :3]),
                         steps=len(actions) + 2, path=plan.kind, dry_run=True, notes=notes, down_at_grasp=down,
-                        steps_used=self.steps_used())
+                        lowest=low.z, lowest_part=low.part, steps_used=self.steps_used())
 
         start_actions = self.actions
-        closing = goal_grip is not None and goal_grip <= 0.05 and not self.squeezing(arm)
         if goal_grip is not None:
             self.grip_goal[arm] = goal_grip
-            if goal_grip > 0.05:
-                self.grasped[arm] = False  # opening: it lets go
+            if opens:
+                self.grasped[arm] = False  # it lets go
         self.asked[arm] = want
         self.aim[arm] = target[:3, :3].copy()
         self.grip_low[arm] = float(self.now.arms[arm].gripper)
         for q in actions:
             self.send({arm: q})
-        final_q = actions[-1]
         self._settle({arm: final_q}, grip_arms=[arm] if goal_grip is not None else [])
 
         if closing:
@@ -269,31 +352,47 @@ class Driver:
             # were then pried apart (pressing down with closed fingers)
             self.grasped[arm] = self.holding(arm) is True and self.grip_low[arm] > self.rig.gripper.closed
             if self.grasped[arm]:
-                self._record_grasp(arm)
+                self._record_grasp(arm, things)
         dropped = self._emptied(arm)
         if dropped:
             notes.append(EMPTIED)
         pose = self.grasp_pose(arm)
         err_m = float(np.linalg.norm(pose[:3, 3] - target[:3, 3]))
         err_deg = math.degrees(angle_between(pose[:3, :3], target[:3, :3]))
-        lag = float(np.linalg.norm(chain.grasp_pose(final_q)[:3, 3] - pose[:3, 3]))
+        lag = float(np.linalg.norm(final_pose[:3, 3] - pose[:3, 3]))
         blocked = lag > BLOCK_LAG_M
         if blocked:
             notes.append(f"the grasp point ended {1000 * lag:.0f} mm behind its command")
+        gap = self.rig.gripper.gap(float(self.now.arms[arm].gripper), self.squeezing(arm))
+        low = self._lowest(arm, pose, gap)
+        if low.by_held and not blocked:
+            # it got there, so what it holds does not reach as far down as it was measured to
+            self.held_box[arm] = None
+            low = self._lowest(arm, pose, gap)
         move = Move(arm=arm, reached=err_m <= REACH_M and err_deg <= REACH_DEG, moved=True,
                     target=tuple(round(float(v), 4) for v in point), target_angles=want,
                     at=tuple(round(float(v), 4) for v in pose[:3, 3]), angles=display_angles(pose[:3, :3]),
                     err_mm=1000 * err_m, err_deg=err_deg, steps=self.actions - start_actions,
                     path=plan.kind, blocked=blocked, dropped=dropped, lag_mm=1000 * lag, notes=notes,
-                    steps_used=self.steps_used())
+                    lowest=low.z, lowest_part=low.part, steps_used=self.steps_used())
         self.log({"kind": "goto", "arm": arm, "target": list(map(float, point)), "angles": list(want),
                   "steps": move.steps, "err_mm": round(move.err_mm, 1), "err_deg": round(err_deg, 1),
                   "lag_mm": round(1000 * lag, 1), "path": plan.kind, "planned": len(actions),
                   **({"dropped": True} if dropped else {})})
         return move
 
+    def _line(self, arm: str, q_now, sol: ik.Solution, target: np.ndarray) -> tuple[ik.Path | None, str]:
+        """A straight line that ends exactly at ``target``."""
+        chain = self.chains[arm]
+        plan, why = ik.line_path(chain, q_now, sol.q, chain.grasp_pose(sol.q))
+        if plan is not None:
+            err = ik.pose_error(target, chain.grasp_pose(plan.waypoints[-1]))
+            if np.linalg.norm(err[:3]) > ik.POS_TOL or np.linalg.norm(err[3:]) > ik.ROT_TOL:
+                return None, "the straight line does not end exactly at the pose"
+        return plan, why
+
     # -- dry runs, which may go on from an earlier one (robot/host.py) ---------------------------
-    def chain_goto(self, arm: str, after: int | None = None, **spec) -> Move:
+    def chain_goto(self, arm: str, after: int | None = None, things: Sequence[Solid] = (), **spec) -> Move:
         """A dry run of goto(arm, **spec) - from where the robot is (``after`` None), or from where the dry run
         or planned gripper change ``after`` (its ``chain``) leaves it, as though that had run: a planned close
         there holds what it is supposed to catch.  Nothing moves, no step is used and the driver's state is as
@@ -305,16 +404,16 @@ class Driver:
                 self._chain_put(after)
                 self.log = lambda event: outer({**event, "after": after})
             self.dry_end = None
-            move = self.goto(arm, **dict(spec, dry_run=True))
+            move = self.goto(arm, **dict(spec, dry_run=True, things=things))
             if move.reached and self.dry_end is not None:
-                self._imagine_move(check_arm(arm), *self.dry_end)
+                self._imagine_move(check_arm(arm), *self.dry_end, things)
                 move.chain = self._chain_keep()
             move.after = after is not None
         finally:
             self._chain_restore(real)
         return move
 
-    def chain_gripper(self, arm: str, opening, after: int | None = None) -> PlannedGrip:
+    def chain_gripper(self, arm: str, opening, after: int | None = None, things: Sequence[Solid] = ()) -> PlannedGrip:
         """A gripper change planned from where the robot is or from the dry run ``after`` leaves it (see
         chain_goto): a close is supposed to catch what is between the fingers, so the dry runs after it carry
         it.  Nothing moves."""
@@ -324,7 +423,7 @@ class Driver:
         try:
             if after is not None:
                 self._chain_put(after)
-            grip = self._imagine_grip(arm, goal)
+            grip = self._imagine_grip(arm, goal, things)
             grip.chain = self._chain_keep()
             grip.after = after is not None
         finally:
@@ -334,10 +433,11 @@ class Driver:
 
     def _chain_state(self) -> tuple:
         return (self.now, dict(self.asked), dict(self.aim), dict(self.grip_goal), dict(self.grasped),
-                dict(self.caught), self.log, self.dry_end)
+                dict(self.caught), dict(self.held_box), self.log, self.dry_end)
 
     def _chain_restore(self, state: tuple) -> None:
-        (self.now, self.asked, self.aim, self.grip_goal, self.grasped, self.caught, self.log, self.dry_end) = state
+        (self.now, self.asked, self.aim, self.grip_goal, self.grasped, self.caught, self.held_box, self.log,
+         self.dry_end) = state
 
     def _chain_keep(self) -> int:
         """Keep the state the dry run just made supposes; its id.  Those made before the robot last moved go."""
@@ -356,9 +456,9 @@ class Driver:
             raise MotionError("the robot has moved since that dry run (or it is too old): check again from where "
                               "it is now" if kept is not None or 0 < after <= self.chain_ids else
                               "dry_run takes True or the result of an earlier dry run")
-        (self.now, asked, aim, grip_goal, grasped, caught) = kept[1]
+        (self.now, asked, aim, grip_goal, grasped, caught, held_box) = kept[1]
         self.asked, self.aim, self.grip_goal = dict(asked), dict(aim), dict(grip_goal)
-        self.grasped, self.caught = dict(grasped), dict(caught)
+        self.grasped, self.caught, self.held_box = dict(grasped), dict(caught), dict(held_box)
 
     def _imagine_at(self, arm: str, q, reading: float) -> None:
         """Put ``arm`` at joints ``q`` with that gripper reading in ``self.now`` (a chained dry run only)."""
@@ -366,7 +466,7 @@ class Driver:
         reading_now = ArmReading(joints=q, flange=self.chains[arm].flange(q), gripper=float(reading))
         self.now = replace(self.now, arms={**self.now.arms, arm: reading_now})
 
-    def _imagine_move(self, arm: str, q, rot, want, goal_grip) -> None:
+    def _imagine_move(self, arm: str, q, rot, want, goal_grip, things: Sequence[Solid] = ()) -> None:
         """The state a goto would leave (see goto's bookkeeping after its motion), supposing it runs as planned."""
         reading = float(self.now.arms[arm].gripper)
         closing = goal_grip is not None and goal_grip <= 0.05 and not self.squeezing(arm)
@@ -379,19 +479,19 @@ class Driver:
         self.aim[arm] = np.asarray(rot).copy()
         self._imagine_at(arm, q, reading)
         if closing:
-            self._imagine_close(arm)
+            self._imagine_close(arm, things)
 
-    def _imagine_close(self, arm: str) -> None:
+    def _imagine_close(self, arm: str, things: Sequence[Solid] = ()) -> None:
         """A close supposed to catch what is between the fingers (a chained dry run only)."""
         self.grip_goal[arm] = 0.0
         self._imagine_at(arm, self.now.arms[arm].joints, CHAIN_HELD_READING)
         self.grasped[arm] = True
-        self._record_grasp(arm)
+        self._record_grasp(arm, things)
 
-    def _imagine_grip(self, arm: str, goal: float) -> PlannedGrip:
+    def _imagine_grip(self, arm: str, goal: float, things: Sequence[Solid] = ()) -> PlannedGrip:
         if goal <= 0.05:
             if not self.squeezing(arm):
-                self._imagine_close(arm)
+                self._imagine_close(arm, things)
             return PlannedGrip(arm=arm, opening=goal, steps=CHAIN_GRIP_STEPS)
         self.grip_goal[arm] = goal
         self.grasped[arm] = False
@@ -399,8 +499,50 @@ class Driver:
         return PlannedGrip(arm=arm, opening=goal, steps=CHAIN_GRIP_STEPS)
 
     # -- what a motion leaves --------------------------------------------------------------------
-    def _record_grasp(self, arm: str) -> None:
-        self.caught[arm] = (self.grasp_pose(arm), self.now.step)
+    def _record_grasp(self, arm: str, things: Sequence[Solid] = ()) -> None:
+        pose = self.grasp_pose(arm)
+        self.caught[arm] = (pose, self.now.step)
+        self.held_box[arm] = self._in_hand(arm, self._picked(pose[:3, 3], self.now.step, things))
+
+    @staticmethod
+    def _picked(point, step, things: Sequence[Solid]) -> Solid | None:
+        """The Thing a close at ``point`` caught: the smallest one measured before it that holds the point."""
+        found = [s for s in things if s.holds(point) and (s.step is None or step is None or s.step <= step)]
+        return min(found, key=lambda s: s.half[0] * s.half[1], default=None)
+
+    def _in_hand(self, arm: str, held: Solid | None) -> tuple[str, np.ndarray] | None:
+        """What a close at the pose ``arm`` is in caught, for ``held_box``."""
+        if held is None or held.rough:
+            return None
+        pose = self.grasp_pose(arm)
+        return held.label, (box_points(held) - pose[:3, 3]) @ pose[:3, :3]
+
+    def _lowest(self, arm: str, pose: np.ndarray, gap: float, keeps: bool = True) -> Lowest:
+        """How low the hand comes at grasp pose ``pose`` with its pads ``gap`` apart, with what it holds when it
+        ``keeps`` hold of it."""
+        if self.rig.hand_model is None:
+            return Lowest()
+        carries = keeps and self.carrying(arm)
+        thin = keeps and self.squeezing(arm) and self.maybe_thin[arm]
+        hand = load_hand(self.rig.hand_model, self.rig.grasp_reach)
+        points, part, names = hand.at(pose, gap), hand.part, list(hand.names)
+        held = self.held_box[arm] if carries else None
+        if held is not None:
+            box = put(held[1], pose)
+            points, part = np.concatenate([points, box]), np.concatenate([part, np.full(len(box), len(names))])
+            names.append(f"held '{held[0]}'")
+        i = int(np.argmin(points[:, 2]))
+        what = names[part[i]] + (", not counting what it holds" if held is None and (carries or thin) else "")
+        note, by_held = "", False
+        (x0, x1), (y0, y1) = self.rig.table_x, self.rig.table_y
+        over = (points[:, 0] >= x0) & (points[:, 0] <= x1) & (points[:, 1] >= y0) & (points[:, 1] <= y1)
+        j = int(np.argmin(np.where(over, points[:, 2], np.inf)))
+        under = self.rig.table_z - float(points[j, 2])
+        if over[j] and under > UNDER_TABLE_M:
+            note = f"at this pose the {names[part[j]]} would be {1000 * under:.0f} mm below the table top"
+            by_held = held is not None and bool(part[j] == len(names) - 1)
+        return Lowest(float(points[i, 2]), what, note, by_held)
+
 
     def _emptied(self, arm: str) -> bool:
         """Whether the gripper, which held what a close caught, has closed fully since."""
@@ -417,6 +559,16 @@ class Driver:
         self.log({"kind": "goto_refused", "arm": arm, "target": list(map(float, point)), "angles": list(want),
                   "notes": list(notes), "dry_run": bool(dry_run)})
         return move
+
+    def _advice(self, arm: str, point, want, q_now, dry_run: bool) -> list[str]:
+        """What a refused motion says is "reachable instead": worked out for every motion asked for, and for
+        the first ADVISED_DRY_RUNS dry runs refused in a turn."""
+        if dry_run:
+            self.advised += 1
+            if self.advised > ADVISED_DRY_RUNS:
+                return [f"not looked for after {ADVISED_DRY_RUNS} refused dry runs in one turn - robot.reach('{arm}', xyz) "
+                        "lists the angles that reach a point, with pitch= and yaw= the heights"]
+        return self._alternatives(arm, point, want, q_now)
 
     def _alternatives(self, arm: str, point, want, q_now) -> list[str]:
         """Reachable poses near one that is not: the lowest height the fingertips clear the table at, a flatter
@@ -454,6 +606,134 @@ class Driver:
             out.append(f"the {other} arm reaches this exact pose")
         return out
 
+    def reach(self, arm: str, xyz, *, pitch=None, yaw=None, roll=None) -> Reach:
+        """The angles ``arm`` reaches ``xyz`` with, at roll 0 or ``roll``: per pitch (REACH_PITCHES, or the one
+        given) the yaws (or the one given); with both given, the heights it reaches with them over that x, y.
+        Reached as goto reaches exactly - the end pose only, not the way there, nor what stands there.  Nothing
+        moves."""
+        arm = check_arm(arm)
+        chain, q_now = self.chains[arm], self.now.arms[arm].joints.copy()
+        point = _vec3(xyz, "xyz")
+        turned = 0.0 if roll is None else float(roll)
+
+        def poses(p: float, y: float, z: float) -> list[np.ndarray]:
+            return [homogeneous(rotation_of(p, y, turned), [point[0], point[1], z])]
+
+        notes = []
+        if pitch is not None and yaw is not None:
+            pitch, yaw = float(pitch), float(yaw)
+            asked = round(1000.0 * float(point[2]))
+            lowest = ik.lowest_z(rotation_of(pitch, yaw, turned), self.rig)
+            floor = round(1000.0 * lowest) if math.isfinite(lowest) else None
+            low = asked - REACH_RISES * REACH_RISE_MM // 2 if floor is None else floor
+            tried = sorted({asked, *range(low, low + REACH_RISES * REACH_RISE_MM + 1, REACH_RISE_MM)})
+            targets = {mm: poses(pitch, yaw, mm / 1000.0) for mm in tried}
+            beside = {mm: tried[max(i - 1, 0):i + 2] for i, mm in enumerate(tried)}
+            found = self._reached(arm, targets, beside, q_now, sure=[asked])
+            heights = self._height_ranges(chain, tried, found, lambda mm: poses(pitch, yaw, mm / 1000.0), floor)
+            rows = [(pitch, [yaw], [yaw] if asked in found else [])]
+        else:
+            heights = None
+            pitches = REACH_PITCHES if pitch is None else (float(pitch),)
+            grid = {}
+            for p in pitches:
+                grid[p] = [float(yaw)] if yaw is not None else [float(v) for v in range(-180, 180, REACH_YAW_DEG)]
+            targets = {(p, y): poses(p, y, float(point[2])) for p, yaws in grid.items() for y in yaws}
+            beside = {}
+            for i, p in enumerate(pitches):
+                for y in grid[p]:
+                    near = [(o, v) for o in pitches[max(i - 1, 0):i + 2] for v in grid[o]]
+                    beside[p, y] = [k for k in near if abs(wrap_deg(k[1] - y)) <= REACH_YAW_DEG]
+            found = self._reached(arm, targets, beside, q_now)
+            rows = [(p, yaws, [y for y in yaws if (p, y) in found]) for p, yaws in grid.items()]
+        if not found:
+            away = float(np.linalg.norm(point[:2] - chain.base[:2, 3]))
+            notes.append(f"the point is {away:.2f} m from the arm's base" + (
+                "" if heights is None else "; without pitch and yaw, reach lists the angles that do reach it"))
+        asked_roll = 0.0 if self.asked[arm] is None else self.asked[arm][2]
+        if roll is None and abs(asked_roll) > SAME_DEG:
+            notes.append(f"pass roll=0 too: a goto that leaves it out keeps the roll last asked for, {asked_roll:.0f}")
+        out = Reach(arm=arm, xyz=tuple(float(v) for v in point), roll=turned, rows=rows, heights=heights,
+                    notes=notes)
+        self.log({"kind": "reach", "arm": arm, "xyz": list(out.xyz), "pitch": pitch, "yaw": yaw, "roll": turned,
+                  "reached": len(found), "tried": len(targets), "heights": heights})
+        return out
+
+    def _reached(self, arm: str, targets: dict, beside: dict, q_now, sure=()) -> dict:
+        """Which of ``targets`` (key: poses, any of which will do) the arm reaches exactly and clear of the
+        table: key -> joints.  Each is tried from where the arm is and from its start pose, then from the joints
+        that reach one ``beside`` it, until none is new - as good as goto's own search (19 of 11,440 poses
+        missed) in a fraction of the time; those in ``sure`` get goto's own too."""
+        chain, found, tried = self.chains[arm], {}, {key: [] for key in targets}
+
+        def attempt(key, seeds) -> bool:
+            for q in seeds:
+                if any(q is t for t in tried[key]):
+                    continue
+                tried[key].append(q)
+                for pose in targets[key]:
+                    sol = ik.refine(chain, pose, q)
+                    if sol.reached and sol.clear:
+                        found[key] = sol.q
+                        return True
+            return False
+
+        for key in targets:
+            if not attempt(key, [q_now, self.start_q[arm]]) and key in sure:
+                for pose in targets[key]:
+                    sol, _ = self._solve_ik(chain, pose, q_now, extra_seeds=[self.start_q[arm]])
+                    if sol.reached and sol.clear:
+                        found[key] = sol.q
+                        break
+        new = bool(found)
+        while new:
+            new = False
+            for key in targets:
+                if key not in found and attempt(key, [found[k] for k in beside[key] if k in found]):
+                    new = True
+        return found
+
+    @staticmethod
+    def _height_ranges(chain, tried: list[int], found: dict, poses, floor: int | None) -> list[tuple[float, float]]:
+        """The ranges of the heights ``tried`` (mm, in order) that were ``found`` reachable (in metres): each end
+        moved to the last mm that is, and the first and the last on past the heights tried, down to ``floor`` (None:
+        not known) - starting from the joints of the height before."""
+        def joints(mm: int, q):
+            for pose in poses(mm):
+                sol = ik.refine(chain, pose, q)
+                if sol.reached and sol.clear:
+                    return sol.q
+            return None
+
+        tried, found = list(tried), dict(found)
+        for end, rise in ((0, -REACH_RISE_MM), (-1, REACH_RISE_MM)):
+            while tried[end] in found and (rise > 0 or floor is None):
+                mm, q = tried[end] + rise, joints(tried[end] + rise, found[tried[end]])
+                tried.insert(len(tried) if rise > 0 else 0, mm)
+                if q is not None:
+                    found[mm] = q
+
+        def edge(inside: int, outside: int) -> int:
+            q = found[inside]
+            while abs(outside - inside) > 1:
+                mid = (inside + outside) // 2
+                there = joints(mid, q)
+                if there is None:
+                    outside = mid
+                else:
+                    inside, q = mid, there
+            return inside
+
+        out = []
+        for i, mm in enumerate(tried):
+            if mm not in found:
+                continue
+            if i == 0 or tried[i - 1] not in found:
+                low = edge(mm, tried[i - 1]) if i else mm
+            if i + 1 == len(tried) or tried[i + 1] not in found:
+                out.append((low / 1000.0, (edge(mm, tried[i + 1]) if i + 1 < len(tried) else mm) / 1000.0))
+        return out
+
     def _settle(self, finals: dict[str, np.ndarray], grip_arms=()) -> None:
         """Hold the final joint targets until the arms (at most SETTLE_ACTIONS) and any changing gripper (at
         most 4 actions more) have arrived."""
@@ -469,7 +749,8 @@ class Driver:
                 history[a].append(self.now.arms[a].gripper)
 
     # -- gripper ---------------------------------------------------------------------------------
-    def gripper(self, arm: str, opening) -> Grip:
+    def gripper(self, arm: str, opening, things: Sequence[Solid] = ()) -> Grip:
+        """``things``: the measured Things, to know which of them a close caught."""
         arm = check_arm(arm)
         goal = parse_opening(opening)
         before = self.now.arms[arm].gripper
@@ -492,7 +773,7 @@ class Driver:
             self.grasped[arm] = False
         elif not was_squeezing:
             self.grasped[arm] = True  # a new close that stopped on something (closing again changes nothing)
-            self._record_grasp(arm)
+            self._record_grasp(arm, things)
         notes = []
         if holding is None:
             notes.append(f"told to close, the gripper still reads {reading:.2f}")
@@ -513,36 +794,35 @@ class Driver:
         # (an arm held back at its start pose still has its last target: it is sent home too)
         moving = [a for a in arms if self.home_offset(a)[0] > 0.005 or self.home_offset(a)[1] > 2.0
                   or float(np.max(np.abs(self.command[a] - self.start_q[a]))) > SETTLE_TOL]
-        # lift first when below the start height, so the swing home does not drag along the table
+        # lift first when below the start height, so the swing home does not drag along the table; the swing goes on from
+        # the lift's last target, not from where the arm is behind it: from there its first action would add that lag
+        begin = {a: self.now.arms[a].joints.copy() for a in moving}
         for a in moving:
-            pose = self.grasp_pose(a)
-            if pose[2, 3] < self.start_pose[a][2, 3] - 0.02:
-                for lift in (0.06, 0.04, 0.02):
-                    goal = pose.copy()
-                    goal[2, 3] += lift
-                    sol = ik.refine(self.chains[a], goal, self.now.arms[a].joints)
-                    if not (sol.reached and sol.clear):
-                        continue
-                    plan, _ = ik.line_path(self.chains[a], self.now.arms[a].joints, sol.q, goal)
-                    if plan is None:
-                        continue
-                    for q in ik.to_actions(plan):
-                        self.send({a: q})
+            pose, q = self.grasp_pose(a), self.now.arms[a].joints
+            if pose[2, 3] >= self.start_pose[a][2, 3] - 0.02:
+                continue
+            for lift in (0.06, 0.04, 0.02):
+                goal = pose.copy()
+                goal[2, 3] += lift
+                sol = ik.refine(self.chains[a], goal, q)
+                plan = self._line(a, q, sol, goal)[0] if sol.reached and sol.clear else None
+                if plan is not None:
+                    for step in ik.to_actions(plan):
+                        self.send({a: step})
+                    begin[a] = plan.waypoints[-1].copy()
                     break
-                else:
-                    notes.append(f"{a}: no straight lift from here at these angles; it swung home directly")
+            else:
+                notes.append(f"{a}: no straight lift from here at these angles; it swung home directly")
         for a in arms:
             self.asked[a] = display_angles(self.start_pose[a][:3, :3])
             self.aim[a] = self.start_pose[a][:3, :3].copy()
         for a in moving:
-            _, why = ik.swing_path(self.chains[a], self.now.arms[a].joints, self.start_q[a])
+            _, why = ik.swing_path(self.chains[a], begin[a], self.start_q[a])
             if why:
                 notes.append(f"{a}: the way home was not clear of the table: {why}")
         if moving:
-            paths = {a: ik.to_actions(ik.Path([self.now.arms[a].joints.copy(), self.start_q[a].copy()], "swing"))
-                     for a in moving}
-            n = max(len(p) for p in paths.values())
-            for i in range(n):
+            paths = {a: ik.to_actions(ik.Path([begin[a], self.start_q[a].copy()], "swing")) for a in moving}
+            for i in range(max(len(p) for p in paths.values())):
                 self.send({a: p[min(i, len(p) - 1)] for a, p in paths.items()})
             self._settle({a: self.start_q[a] for a in moving})
         drops = [f"{a}: {EMPTIED}" for a in arms if self._emptied(a)]
@@ -591,7 +871,20 @@ def _grip_still(history: list[float], goal: float) -> bool:
 def _curve_note(off: float, dip: float) -> str:
     """How a joint swing goes (see ik.swing_curve), in whole centimetres."""
     below = f" and {100 * dip:.0f} cm below its lower end" if round(100 * dip) else ""
-    return f"a joint swing: the grasp point moves on a curve, up to {100 * off:.0f} cm off the straight line{below}"
+    return f"the grasp point moves on a curve, up to {100 * off:.0f} cm off the straight line{below}"
+
+
+def _as_near(chain, goal: np.ndarray, sol: ik.Solution, found) -> list[ik.Solution]:
+    """The other exact solutions that come as near ``goal`` as ``sol`` (see AS_NEAR_M), nearest first."""
+    def off(s):
+        return s.pos_err + ik.ROT_LENGTH * s.rot_err
+
+    out = []
+    for s in sorted(found, key=off):
+        if (s.reached and s.clear and off(s) <= off(sol) + AS_NEAR_M
+                and all(np.max(np.abs(s.q - o.q)) > 0.05 for o in (sol, *out))):
+            out.append(s)
+    return out
 
 
 def _miss_reason(sol: ik.Solution, chain, goal, found=()) -> str:

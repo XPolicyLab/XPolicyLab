@@ -84,7 +84,8 @@ class Settings:
     budget_s: float = 5400.0
     nudges: int = 3
     #: the picture window (runtime/conversation.py): at most images_max pictures and images_bytes_max bytes of
-    #: data URIs (as sent) per request; beyond either they are sampled evenly down to images_low and 70% of the bytes
+    #: data URIs (as sent) per request; beyond either they are sampled evenly down to images_low and 70% of the bytes,
+    #: the pictures not sent yet staying whole
     images_max: int = 20  # 0 disables both picture limits, independently of context compaction
     images_low: int = 10
     images_bytes_max: int = 10_000_000
@@ -111,6 +112,10 @@ class Settings:
     #: a Move that ends holding something says how wide (the gap between the pads), and so does robot.state()
     #: for a hand that holds something (robot/host.py)
     held_width: bool = True
+    #: a gripper that reads closed fully is looked at in its wrist picture - empty, something thin
+    #: between the fingertips, or unclear - after a close and after each move (vision/fingertips.py, robot/host.py);
+    #: HEXASHELL_FINGERTIPS=0 turns it off
+    fingertips: bool = True
     #: only for a self-hosted Qwen on vLLM (api openai): send each reply's reasoning back with it in the
     #: history (a "reasoning" key, which vLLM hands to the chat template as reasoning_content), as a model
     #: trained on whole conversations with their thinking expects.  Off by default; keep it off for
@@ -266,7 +271,7 @@ class Episode:
                 return
             dropped = self.conv.trim()
             if dropped:
-                self.rec.event({"kind": "pictures_dropped", "sampling": "uniform", "numbers": dropped,
+                self.rec.event({"kind": "pictures_dropped", "sampling": "uniform_newest_whole", "numbers": dropped,
                                 "total": self.conv.dropped,
                                 "thinking_cleared": self.conv.thinking_cleared})
             if self._compaction_due():

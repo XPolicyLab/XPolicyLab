@@ -104,12 +104,28 @@ class Sight:
         return 1000.0 * max(depth, 0.01) / self.camera.focal
 
     @property
+    def at_edge(self) -> bool:
+        """The outline touches the picture's edge: the object may go on past it."""
+        m = self.mask
+        return bool(m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any())
+
+    def goes_on(self) -> tuple[bool, bool, bool, bool]:
+        """The picture's edges (left, right, top, bottom) that cut the outline off where the camera looks down
+        steeply (STEEP): the object goes on past them along the table rather than upwards."""
+        high, wide = self.mask.shape
+        ys, xs = np.nonzero(self.mask)
+        cut = []
+        for on in (xs == 0, xs == wide - 1, ys == 0, ys == high - 1):
+            rays = self.camera.rays(np.stack([xs[on], ys[on]], axis=1).astype(float))
+            cut.append(bool(on.any()) and float(np.median(rays[:, 2])) <= -math.sin(math.radians(STEEP)))
+        return tuple(cut)
+
+    @property
     def whole(self) -> bool:
         """Nothing of the outline is cut off: it keeps clear of the picture's edge and the robot."""
-        m = self.mask
-        if m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any():
+        if self.at_edge:
             return False
-        near = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        near = cv2.dilate(self.mask.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
         return not bool(np.any(near & self.blind))
 
     def steepness(self, point) -> float:
@@ -129,7 +145,7 @@ class Shape:
     size: tuple[float, float, float] | None = None  # length >= width, height (m)
     yaw: float | None = None  # direction of the long side, degrees in [-90, 90)
     round: bool = False
-    err_mm: float | None = None
+    err_mm: float | None = None  # one camera: how far the centre moves if the height is off by half (5 mm if known)
     explained: dict[str, float] = field(default_factory=dict)  # share of each outline the shape explains
     judged: dict[str, float] = field(default_factory=dict)  # share of its rays some other camera could judge
     confirmed: dict[str, float] = field(default_factory=dict)  # share of its rays some other camera's outline meets
@@ -144,6 +160,11 @@ class Shape:
     @property
     def ok(self) -> bool:
         return self.center is not None
+
+    @property
+    def least(self) -> float:
+        """The share it explains of the outline it explains least."""
+        return min((self.explained.get(cam, 0.0) for cam in self.views), default=0.0) if self.ok else 0.0
 
     @property
     def grip_yaw(self) -> float | None:
@@ -191,20 +212,26 @@ def _outward(mask: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
     return np.where(norm > 0, v / np.maximum(norm, 1e-9), 0.0)
 
 
-def _box(sights: list[Sight], z_lo: float, z_hi: float) -> np.ndarray:
+def _box(sights: list[Sight], z_lo: float, z_hi: float, past: list | None = None) -> np.ndarray:
     """Search box [[x0, y0, z0], [x1, y1, z1]]: the table area cut down to every outline's cone
-    (and kept under any camera that looks down on the whole outline).
+    (and kept under any camera that looks down on the whole outline).  ``past``: for each outline the
+    picture's edges (left, right, top, bottom) past which its cone goes on, for a picture's width or height.
 
     A camera that merely points downwards can still show things higher than itself: at the start pose
     the wrist cameras look 30 degrees down with 31 degrees of picture above that.  Only when the
     outline's highest ray goes down too must all it shows lie below the camera."""
     cones = []
-    for s in sights:
+    for i, s in enumerate(sights):
         ys, xs = np.nonzero(s.mask)
         if not len(xs):
             continue
-        corners = np.array([[xs.min() - 2, ys.min() - 2], [xs.max() + 2, ys.min() - 2],
-                            [xs.min() - 2, ys.max() + 2], [xs.max() + 2, ys.max() + 2]], float)
+        x0, x1, y0, y1 = xs.min() - 2, xs.max() + 2, ys.min() - 2, ys.max() + 2
+        if past is not None:
+            high, wide = s.mask.shape
+            left, right, top, bottom = past[i]
+            x0, x1 = -wide if left else x0, 2 * wide if right else x1
+            y0, y1 = -high if top else y0, 2 * high if bottom else y1
+        corners = np.array([[x0, y0], [x1, y0], [x0, y1], [x1, y1]], float)
         cones.append((s.camera, corners))
         rays = s.camera.rays(corners)
         rise = float((rays[:, 2] / (rays @ s.camera.axis)).max())  # height gained per metre of depth
@@ -235,9 +262,13 @@ def _spans(origin: np.ndarray, dirs: np.ndarray, box: np.ndarray) -> tuple[np.nd
 class _Space:
     """The space the outlines leave, for probing."""
 
-    def __init__(self, sights: list[Sight], floor: float):
+    def __init__(self, sights: list[Sight], floor: float, past: list | None = None):
         self.sights = sights
         self.floor = floor
+        self.past = past  # see _box
+
+    def box(self, z_lo: float, z_hi: float) -> np.ndarray:
+        return _box(self.sights, z_lo, z_hi, self.past)
 
     def probe(self, points: np.ndarray, skip: int) -> tuple[np.ndarray, np.ndarray]:
         """(not ruled out, number of other cameras showing the point inside their outline)."""
@@ -357,20 +388,6 @@ def _footprint(points: np.ndarray) -> tuple[np.ndarray, float, float, float, boo
     return np.array([cx, cy]), float(length), float(width), float(direction), bool(is_round)
 
 
-def _err_mm(sights: list[Sight], point: np.ndarray, used: list[int]) -> float:
-    """Rough error from pixel size and the angle between the two best cameras."""
-    sizes = sorted((sights[i].mm_per_px(point), i) for i in used)
-    if len(sizes) < 2:
-        return float("nan")
-    best = sizes[0]
-    dirs = {i: (point - sights[i].camera.position) / np.linalg.norm(point - sights[i].camera.position) for i in used}
-    angle = 0.0
-    for _, j in sizes[1:]:
-        angle = max(angle, math.degrees(math.acos(min(1.0, abs(float(dirs[best[1]] @ dirs[j]))))))
-    spread = math.sqrt(best[0] ** 2 + sizes[1][0] ** 2) / math.sqrt(2.0)
-    return float(min(50.0, max(1.0, spread / max(math.sin(math.radians(angle)), 0.15))))
-
-
 # -- columns: objects that stand on something ------------------------------------------------------------
 #: Column grid: cell side and level spacing (m), and the most grid points probed.
 CELL = 0.0015
@@ -411,8 +428,8 @@ class _Columns:
         return lv, st, en
 
 
-def _columns(space: _Space, sights: list[Sight], floor: float, top: float) -> _Columns | None:
-    box = _box(sights, floor, top + LEVEL)
+def _columns(space: _Space, floor: float, top: float) -> _Columns | None:
+    box = space.box(floor, top + LEVEL)
     if np.any(box[1, :2] <= box[0, :2]):
         return None
     levels = max(1, int(math.floor((top - floor) / LEVEL + 1e-9)) + 1)
@@ -559,6 +576,18 @@ LOW_SUPPORT = 0.010
 LOW_SHARE = 0.3
 #: Supports whose share of explained outline is within this of the best count as equally good.
 PLATEAU = 0.005
+#: An outline cut off by the picture's edge is read as going on past it when, ending there, the object explains less
+#: than EXPLAINED of an outline, going on at least that much, and is then at least LOWER times as high; and only
+#: past edges where the camera looks down at least STEEP degrees: past the others a tall object goes on upwards.
+#: The part in the picture belongs to it (AROUND, m, further out at most), and neither reading may be one that
+#: stands instead of lying low (stands_instead).
+#: (Of 794 made-up boxes cut so in the second of two pictures 30% -> 17% were over 10 mm off, of 168 objects of
+#: LIBERO-Pro 2.0's training scenes 53% -> 46%; 119 came out over 5 mm better, 4 worse, and none of 586 upright boxes.
+#: Read so whenever cut, bottles and baskets were laid flat, 10-18 cm off, with nothing to tell it by.)
+EXPLAINED = 0.9
+LOWER = 0.7
+STEEP = 45.0
+AROUND = 0.005
 
 
 def shape(sights: list[Sight], floor: float = TABLE_Z, *, rays: int = RAYS) -> Shape:
@@ -570,19 +599,84 @@ def shape(sights: list[Sight], floor: float = TABLE_Z, *, rays: int = RAYS) -> S
     space that reach down to the support count, and the support is the height that lets them explain
     the outlines best.  An object that is widest at the top (a bowl) cannot stand that way; it is
     read as hanging from its rim, whose outline the cameras do pin down.
+
+    An outline that the picture's edge cuts off does not show where the object ends there.  It is read
+    as ending at the edge; when that leaves an outline unexplained, as going on past it (EXPLAINED), but
+    not as a flat object lying long and far behind a tall one whose upper part is past the edge: the
+    other camera cannot tell the two apart (LOWER, STEEP, stands_instead).
     """
+    out = _shape(sights, floor, rays)
+    if out.least >= EXPLAINED or len(sights) < 2:
+        return out
+    past = [s.goes_on() for s in sights]
+    if any(any(edges) for edges in past):
+        on = _shape(sights, floor, rays, past)
+        if (on.least >= EXPLAINED and (not out.ok or (on.size[2] >= LOWER * out.size[2] and _covers(on, out.center)))
+                and all(stands_instead(read, sights, floor) is None for read in (out, on) if read.ok)):
+            return on
+    return out
+
+
+def _covers(shape: Shape, point) -> bool:
+    """Whether the point lies on the footprint, or at most AROUND outside it."""
+    off = np.asarray(point[:2], float) - shape.center[:2]
+    if shape.round:
+        return bool(np.linalg.norm(off) <= shape.size[0] / 2 + AROUND)
+    t = math.radians(shape.yaw or 0.0)
+    along, across = off[0] * math.cos(t) + off[1] * math.sin(t), off[1] * math.cos(t) - off[0] * math.sin(t)
+    return bool(abs(along) <= shape.size[0] / 2 + AROUND and abs(across) <= shape.size[1] / 2 + AROUND)
+
+
+#: When the first camera sees all of an object and every other one only part of it (cut off by the
+#: picture's edge or the robot), the others may not rule out the space the object hides from the first
+#: camera: the standing reading runs along it, and an object standing up reads as one lying low and long
+#: down the first camera's view.  Such a box is doubted when the others' outlines meet fewer than
+#: CONFIRMED_MIN of the first one's rays, its footprint is LONG_ALONG times longer down that camera's
+#: view than across it, and the first camera alone reads the object at least TALLER_RATIO times and
+#: TALLER_BY (m) taller.
+CONFIRMED_MIN = 0.5
+LONG_ALONG = 1.5
+TALLER_RATIO = 1.5
+TALLER_BY = 0.05
+
+
+def stands_instead(shape: Shape, sights: list[Sight], floor: float = TABLE_Z) -> Shape | None:
+    """The first camera's own reading of an object the other cameras see only part of, when that
+    reads it standing much taller than the box lying low and long down its view (see CONFIRMED_MIN)."""
+    first = sights[0]
+    if len(sights) < 2 or not first.whole or any(s.whole for s in sights[1:]):
+        return None
+    if shape.confirmed.get(first.cam, 1.0) >= CONFIRMED_MIN:
+        return None
+    down = np.asarray(shape.center[:2], float) - first.camera.position[:2]
+    length, width = float(shape.size[0]), float(shape.size[1])
+    if shape.round or np.linalg.norm(down) < 1e-6:
+        return None
+    phi = math.radians(shape.yaw or 0.0) - math.atan2(down[1], down[0])
+    along = length * abs(math.cos(phi)) + width * abs(math.sin(phi))
+    across = length * abs(math.sin(phi)) + width * abs(math.cos(phi))
+    if along < LONG_ALONG * across:
+        return None
+    one = single(first, floor)
+    tall = float(shape.size[2])
+    if not one.ok or one.size[2] < max(TALLER_RATIO * tall, tall + TALLER_BY):
+        return None
+    return one
+
+
+def _shape(sights: list[Sight], floor: float, rays: int, past: list | None = None) -> Shape:
     names = [s.cam for s in sights]
     out = Shape(views=names)
     if len(sights) < 2:
         out.notes.append("needs two cameras")
         return out
-    box = _box(sights, floor - BELOW, floor + MAX_HEIGHT)
+    space = _Space(sights, floor, past)
+    box = space.box(floor - BELOW, floor + MAX_HEIGHT)
     if np.any(box[1] <= box[0]):
         out.notes.append("the outlines' cones do not meet above the table")
         for s in sights:
             out.explained[s.cam] = 0.0
         return out
-    space = _Space(sights, floor)
     results = []
     for i, s in enumerate(sights):
         res = _march(space, i, _ray_pixels(s, rays), box)
@@ -605,10 +699,10 @@ def shape(sights: list[Sight], floor: float = TABLE_Z, *, rays: int = RAYS) -> S
     rim = max(tops[c] for c in (slanted or tops))
     plain = min(out.explained.values())
     z_hi = min(top_guess + max(0.02, 0.3 * (top_guess - floor)), floor + MAX_HEIGHT)
-    cols = _columns(space, sights, floor, z_hi)
+    cols = _columns(space, floor, z_hi)
     fit = None
     if cols is not None:
-        reach = _box(sights, floor, z_hi + LEVEL)
+        reach = space.box(floor, z_hi + LEVEL)
         per_view = _column_rays(cols, sights, reach, rays)
         top_view = _column_rays(cols, sights, reach, rays, TOP_OUTWARD_PX) if TOP_OUTWARD_PX else per_view
         fit = _stand(space, sights, floor, cols, per_view, top_view)
@@ -640,8 +734,6 @@ def shape(sights: list[Sight], floor: float = TABLE_Z, *, rays: int = RAYS) -> S
     out.surface = fit["surface"]
     out.tops = {k: round(v, 4) for k, v in fit.get("tops", {}).items()}
     out.footprint_from = fit.get("footprint_from", "")
-    used = [i for i, s in enumerate(sights) if out.explained.get(s.cam, 0.0) > 0.5]
-    out.err_mm = _err_mm(sights, np.array(out.center), used or list(range(len(sights))))
     return out
 
 
@@ -802,7 +894,7 @@ class _Section:
 
 
 def _section(space: _Space, sights: list[Sight], z: float, cell: float = 0.001) -> _Section | None:
-    box = _box(sights, z - 0.001, z + 0.001)
+    box = space.box(z - 0.001, z + 0.001)
     if np.any(box[1, :2] <= box[0, :2]):
         return None
     side = max(box[1, 0] - box[0, 0], box[1, 1] - box[0, 1])
