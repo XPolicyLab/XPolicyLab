@@ -1,8 +1,8 @@
 # MevoY-WAM
 
-**Contributor:** MevoY-WAM release team | **Technical report:** [A 5000h Pilot Study of Robot Pretraining: From Multisource Data to WAM Transfer](https://github.com/midea-ai/MevoY-WAM/blob/202fd7db6718adad6b9248a7ef8f8091b7f47038/MevoY-WAM-Technical-Report-v1.pdf) | **Original code:** MevoY-WAM at `bfad9de72333cd673f41e4a8403a5d68736fabd6`
+**Contributor:** MevoY-WAM release team | **Technical report:** [A 5000h Pilot Study of Robot Pretraining: From Multisource Data to WAM Transfer](https://github.com/midea-ai/MevoY-WAM/blob/202fd7db6718adad6b9248a7ef8f8091b7f47038/MevoY-WAM-Technical-Report-v1.pdf) | **Release code:** [MevoY-WAM](https://github.com/midea-ai/MevoY-WAM/tree/d90ec7d82697ab4123a01caa166db12bd8d30a36) | **Pretrained weights:** [Mutual-0 and Mux-0](https://huggingface.co/Midea-AIRC/MevoY-WAM/tree/628789da0c74d999a1f261f83f324f8e7ea88100/pretrained)
 
-These eval-only XPolicyLab adapters wrap the published Mutual and Mux inference package. Each adapter selects a particular benchmark contract and uses the published checkpoint ID. The table uses `<Variant>` for `Mutual` or `Mux`.
+These XPolicyLab evaluation adapters wrap the published Mutual and Mux inference package; the accompanying public release also includes RoboTwin supervised post-training and the matching pretrained initializers. Each adapter selects a particular benchmark contract and uses the published checkpoint ID. The table uses `<Variant>` for `Mutual` or `Mux`.
 
 | Track | Adapter directory / `policy_name` | `bench_name` | `env_cfg_type` | `action_type` | `eval_batch` |
 | --- | --- | --- | --- | --- | --- |
@@ -24,15 +24,14 @@ The published evaluator baselines identify the original recipes. This contributi
 | RoboDojo simulation | RoboDojo `82e1ba3f323dccc851c730f960697050b2591a25` | `432f82b1758c5b1202e42a3dfe014546dbc50871` |
 | RoboDojo Real | Evaluator-provided Real workspace | See the pinned MevoY-WAM Real integration guide |
 
-Use the release's native pip recipe in a dedicated policy environment with Python 3.10 or newer, CUDA-enabled PyTorch and a BF16-capable GPU. `MEVOY_WAM_ROOT` is a clean checkout of the public release at the revision below. `XPL_ROOT` is the absolute path to the XPolicyLab checkout under the target benchmark.
+Use the release's native pip recipe in a dedicated policy environment with Python 3.11 or newer (Python 3.12 or newer for the pinned RoboTwin policy dependencies), CUDA-enabled PyTorch and a BF16-capable GPU. `MEVOY_WAM_ROOT` is a clean checkout of the public release at the revision below. `XPL_ROOT` is the absolute path to the XPolicyLab checkout under the target benchmark.
 
 ```bash
 # Run inside the dedicated policy environment.
 (
   set -eu
-  test "$(git -C "$MEVOY_WAM_ROOT" rev-parse HEAD)" = bfad9de72333cd673f41e4a8403a5d68736fabd6
-  python -m pip install --no-deps \
-    'git+https://github.com/OpenWAM-Official/OpenWAM.git@d8dd33d8576b475f5a5cdc6fb8ca902778a199b3'
+  test "$(git -C "$MEVOY_WAM_ROOT" rev-parse HEAD)" = d90ec7d82697ab4123a01caa166db12bd8d30a36
+  bash "$MEVOY_WAM_ROOT/scripts/prepare-openwam.sh" --install-inference
 
   # RoboTwin: keep the release's recorded CUDA 13.0 model environment constraints.
   python -m pip install -c "$MEVOY_WAM_ROOT/integrations/robotwin/requirements-robotwin.txt" \
@@ -40,17 +39,17 @@ Use the release's native pip recipe in a dedicated policy environment with Pytho
 )
 ```
 
-For either RoboDojo track, the last command is `python -m pip install "$MEVOY_WAM_ROOT" "$XPL_ROOT"` with the same MevoY-WAM and OpenWAM pins. The policy server accepts a Conda environment name or an environment prefix containing `bin/python`. The benchmark client uses its own Conda environment.
+For either RoboDojo track, the last command is `python -m pip install "$MEVOY_WAM_ROOT" "$XPL_ROOT"` with the same MevoY-WAM and OpenWAM pins (the preparation script applies the release’s dependency metadata security patch). The policy server accepts a Conda environment name or an environment prefix containing `bin/python`. The benchmark client uses its own Conda environment.
 
 The launchers and XPolicyLab deployment loop follow this repository's Apache 2.0 license. The separately installed MevoY-WAM inference code and model weights use the **Midea Model License Agreement (Non-Commercial Use Version)**. See `LICENSE` and `LICENSE.zh-CN` in the pinned MevoY-WAM checkout. The release installer preserves the WAN and DINO asset notices alongside the installed files.
 
 ## Data Processing
 
-Eval-only. These adapters consume live benchmark observations and have no dataset conversion step.
+For RoboTwin post-training, the public [data preparation instructions and code](https://github.com/midea-ai/MevoY-WAM/tree/d90ec7d82697ab4123a01caa166db12bd8d30a36/posttrain/robotwin#setup-and-data) use the 50 official Clean demonstrations per task (2,500 episodes across 50 tasks). No additional datasets or Randomized training episodes are used. These evaluation adapters consume live benchmark observations.
 
 ## Training
 
-Eval-only. This contribution supplies inference integration for the released checkpoints.
+The public [RoboTwin supervised post-training code](https://github.com/midea-ai/MevoY-WAM/tree/d90ec7d82697ab4123a01caa166db12bd8d30a36/posttrain/robotwin) includes data preparation, model-specific training configs, initialization, training and weight export for both models. Use the matching [pretrained initializer](https://huggingface.co/Midea-AIRC/MevoY-WAM/tree/628789da0c74d999a1f261f83f324f8e7ea88100/pretrained) (not the benchmark fine-tuned checkpoint) and follow the [training instructions](https://github.com/midea-ai/MevoY-WAM/tree/d90ec7d82697ab4123a01caa166db12bd8d30a36/posttrain/robotwin#train). This is the RoboTwin training recipe; RoboDojo adapters here remain evaluation integrations. The MevoY-WAM code and weights retain their non-commercial license.
 
 ## Evaluation
 
