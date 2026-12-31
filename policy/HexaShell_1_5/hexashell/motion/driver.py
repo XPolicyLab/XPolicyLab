@@ -39,6 +39,8 @@ from .rig import ROBODOJO, Rig
 #: (``robodojo_tools.SETTLE_ACTIONS``, ``ARRIVE_M`` and ``ARRIVE_DEG``).
 SETTLE_ACTIONS = 8
 SETTLE_TOL = 0.01
+#: Settling also ends once no joint has moved more than this (radians) over two actions: the arm stands still.
+SETTLE_STILL = 0.001
 #: A move has reached its target within these.
 REACH_M = 0.01
 REACH_DEG = 5.0
@@ -177,6 +179,8 @@ class Driver:
         # reads like a hold), and the lowest gripper reading since its last motion began
         self.grasped = {arm: False for arm in arms}
         self.grip_low = {arm: float(first.arms[arm].gripper) for arm in arms}
+        # per arm, the joints of the last three observations (see SETTLE_STILL)
+        self.trail = {arm: [first.arms[arm].joints.copy()] for arm in arms}
         # per arm, the grasp pose and the step of the latest close that caught something
         self.caught: dict[str, tuple[np.ndarray, int | None] | None] = {arm: None for arm in arms}
         # per arm, the label of the measured Thing it holds and that Thing's corners as the hand holds it (in the
@@ -213,6 +217,7 @@ class Driver:
         self.actions += 1
         for arm in self.rig.arms:
             self.grip_low[arm] = min(self.grip_low[arm], float(self.now.arms[arm].gripper))
+            self.trail[arm] = [*self.trail[arm][-2:], self.now.arms[arm].joints.copy()]
         return self.now
 
     def grasp_pose(self, arm: str) -> np.ndarray:
@@ -735,14 +740,16 @@ class Driver:
         return out
 
     def _settle(self, finals: dict[str, np.ndarray], grip_arms=()) -> None:
-        """Hold the final joint targets until the arms (at most SETTLE_ACTIONS) and any changing gripper (at
-        most 4 actions more) have arrived."""
+        """Hold the final joint targets until the arms have arrived or stand still (at most SETTLE_ACTIONS), and any
+        changing gripper (at most 4 actions more) has."""
         history = {arm: [self.now.arms[arm].gripper] for arm in grip_arms}
         for i in range(SETTLE_ACTIONS + 4):
             joints_done = all(float(np.max(np.abs(self.now.arms[a].joints - q))) < SETTLE_TOL
                               for a, q in finals.items())
+            still = all(len(self.trail[a]) == 3
+                        and float(np.max(np.abs(self.trail[a][-1] - self.trail[a][0]))) < SETTLE_STILL for a in finals)
             grip_done = all(_grip_still(history[a], self.grip_goal[a]) for a in grip_arms)
-            if (joints_done or i >= SETTLE_ACTIONS) and grip_done:
+            if (joints_done or still or i >= SETTLE_ACTIONS) and grip_done:
                 break
             self.send(finals)
             for a in grip_arms:

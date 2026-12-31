@@ -36,7 +36,7 @@ from .rig import ROBODOJO, Rig
 #: Metres of position error that weigh as much as one radian of orientation error.
 ROT_LENGTH = 0.12
 # The values from here to LINE_JUMP_RAD are those of the open-source RoboDojo tools of PyRUA-Lean
-# (robodojo_kinematics.py; JOINT_STEP: robodojo_tools.py), see NOTICE.
+# (robodojo_kinematics.py), LINE_STEP_M and JOINT_STEP those of Galbot-RUA's (robodojo_tools.py), see NOTICE.
 #: A pose counts as reached within these.
 POS_TOL = 0.002
 ROT_TOL = math.radians(1.0)
@@ -49,17 +49,17 @@ TRAVEL_WEIGHTS = np.array([2.0, 2.0, 1.5, 1.0, 1.0, 0.5])
 JOINT_CLEARANCE = 0.015
 TIP_CLEARANCE = 0.002
 #: Straight lines: the grasp point's target moves and turns at most this much in one action.
-LINE_STEP_M = 0.02
+LINE_STEP_M = 0.025
 LINE_STEP_RAD = math.radians(8.0)
-#: No joint's target moves more than this (radians) in one action, whatever the motion: 3.75 rad/s at 0.04 s
-#: an action.  RoboDojo limits joint1 to joint6 to 5 rad/s (``velocity_limit_sim`` in its
-#: ``env/robot_manager/robot_config/x5.py``), 0.20 rad an action.
-JOINT_STEP = 0.15
+#: No joint's target moves more than this (radians) in one action, whatever the motion: 5 rad/s at 0.04 s an
+#: action, what RoboDojo limits joint1 to joint6 to (``velocity_limit_sim`` in its
+#: ``env/robot_manager/robot_config/x5.py``).
+JOINT_STEP = 0.20
 #: Consecutive line waypoints may not differ by more than this in any joint (a singularity).
 LINE_JUMP_RAD = 0.6
 # (The values below are our own.)
 #: Straight lines are solved at a waypoint per this much travel / turn; actions end between them, so that what one
-#: stretch leaves over of an action goes to the next (one action or more per 2 cm waypoint took 7% more of them).
+#: stretch leaves over of an action goes to the next.
 LINE_FINE_M = 0.01
 LINE_FINE_RAD = math.radians(4.0)
 #: A line that turns the hand by more than this may turn it the other way round (at most a quarter further).

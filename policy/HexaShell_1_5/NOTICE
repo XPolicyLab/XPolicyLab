@@ -14,8 +14,8 @@ Apache License 2.0, Copyright 2026 PyRUA-Lean Contributors
   simulator: the joint ranges, the reading of a gripper that has closed fully, and the lift before going
   home.
   - hexashell/world.py: JOINT_RANGES;
-  - hexashell/motion/ik.py: POS_TOL, ROT_TOL, TRAVEL_WEIGHTS, JOINT_CLEARANCE, TIP_CLEARANCE, LINE_STEP_M,
-    LINE_STEP_RAD, JOINT_STEP, LINE_JUMP_RAD;
+  - hexashell/motion/ik.py: POS_TOL, ROT_TOL, TRAVEL_WEIGHTS, JOINT_CLEARANCE, TIP_CLEARANCE, LINE_STEP_RAD,
+    LINE_JUMP_RAD;
   - hexashell/motion/driver.py: SETTLE_ACTIONS, SETTLE_TOL, REACH_M, REACH_DEG, BLOCK_LAG_M, the change below
     which a gripper counts as still (0.004), the lift before going home (0.06 m, else 0.04 or 0.02), and the
     flatter pitches tried for a pose out of reach (60, 45, 30, 0);
@@ -41,6 +41,11 @@ Apache License 2.0, Copyright 2026 PyRUA-Lean Contributors
   - with one camera, the height read from how far the outline's upright sides reach out on the table plane;
   - in the prompt: coming down over an upright object with one finger on either side, and reaching with the
     other arm or a tilted or level hand where one arm pointing down cannot.
+
+Galbot-RUA (policy/Galbot_RUA in XPolicyLab, https://github.com/XPolicyLab/XPolicyLab/pull/332)
+Apache License 2.0, Copyright 2026 Galbot-RUA Contributors
+  - hexashell/motion/ik.py: JOINT_STEP and LINE_STEP_M have the values of its RoboDojo tools
+    (galbot_rua/runtime/hosts/robodojo_tools.py: JOINT_STEP_RAD, LINE_STEP_M).
 
 OpenAI Codex (https://github.com/openai/codex)
 Apache License 2.0, Copyright 2025 OpenAI
