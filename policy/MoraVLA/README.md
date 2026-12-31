@@ -21,8 +21,9 @@ RoboDojo/
 Start in the RoboDojo root. The reference policy environment uses CPython 3.12.16 on Linux x86-64, pip 25.0.1, PyTorch 2.7.1 with CUDA 12.6 and SDPA. Use a dedicated environment. The simulator has its own dependencies.
 
 ```bash
-conda create -n MoraVLA python=3.12.16 pip=25.0.1 -y
+conda create -n MoraVLA python=3.12.16 pip -y
 conda activate MoraVLA
+python -m pip install --index-url https://pypi.org/simple pip==25.0.1
 cd XPolicyLab/policy/MoraVLA
 bash install.sh
 ```
