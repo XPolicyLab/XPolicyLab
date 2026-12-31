@@ -81,7 +81,7 @@ class RoboDojoSession(Session):
         return cards.task_card(self.first)
 
     def demo_video(self, settings) -> Path | None:
-        return demo.video_for(self.bench, settings.demo_tasks, self.info.get("task_name"))
+        return demo.video_for(self.bench, self.info.get("task_name")) if settings.demonstration else None
 
     def start_pictures(self) -> list[tuple[str, np.ndarray]]:
         return [(cam, self.first.images[cam]) for cam in CAMERAS if cam in self.first.images]

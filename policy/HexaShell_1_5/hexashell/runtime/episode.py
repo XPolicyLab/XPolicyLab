@@ -7,8 +7,8 @@ for with ``robot.look`` follow in one ``user`` message.  The loop ends when the 
 episode, when the model calls ``finish``, or at a limit (replies, time, the gateway giving up); the
 scene is then judged as it stands.  Before the conversation would outgrow the model's context window
 (``context_window``, 256k), the model sums it up and the summary takes its place, as in OpenAI's Codex
-(:mod:`hexashell.runtime.compaction`, :meth:`Episode._compact`).  In the tasks of ``demo_tasks`` the model
-first writes the episode's skill from one official demonstration (:mod:`hexashell.runtime.demo`,
+(:mod:`hexashell.runtime.compaction`, :meth:`Episode._compact`).  With ``demonstration`` on, the model first
+writes the episode's skill from one official demonstration of its task (:mod:`hexashell.runtime.demo`,
 :meth:`Episode._watch_demo`).
 
 What depends on the benchmark (observations, the ``robot`` calls, the task card, the verdict) is
@@ -83,10 +83,9 @@ class Settings:
     #: Anthropic only: what the thinking blocks show ("summarized" or "omitted")
     thinking_display: str = "summarized"
     max_tokens: int = 32000
-    #: the tasks (comma-separated, or a YAML list; "all": every task in demos/robodojo/manifest.json) in which the
-    #: model first writes the episode's own skill from one official demonstration (runtime/demo.py, prompts/demo.md).
-    #: Empty: none
-    demo_tasks: str = ""
+    #: the model first writes the episode's own skill from one official demonstration of its task (runtime/demo.py,
+    #: prompts/demo.md): on or off for every task alike
+    demonstration: bool = False
     max_turns: int = 100
     budget_s: float = 5400.0
     nudges: int = 3
@@ -265,7 +264,7 @@ class Episode:
                         "perception": session.perception, "compact_at": self.compact_at})
 
     def _watch_demo(self) -> bool:
-        """In a task with a demonstration: one request without tool calls shows it after the task card, and the skill
+        """With a demonstration: one request without tool calls shows it after the task card, and the skill
         the model writes from it stays behind the card, through compactions too (runtime/demo.py).  It counts for the
         episode's time and tokens, not as a reply.  Without a skill (no text, a gateway failure) the episode goes on,
         and result.json says so.  False when the episode ended meanwhile."""

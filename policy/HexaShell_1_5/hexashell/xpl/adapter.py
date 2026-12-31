@@ -68,7 +68,8 @@ class PolicyHost:
         from ..runtime import demo
         from ..runtime.episode import Settings
 
-        demo.check("robodojo", Settings.from_config(self.cfg).demo_tasks)
+        if Settings.from_config(self.cfg).demonstration:
+            demo.check("robodojo")
 
     # -- XPolicyLab calls ------------------------------------------------------------------------
     def reset(self) -> None:

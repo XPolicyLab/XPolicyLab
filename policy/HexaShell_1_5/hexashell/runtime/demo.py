@@ -1,9 +1,10 @@
 """The episode's own skill, which the model writes from one official demonstration before its first move.
 
-For the tasks the setting ``demo_tasks`` lists, one video per task lies in ``demos/<bench>/<task>.mp4``: the head
-camera's preview video of episode 0 in RoboDojo's official dataset (``demos/<bench>/manifest.json``; install.sh
-downloads it, :func:`fetch`).  When the episode has started, :func:`pictures` turns it into a few sheets: the first and
-the last picture, what differs between them, enlarged, and key frames in order.  One request without tool calls
+The setting ``demonstration`` turns this on or off for every task alike.  One video per task lies in
+``demos/<bench>/<task>.mp4``: the head camera's preview video of episode 0 in RoboDojo's official dataset
+(``demos/<bench>/manifest.json``; install.sh downloads them, :func:`fetch`).  When the episode has started,
+:func:`pictures` turns it into a few sheets: the first and the last picture, what differs between them, enlarged, and
+key frames in order.  One request without tool calls
 (``prompts/demo.md``, the same for every task) shows them after the task card, and the text of the reply, the skill,
 follows the task card for the rest of the episode, through compactions too (:meth:`Episode._watch_demo`).  The sheets
 are in that request only: no later one carries them, nothing is kept for another episode, and the model gets no
@@ -12,7 +13,7 @@ trajectory, only pictures.
 The idea - look at an official demonstration first, keep only one's own text of it - is Galbot-RUA's
 (policy/Galbot_RUA, see NOTICE); the video reader, the choice of pictures and the prompt here are HexaShell's.
 
-    python -m hexashell.runtime.demo fetch                # download the videos of the tasks deploy.yml lists
+    python -m hexashell.runtime.demo fetch                # download the videos
     python -m hexashell.runtime.demo stack_bowls OUT_DIR  # the sheets of a task's video, for looking at them
 """
 
@@ -62,22 +63,13 @@ def _manifest(bench: str) -> dict:
     return json.loads((DEMOS / bench / "manifest.json").read_text(encoding="utf-8"))
 
 
-def tasks_of(bench: str, setting: str) -> list[str]:
-    """The tasks a ``demo_tasks`` setting names: comma-separated, or ``all`` for every task in the manifest."""
-    if (setting or "").strip().lower() == "all":
-        return [name.removesuffix(".mp4") for name in _manifest(bench)["files"]]
-    return [t.strip() for t in (setting or "").split(",") if t.strip()]
+def video_for(bench: str, task: str | None) -> Path | None:
+    """The video of ``task`` (a ``_random`` variant shares its task's); None for a task the manifest does not have."""
+    name = f"{str(task or '').removesuffix('_random')}.mp4"
+    return DEMOS / bench / name if name in _manifest(bench)["files"] else None
 
 
-def video_for(bench: str, setting: str, task: str | None) -> Path | None:
-    """The video of ``task`` when the setting ``demo_tasks`` lists it (a ``_random`` variant counts as its task)."""
-    name = str(task or "").removesuffix("_random")
-    return DEMOS / bench / f"{name}.mp4" if name and name in tasks_of(bench, setting) else None
-
-
-def _problem(path: Path, entry: dict | None) -> str | None:
-    if entry is None:
-        return f"{path.stem!r} is not in {path.parent / 'manifest.json'}"
+def _problem(path: Path, entry: dict) -> str | None:
     if not path.exists():
         return f"{path} is missing"
     if hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
@@ -85,29 +77,26 @@ def _problem(path: Path, entry: dict | None) -> str | None:
     return None
 
 
-def check(bench: str, setting: str) -> None:
-    """Every listed task has its video, as the manifest has it: found out when the policy server starts, not in the
-    middle of a batch."""
-    tasks = tasks_of(bench, setting)
-    files = _manifest(bench)["files"] if tasks else {}
-    problems = [p for p in (_problem(DEMOS / bench / f"{t}.mp4", files.get(f"{t}.mp4")) for t in tasks) if p]
+def check(bench: str) -> None:
+    """Every video of the manifest is there and as it says: found out when the policy server starts, not in the middle
+    of a batch."""
+    problems = [p for name, entry in _manifest(bench)["files"].items() if (p := _problem(DEMOS / bench / name, entry))]
     if problems:
-        raise ValueError(f"demo_tasks: {problems[0]}" + (f" (and {len(problems) - 1} more)" if problems[1:] else "")
+        raise ValueError(f"demonstration: {problems[0]}" + (f" (and {len(problems) - 1} more)" if problems[1:] else "")
                          + "; download the videos with `python -m hexashell.runtime.demo fetch` (install.sh does), or "
-                           "turn the demonstrations off with HEXASHELL_DEMO_TASKS= (empty)")
+                           "turn the demonstrations off with HEXASHELL_DEMONSTRATION=0")
 
 
-def fetch(bench: str, setting: str) -> None:
-    """Download the listed tasks' videos that are not there yet: from the official dataset, at the manifest's
-    revision.  The dataset is public: no token is needed, and none is sent."""
+def fetch(bench: str) -> None:
+    """Download the manifest's videos that are not there yet: from the official dataset, at the manifest's revision.
+    The dataset is public: no token is needed, and none is sent."""
     import httpx
 
     manifest = _manifest(bench)
     hub = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
-    for task in tasks_of(bench, setting):
-        path = DEMOS / bench / f"{task}.mp4"
-        entry = manifest["files"].get(path.name)
-        if entry is not None and _problem(path, entry) is not None:
+    for name, entry in manifest["files"].items():
+        path = DEMOS / bench / name
+        if _problem(path, entry) is not None:
             url = f"{hub}/datasets/{manifest['dataset']}/resolve/{manifest['revision']}/{entry['source']}"
             try:
                 answer = httpx.get(url, follow_redirects=True, timeout=60)
@@ -252,12 +241,7 @@ def request(sheets: list[Sheet], urls: list[str]) -> dict:
 
 def _main(args: list[str]) -> None:
     if args == ["fetch"]:
-        import yaml
-
-        from .episode import Settings
-
-        cfg = yaml.safe_load((ROOT / "deploy.yml").read_text(encoding="utf-8"))
-        return fetch("robodojo", Settings.from_config(cfg).demo_tasks)
+        return fetch("robodojo")
     from ..vision.overlay import jpeg
 
     task, folder = args[0].removesuffix("_random"), Path(args[1])

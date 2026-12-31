@@ -4,8 +4,8 @@
 # place for them, and wins over the caller's environment. sam3_url is set from its SAM3_PORT. One more
 # setting is left at its default here: request_timeout_s (900).
 # The task-specific content the model gets is the instruction and RoboDojo's official Description and Scoring
-# (obs["extra_info"]["detailed_instruction"], RoboDojo fbfbbcb or later), verbatim in the task card, and in the
-# tasks of demo_tasks (below) one official demonstration.
+# (obs["extra_info"]["detailed_instruction"], RoboDojo fbfbbcb or later), verbatim in the task card, and one
+# official demonstration of the task (demonstration, below).
 policy_name: HexaShell_1_5
 protocol: ws
 host: localhost
@@ -52,11 +52,11 @@ data_parallel_size: 0
 session_header: false
 
 # -- the demonstration --------------------------------------------------------------------------
-# the tasks in which the model first watches one official demonstration (demos/robodojo/<task>.mp4, which install.sh
-# downloads from the RoboDojo-Benchmark/RoboDojo dataset) and writes the episode's own skill from it, before its first
-# move (hexashell/runtime/demo.py, prompts/demo.md). A task's _random variant counts as the task. A YAML list, or
-# all (every task in demos/robodojo/manifest.json); [] or HEXASHELL_DEMO_TASKS= (empty) turns it off
-demo_tasks: [store_laptop_and_headphones, play_Xylophone, insert_key, fold_clothes, fill_egg_holder, make_kong]
+# before its first move the model watches one official demonstration of the task (demos/robodojo/<task>.mp4, which
+# install.sh downloads from the RoboDojo-Benchmark/RoboDojo dataset) and writes the episode's own skill from it
+# (hexashell/runtime/demo.py, prompts/demo.md). A task's _random variant shares its video. On or off for every task
+# alike: false, or HEXASHELL_DEMONSTRATION=0, turns it off
+demonstration: true
 
 # -- limits of one episode ----------------------------------------------------------------------
 max_turns: 100
