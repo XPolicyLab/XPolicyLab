@@ -25,12 +25,18 @@ from ..vision import overlay
 from ..vision.cameras import cameras_for, check_cam
 from ..vision.fingertips import Watch, read as read_tips
 
-PUBLIC = ("goto", "gripper", "home", "wait", "reach", "find", "measure", "to_world", "to_pixel", "task",
+PUBLIC = ("goto", "both", "gripper", "home", "wait", "mark", "reach", "find", "measure", "to_world", "to_pixel", "task",
           "state", "image", "look", "camera", "things")
 #: The calls that may close a hand on something or let go of it (see RobotHost._carry).
-MOTIONS = ("goto", "gripper", "home", "wait")
+MOTIONS = ("goto", "both", "gripper", "home", "wait")
+#: What each arm of robot.both may be given: goto's arguments.
+BOTH_ARGS = ("xyz", "by", "pitch", "yaw", "roll", "grip", "path")
+#: The gap between the pads has changed since the close when it has shrunk by this share of it and by this much (m).
+SHRUNK, SHRUNK_M = 0.08, 0.003
 #: The height of a Thing measured from one picture is a guess when its centre may be off by more than this (mm).
 ROUGH_MM = 10.0
+#: Points robot.mark keeps per hand at most.
+MARKS_MAX = 6
 
 
 def describe_verdict(verdict: dict | None) -> str:
@@ -65,6 +71,8 @@ class RobotHost:
         self.driver = Driver(self, first, log=self.log, rig=rig)
         self.scene = scene
         self.verdict: dict | None = None
+        #: the end state in the skill the model wrote from the demonstration, for robot.task (runtime/demo.py)
+        self.end_state = ""
         #: the perception told when a hand closes on something and lets go (see _carry), if any
         self.carry = None
         if scene is not None:
@@ -154,8 +162,7 @@ class RobotHost:
     # -- motion ------------------------------------------------------------------------------------
     def _goto(self, arm, xyz=None, *, by=None, pitch=None, yaw=None, roll=None, grip=None, path="auto",
               dry_run=False):
-        spec = dict(xyz=None if xyz is None else point_of(xyz), by=by, pitch=_num(pitch, "pitch"),
-                    yaw=_num(yaw, "yaw"), roll=_num(roll, "roll"), grip=grip, path=path)
+        spec = _goto_spec(xyz=xyz, by=by, pitch=pitch, yaw=yaw, roll=roll, grip=grip, path=path)
         if dry_run:  # True, or an earlier dry run to go on from (Driver.chain_goto)
             return self.driver.chain_goto(arm, _after(dry_run), **spec)
         move = self.driver.goto(arm, **spec)
@@ -163,11 +170,45 @@ class RobotHost:
             self._receipt(move)
         if self.fingertips:
             self._look_at_tips(move)
+            self._look_at_the_other(move)
         if not move.moved:
             # a request that cannot be carried out: an error, as for any other bad argument, so that the
             # motions after it in the cell do not run from the wrong place
             raise CallFailed("NotExecuted", str(move))
         return move
+
+    def _both(self, left=None, right=None):
+        specs = {}
+        for arm, spec in (("left", left), ("right", right)):
+            if spec == "home":
+                specs[arm] = spec
+                continue
+            if not isinstance(spec, dict) or not spec:
+                raise Refused(f"both: {arm} takes a dict of goto's arguments, {arm}=dict(xyz=(x, y, z), pitch=90) say, "
+                              f"{arm}=dict(grip='close') for its gripper alone, or {arm}='home'; to move one arm only, use goto, "
+                              "gripper or home")
+            unknown = [str(key) for key in spec if key not in BOTH_ARGS]
+            if unknown:
+                raise Refused(f"both: {arm} has no {', '.join(unknown)}; it takes {', '.join(BOTH_ARGS)}")
+            specs[arm] = spec if set(spec) == {"grip"} else _goto_spec(**spec)
+        start = self.driver.actions
+        done = self.driver.both(specs["left"], specs["right"], things=self._solids())
+        for arm, part in done.items():
+            if isinstance(part, R.Move) and self.held_width:
+                self._receipt(part)
+            if self.fingertips and not isinstance(part, R.PlannedGrip):
+                self._look_at_tips(part, arm)
+            part.steps_used = None  # said once, for both
+        result = R.Both(left=done["left"], right=done["right"], steps=self.driver.actions - start, steps_used=self.snap.step)
+        if any(isinstance(part, R.Move) and not part.moved or isinstance(part, R.Homing) and part.planned for part in done.values()):
+            raise CallFailed("NotExecuted", str(result))
+        return result
+
+    def _mark(self, arm, points):
+        if not isinstance(points, dict) or len(points) > MARKS_MAX:
+            raise Refused(f"mark: name up to {MARKS_MAX} points, robot.mark('left', tip=(x, y, z), handle=(x, y, z)) say")
+        points = {str(name)[:40]: tuple(float(v) for v in point_of(p)) for name, p in points.items()}
+        return R.Marked(arm=arm, points=points, held=self.driver.mark(arm, points))
 
     def _reach(self, arm, xyz, *, pitch=None, yaw=None, roll=None):
         return self.driver.reach(arm, point_of(xyz), pitch=_num(pitch, "pitch"), yaw=_num(yaw, "yaw"),
@@ -178,31 +219,56 @@ class RobotHost:
         d = self.driver
         if move.moved and d.carrying(move.arm):
             move.held_m = round(d.rig.gripper.gap(float(d.now.arms[move.arm].gripper), True), 4)
+            was = d.caught_gap.get(move.arm)
+            if was is not None and was - move.held_m > max(SHRUNK * was, SHRUNK_M):
+                move.held_was = round(was, 4)
 
     def _look_at_tips(self, done: R.Move | R.Grip | R.Homing, arm: str | None = None) -> None:
         """fingertips: what the wrist picture shows between the fingertips of a gripper that ends closed fully, and
         whether something thin it held is gone.  ``arm``: which one, for a Homing."""
         arm, d = arm or done.arm, self.driver
-        if isinstance(done, R.Move) and not done.moved:
+        if isinstance(done, R.Move) and not done.moved or isinstance(done, R.Homing) and done.planned:
             return
         watch = self.tips[arm]
         if not d.squeezing(arm) or d.now.arms[arm].gripper > d.rig.gripper.closed:
             watch.reset()
-            d.maybe_thin[arm] = False
+            d.maybe_thin[arm] = d.sees_thin[arm] = False
             return
         picture, cam = self.pictures_now().get(f"{arm}_wrist"), self.cameras_now().get(f"{arm}_wrist")
         if picture is None or cam is None:
             return
         seen = read_tips(picture, cam, arm, self.snap.arms[arm])
         said, gone = watch.take(seen, d.grasp_pose(arm)[:3, 3], closing=isinstance(done, R.Grip))
-        d.maybe_thin[arm] = watch.held is not False
+        gone, watch.slipped = gone or watch.slipped, False
+        d.maybe_thin[arm], d.sees_thin[arm] = watch.held is not False, watch.held is True
         self.log({"kind": "tips", "arm": arm, "seen": seen, "said": said, **({"gone": True} if gone else {})})
         if not isinstance(done, R.Homing):
             done.tips = said
+        if isinstance(done, R.Grip) and said == "something":
+            done.holding = True
         if gone and not isinstance(done, R.Grip):
             done.dropped = True
             done.notes.insert(0, f"the {arm}_wrist picture shows nothing between the fingertips any more: what they held "
                                  "has slipped out")
+            d.marks[arm] = {}
+            if isinstance(done, R.Move):
+                done.turned, done.marks = None, {}
+
+    def _look_at_the_other(self, move: R.Move) -> None:
+        """fingertips: whether something thin that the hand at rest holds slipped out while ``move`` ran."""
+        other, d = "right" if move.arm == "left" else "left", self.driver
+        watch = self.tips[other]
+        if not move.moved or watch.held is not True or not d.squeezing(other):
+            return
+        picture, cam = self.pictures_now().get(f"{other}_wrist"), self.cameras_now().get(f"{other}_wrist")
+        if picture is None or cam is None:
+            return
+        _, gone = watch.take(read_tips(picture, cam, other, self.snap.arms[other]), d.grasp_pose(other)[:3, 3])
+        if gone:
+            watch.slipped = True  # (its own next motion reports it as dropped)
+            d.maybe_thin[other] = d.sees_thin[other] = False
+            move.notes.append(f"meanwhile the {other} hand lost what it held: its wrist picture shows nothing between the "
+                              "fingertips any more")
 
     def _gripper(self, arm, opening, dry_run=False):
         if dry_run:
@@ -224,8 +290,8 @@ class RobotHost:
             n = int(n)
         except (TypeError, ValueError):
             raise Refused("wait(n): n is a whole number of steps, 1..200") from None
-        steps = self.driver.wait(n)
-        return R.Waited(steps=steps, steps_used=self.snap.step, step_s=self.rig.step_s)
+        moved = self.driver.wait(n)
+        return R.Waited(steps=n, steps_used=self.snap.step, step_s=self.rig.step_s, moved_m=round(moved, 4))
 
     # -- perception ------------------------------------------------------------------------------
     def _need_scene(self):
@@ -281,7 +347,7 @@ class RobotHost:
         for arm in self.rig.arms:
             pose = self.driver.start_pose[arm]
             start[arm] = (tuple(round(float(v), 3) for v in pose[:3, 3]), display_angles(pose[:3, :3]))
-        return R.TaskInfo(instruction=self.snap.instruction, step=self.snap.step, start=start)
+        return R.TaskInfo(instruction=self.snap.instruction, step=self.snap.step, start=start, end_state=self.end_state)
 
     def _state(self):
         arms = {}
@@ -292,9 +358,10 @@ class RobotHost:
             holding = self.driver.holding(arm)
             width = (round(self.rig.gripper.gap(float(reading.gripper), True), 4)
                      if self.held_width and holding is True else None)
+            thin = holding is False and self.driver.squeezing(arm) and self.tips[arm].held is True
             arms[arm] = R.ArmStatus(arm=arm, at=tuple(round(float(v), 4) for v in pose[:3, 3]),
                                     angles=display_angles(pose[:3, :3]), gripper=round(float(reading.gripper), 3),
-                                    goal=float(self.driver.grip_goal[arm]), holding=holding,
+                                    goal=float(self.driver.grip_goal[arm]), holding=True if thin else holding, thin=thin,
                                     joints=tuple(round(float(v), 4) for v in reading.joints),
                                     home_dist_m=dist, home_turn_deg=turn, width_m=width)
         return R.Status(step=self.snap.step, arms=arms)
@@ -385,6 +452,12 @@ def _after(dry_run):
         return int(dry_run.chain)
     raise Refused("dry_run takes True or the result of an earlier dry run (a Move of goto(..., dry_run=...) or a "
                   "Grip of gripper(..., dry_run=...))")
+
+
+def _goto_spec(xyz=None, by=None, pitch=None, yaw=None, roll=None, grip=None, path="auto") -> dict:
+    """goto's arguments as the driver takes them."""
+    return dict(xyz=None if xyz is None else point_of(xyz), by=by, pitch=_num(pitch, "pitch"), yaw=_num(yaw, "yaw"),
+                roll=_num(roll, "roll"), grip=grip, path=path)
 
 
 def point_of(value) -> np.ndarray:

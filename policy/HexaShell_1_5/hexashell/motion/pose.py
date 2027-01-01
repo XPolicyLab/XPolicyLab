@@ -21,6 +21,8 @@ from ..geometry import rot_x, rot_y, rot_z, wrap_deg
 
 #: Below this horizontal share of the pointing direction the gripper counts as vertical.
 _VERTICAL = math.sin(math.radians(1.0))
+#: A held thing counts as turned over once its upright axis leans by more than this from how it stood at the close.
+TILT_DEG = 40.0
 
 
 def rotation_of(pitch: float, yaw: float, roll: float) -> np.ndarray:
@@ -36,6 +38,24 @@ def down_at_grasp(grasp: np.ndarray, end: np.ndarray) -> tuple[float, float, flo
     Use the hand rotations themselves, since reported angles can fold roll into yaw.
     """
     return tuple(float(x) for x in -(grasp @ end[2]))
+
+
+def facing(v) -> str:
+    """The way a world direction points, in words: "left", "away from the robot", "up and right"."""
+    names = [("left", "right"), ("towards the robot", "away from the robot"), ("down", "up")]
+    size = np.abs(np.asarray(v, float))
+    main = [i for i in np.argsort(-size) if size[i] >= 0.4 * size.max()][:2]
+    return " and ".join(names[i][int(v[i] > 0)] for i in main)
+
+
+def turned(grasp: np.ndarray, end: np.ndarray) -> tuple[str, str, str] | None:
+    """How what a hand caught at rotation ``grasp`` lies at rotation ``end``, supposing it has not moved in the hand: the
+    way the side now at its bottom faced at the close, the way the side now on top did, and where its former top faces now.
+    None while it stands within TILT_DEG of how it stood."""
+    turn = end @ grasp.T
+    if turn[2, 2] >= math.cos(math.radians(TILT_DEG)):
+        return None
+    return facing(-turn[2]), facing(turn[2]), facing(turn[:, 2])
 
 
 def angles_of(rot: np.ndarray) -> tuple[float, float, float]:

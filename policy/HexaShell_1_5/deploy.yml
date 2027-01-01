@@ -57,9 +57,12 @@ session_header: false
 # (hexashell/runtime/demo.py, prompts/demo.md). A task's _random variant shares its video. On or off for every task
 # alike: false, or HEXASHELL_DEMONSTRATION=0, turns it off
 demonstration: true
+# the first finish("done") of an episode does not end it yet: the model is shown the scene at the start and now, and how
+# the demonstration ended, and goes through the result once more (prompts/finish.md); the next finish ends it
+last_check: true
 
 # -- limits of one episode ----------------------------------------------------------------------
-max_turns: 100
+max_turns: 150
 budget_s: 5400
 nudges: 3
 # the conversation keeps at most images_max pictures and images_bytes_max bytes of them as sent

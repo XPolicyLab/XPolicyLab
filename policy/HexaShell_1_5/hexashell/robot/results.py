@@ -50,16 +50,25 @@ class Move:
     #: the gap between the pads at the end when the hand holds something (m); None: not holding, or not reported
     #: (the setting held_width, robot/host.py)
     held_m: float | None = None
+    #: and that gap when the fingers closed on it, where it has changed since: it turns or slides in them (m)
+    held_was: float | None = None
     #: dry runs: the id a reachable dry run is kept under, for a dry run
     #: after it (goto(..., dry_run=this Move)); and whether this one started where an earlier one left the arm
     chain: int | None = None
     after: bool = False
     #: Carry dry runs only. World unit vector at the close that would point down here without slip.
     down_at_grasp: tuple[float, float, float] | None = None
+    #: what the hand holds, supposing it has not moved in it since the close: how it is turned there (motion/pose.py: turned),
+    #: and where the points named on it are (robot.mark)
+    turned: tuple[str, str, str] | None = None
+    marks: dict[str, tuple[float, float, float]] = field(default_factory=dict)
     #: the height of the lowest point of the hand and what it holds - there, or for a dry run at the pose it
     #: checks - and what that point belongs to (None: the hand's shape is not known)
     lowest: float | None = None
     lowest_part: str = ""
+    #: where that point is on the held Thing: how low the hand itself comes, and with what
+    lowest_hand: float | None = None
+    lowest_hand_part: str = ""
     #: for a gripper that ends closed fully, what its wrist picture shows between the fingertips: "empty", "something"
     #: or "unclear" (vision/fingertips.py); None: not closed fully, or not looked at (the setting fingertips)
     tips: str | None = None
@@ -74,9 +83,12 @@ class Move:
         tp, ty, tr = self.target_angles
         goal = f"{_xyz(self.target)} pitch {_deg(tp)} yaw {_deg(ty)} roll {_deg(tr)}"
         low = f"  lowest z {self.lowest:.3f} ({self.lowest_part})" if self.lowest is not None else ""
+        if self.lowest_hand is not None:
+            low += f", the hand itself {self.lowest_hand:.3f} ({self.lowest_hand_part})"
         left = low + ("" if self.steps_used is None else f"  [{self.steps_used} steps used]")
         if self.held_m is not None:
-            left = f"  holding ~{100 * self.held_m:.1f} cm" + left
+            was = f" (~{100 * self.held_was:.1f} at the close)" if self.held_was is not None else ""
+            left = f"  holding ~{100 * self.held_m:.1f} cm{was}" + left
         elif self.tips == "something":
             left = "  holding something thin" + left
         if self.dry_run:
@@ -96,10 +108,43 @@ class Move:
             what = "BLOCKED" if self.blocked else "short of target"
             lines = [f"Move {self.arm}: {what} — at {pose}, {self.err_mm:.0f} mm / {self.err_deg:.0f}° "
                      f"from {goal}  {self.steps} steps{left}"]
+        if self.moved or self.dry_run and self.reached:
+            lines += self._held()
         lines += [f"  note: {n}" for n in self.notes]
         if self.alternatives:
             lines.append("  reachable instead: " + "; ".join(self.alternatives))
         return "\n".join(lines)
+
+    def _held(self) -> list[str]:
+        """How what the hand holds lies there, and where its named points are."""
+        lines, would = [], self.dry_run
+        if self.turned is not None:
+            bottom, top, lid = self.turned
+            lines.append(f"  what it holds {'would be' if would else 'is'} turned over: at the bottom the side that faced {bottom} "
+                         f"at the close, on top the side that faced {top}; its former top {'would face' if would else 'faces'} {lid}")
+        for name, p in self.marks.items():
+            up = 100 * (p[2] - self.at[2])
+            where = "level with the grasp point" if abs(up) < 0.5 else f"{abs(up):.1f} cm {'above' if up > 0 else 'BELOW'} the grasp point"
+            lines.append(f"  '{name}' {'would be ' if would else ''}at {_xyz(p)}, {where}")
+        return lines
+
+    __str__ = __repr__
+
+
+@dataclass
+class Marked:
+    """robot.mark: points named on what a hand holds, or is to catch."""
+    arm: str
+    points: dict[str, tuple[float, float, float]]
+    held: bool | None  # None: its fingers are closed, and it is not clear whether they hold something thin
+
+    def __repr__(self) -> str:
+        if not self.points:
+            return f"Marks {self.arm}: none"
+        names = ", ".join(f"'{name}' {_xyz(p)}" for name, p in self.points.items())
+        where = {True: "on what it holds now", False: "they go with what this hand catches at its next close",
+                 None: "on what is between its closed fingers, if anything is"}[self.held]
+        return f"Marks {self.arm}: {names} - {where}; its results say where they are"
 
     __str__ = __repr__
 
@@ -170,15 +215,20 @@ class Grip:
     notes: list[str] = field(default_factory=list)
     tips: str | None = None  # as Move.tips
 
+    @property
+    def ok(self) -> bool:
+        """The fingers opened or closed as they were told; whether they caught something is ``holding``."""
+        return self.goal > 0.05 or self.holding is not None
+
     def __repr__(self) -> str:
         left = "" if self.steps_used is None else f"  [{self.steps_used} steps used]"
         if self.goal <= 0.05:
-            if self.holding:
+            if self.tips == "something":
+                state = "closed fully on something thin (holding: seen between the fingertips in its wrist picture)"
+            elif self.holding:
                 state = f"closed on something ~{100 * self.width_m:.1f} cm wide (holding)"
             elif self.holding is None:
                 state = f"the fingers did not close (still ~{100 * self.width_m:.1f} cm apart)"
-            elif self.tips == "something":
-                state = "closed fully on something thin (seen between the fingertips in its wrist picture)"
             elif self.tips == "empty":
                 state = "closed fully, empty (nothing between the fingertips in its wrist picture)"
             else:
@@ -193,18 +243,43 @@ class Grip:
 
 
 @dataclass
+class Both:
+    """robot.both: a motion of each arm in the same steps."""
+    left: Move | Grip | PlannedGrip | Homing
+    right: Move | Grip | PlannedGrip | Homing
+    steps: int = 0  # of the longer one
+    steps_used: int | None = None
+
+    @property
+    def ok(self) -> bool:
+        """Both arms did what they were told (.ok of each)."""
+        return self.left.ok and self.right.ok
+
+    def __repr__(self) -> str:
+        used = "" if self.steps_used is None else f"  [{self.steps_used} steps used]"
+        ran = all(done.moved if isinstance(done, Move) else not getattr(done, "planned", False) for done in (self.left, self.right))
+        lines = [f"Both arms: {self.steps} steps{used}" if ran else "Both arms: NOT executed"]
+        return "\n".join(lines + ["  " + line for done in (self.left, self.right) for line in repr(done).split("\n")])
+
+    __str__ = __repr__
+
+
+@dataclass
 class Homing:
     arms: dict[str, tuple[float, float]]  # arm -> (distance mm, turn deg) from its start pose
     steps: int = 0
     steps_used: int | None = None
     notes: list[str] = field(default_factory=list)
     dropped: bool = False  # what a gripper had caught is gone: it closed fully, on this motion or before it
+    planned: bool = False  # not done: robot.both could not do the other arm's motion
 
     @property
     def ok(self) -> bool:
-        return all(d <= 10.0 and t <= 3.0 for d, t in self.arms.values()) and not self.dropped
+        return all(d <= 10.0 and t <= 3.0 for d, t in self.arms.values()) and not self.dropped and not self.planned
 
     def __repr__(self) -> str:
+        if self.planned:
+            return "\n".join([f"Home {arm}: can be done" for arm in self.arms] + [f"  note: {n}" for n in self.notes])
         left = "" if self.steps_used is None else f"  [{self.steps_used} steps used]"
         parts = []
         for arm, (d, t) in self.arms.items():
@@ -226,6 +301,12 @@ class PlannedGrip:
     dry_run: bool = True
     chain: int | None = None  # the id it is kept under, for a dry run after it
     after: bool = False  # planned where an earlier dry run left the arm
+    ok: bool = True  # as a Move's, so that a chain of dry runs can test every result alike
+
+    @property
+    def holding(self) -> bool:
+        """A planned close is supposed to catch what is between the fingers."""
+        return self.opening <= 0.05
 
     def __repr__(self) -> str:
         head = f"Grip {self.arm} (dry run{', continued' if self.after else ''}): "
@@ -424,6 +505,7 @@ class ArmStatus:
     home_turn_deg: float
     #: the gap between the pads when closed on something (m); None: not holding, or not reported (held_width)
     width_m: float | None = None
+    thin: bool = False  # closed fully, with something thin seen between the fingertips
 
     @property
     def xyz(self):
@@ -432,7 +514,8 @@ class ArmStatus:
     def __repr__(self) -> str:
         p, y, r = self.angles
         if self.goal <= 0.05:
-            grip = ("closed, holding" + (f" ~{100 * self.width_m:.1f} cm" if self.width_m is not None else "")
+            grip = ("closed, holding" + (" something thin" if self.thin else f" ~{100 * self.width_m:.1f} cm"
+                                         if self.width_m is not None else "")
                     if self.holding else "closed fully (empty, or something thin)"
                     if self.holding is not None else "told to close, but the fingers stayed about fully open")
         else:
@@ -493,10 +576,13 @@ class Waited:
     steps_used: int | None = None
     #: simulated seconds of a step in which nothing moves (RoboDojo: 0.04)
     step_s: float = 0.04
+    #: how far a hand moved meanwhile (m)
+    moved_m: float = 0.0
 
     def __repr__(self) -> str:
         left = "" if self.steps_used is None else f"  [{self.steps_used} steps used]"
-        return f"Waited {self.steps} steps ({self.step_s * self.steps:.2f} s){left}"
+        still = f"the arms moved {1000 * self.moved_m:.0f} mm" if self.moved_m >= 0.001 else "the arms were still already"
+        return f"Waited {self.steps} steps ({self.step_s * self.steps:.2f} s): {still}{left}"
 
     __str__ = __repr__
 
@@ -522,6 +608,7 @@ class TaskInfo:
     instruction: str
     step: int | None  # the steps used so far
     start: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]]
+    end_state: str = ""  # the end state in the skill the model wrote from the demonstration
 
     def __repr__(self) -> str:
         lines = [f"Task: {self.instruction}"]
@@ -530,6 +617,8 @@ class TaskInfo:
         for arm, (xyz, ang) in self.start.items():
             lines.append(f"Start pose {arm}: grasp point {_xyz(xyz)} pitch {_deg(ang[0])} yaw {_deg(ang[1])} "
                          f"roll {_deg(ang[2])}")
+        if self.end_state:
+            lines.append(f"End state in your skill: {self.end_state}")
         return "\n".join(lines)
 
     __str__ = __repr__

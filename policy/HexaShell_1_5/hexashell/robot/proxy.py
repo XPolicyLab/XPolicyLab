@@ -52,9 +52,18 @@ class Robot:
         return self._call("goto", (arm, xyz), dict(by=by, pitch=pitch, yaw=yaw, roll=roll, grip=grip,
                                                     path=path, dry_run=dry_run))
 
+    def both(self, left, right):
+        """Move both arms in the same steps: it takes the steps of the longer motion, not their sum.
+
+        left, right: a dict of goto's arguments for that arm, e.g. dict(xyz=(x, y, z), pitch=90, grip='open') or
+        dict(by=(0, 0, 0.1)); dict(grip='close') for its gripper alone; or 'home'.  Both start at once; each ends as goto,
+        gripper or home would.  Returns a Both (.left, .right: a Move, Grip or Homing; .ok; .steps).  When either cannot be done, or
+        the arms would come too close to each other on the way, it raises NotExecuted and neither moves."""
+        return self._call("both", (left, right), {})
+
     def gripper(self, arm, opening, dry_run=False):
         """Open or close a gripper: 'open', 'close' or 0..1 (1 = fully open, ~8.9 cm gap).
-        Returns a Grip (.opening, .width_m, .holding: True when the fingers stopped on something,
+        Returns a Grip (.ok: done as told; .opening, .width_m, .holding: True when the fingers stopped on something,
         False when open or closed fully, None when told to close they stayed about fully open; .tips:
         closed fully, what the wrist picture shows between the fingertips).  Closing keeps squeezing
         until changed.  dry_run=True, or an earlier dry run to go on from, only plans it (nothing moves,
@@ -69,10 +78,19 @@ class Robot:
         return self._call("home", (arm,), {})
 
     def wait(self, n):
-        """Hold everything still for n steps (one step = 0.04 s of simulated time), n <= 200."""
+        """Hold everything still for n steps (one step = 0.04 s of simulated time), n <= 200, for things that move by
+        themselves: the other motions return once the arm stands still.  Returns a Waited (.moved_m)."""
         return self._call("wait", (n,), {})
 
-    def reach(self, arm, xyz, *, pitch=None, yaw=None, roll=None):
+    def mark(self, arm, **points):
+        """Name points on what ``arm`` holds, or on what it is about to close on, in world coordinates as they are now:
+        robot.mark('right', tip=(x, y, z), handle=(x, y, z)); up to 6; without points, none are kept.  From then on they go
+        with that hand, supposing that the thing does not slip in it: each of its Moves, dry runs that carry it included,
+        prints where they are, and .marks has them ({'tip': (x, y, z), ...}).  The other hand takes them over when it closes
+        on the same thing.  Nothing moves, no steps."""
+        return self._call("mark", (arm, points), {})
+
+    def reach(self, arm, xyz, pitch=None, yaw=None, roll=None):
         """Which angles ``arm`` reaches the point ``xyz`` with: for each pitch from 90 (straight down) to 0
         (level), the yaws, tried every 15 degrees, at roll 0 (or ``roll``); ``pitch`` or ``yaw`` given: only
         that one.  With both given: the heights it reaches with them over that x, y, to the mm.  The end pose
@@ -121,7 +139,7 @@ class Robot:
     # -- reading ---------------------------------------------------------------------------------
     @property
     def task(self):
-        """The task: instruction, steps used, start pose of each arm."""
+        """The task: instruction, steps used, start pose of each arm, and the end state in your skill."""
         return self._call("task", (), {})
 
     def state(self):
@@ -157,5 +175,5 @@ class Robot:
         return self._call("things", (), {})
 
     def __repr__(self) -> str:
-        return ("robot: goto, gripper, home, wait, reach | find, measure, to_world, to_pixel | "
+        return ("robot: goto, both, gripper, home, wait, mark, reach | find, measure, to_world, to_pixel | "
                 "task, state, image, look, camera, things")

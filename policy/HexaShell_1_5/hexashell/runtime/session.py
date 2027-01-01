@@ -82,6 +82,12 @@ class Session:
         """(camera, picture) the model gets with the task card; they stay in the conversation."""
         raise NotImplementedError
 
+    def end_state(self, text: str) -> None:
+        """The end state in the skill the model has written: robot.task repeats it."""
+        host = getattr(self, "host", None)
+        if host is not None:
+            host.end_state = text
+
     @property
     def step(self) -> int | None:
         raise NotImplementedError

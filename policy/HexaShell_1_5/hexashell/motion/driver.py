@@ -6,11 +6,12 @@ closed gripper keeps squeezing what it holds).  RoboDojo moves a gripper at most
 range per action, and reports the opening it applied (not the fingers' real position).
 
 A motion is planned in full before it starts.  A pose the arm cannot take exactly, or without a path to
-it that is clear of the table, is refused: nothing moves, and the result gives the reason and, for a pose
-out of reach, any reachable poses found near it.  ``reach`` lists the angles that reach a point.  Neither
-objects nor the other arm are looked at.  A planned motion runs to its end at one pace (:mod:`.ik`),
-whatever it meets.  Its result then states the readings: where the grasp point ended, how far behind its
-command, how low the hand came, what the gripper reads.  What they mean for the task, and what to do next, is left to the model.
+it that is clear of the table and of what stands fixed on it (the stand of the head camera, the feet of the arms), is
+refused: nothing moves, and the result gives the reason and, for a pose out of reach, any reachable poses found near it.
+``reach`` lists the angles that reach a point.  Objects are not looked at, nor the other arm, but by ``both``, which moves
+the two arms in the same actions.  A planned motion runs to its end at one pace (:mod:`.ik`), whatever it meets.  Its
+result then states the readings: where the grasp point ended, how far behind its command, how low the hand came, what the
+gripper reads.  What they mean for the task, and what to do next, is left to the model.
 
 The rig (:mod:`.rig`; RoboDojo's by default) says where the arms stand, where the table is and how
 the gripper's reading relates to the fingers, so the same driver runs another table of X5 arms.
@@ -20,7 +21,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import Callable, Protocol, Sequence
+from typing import Callable, Iterable, Iterator, Protocol, Sequence
 
 import numpy as np
 
@@ -29,9 +30,9 @@ from ..robot.results import Grip, Homing, Move, PlannedGrip, Reach
 from ..state import ArmReading, Snapshot
 from ..world import ARMS, GRIPPER_EPS
 from . import ik
-from .chain import arm_chain, slide
-from .hand import Lowest, box_points, load_hand, put
-from .pose import angles_of, down_at_grasp, rotation_of
+from .chain import arm_chain, arm_gap, link_points, slide
+from .hand import Lowest, box_points, depth_in, filled, load_hand, load_skin, put
+from .pose import angles_of, down_at_grasp, rotation_of, turned
 from .rig import ROBODOJO, Rig
 
 #: After the last waypoint: at most this many actions until every joint is within SETTLE_TOL.  The number of
@@ -63,6 +64,21 @@ SAME_DEG = 0.5
 SWING_SAVES = 3
 #: A pose whose lowest point (see Driver._lowest) would be more than this below the table top gets a note.
 UNDER_TABLE_M = 0.005
+#: Two motions in the same actions (Driver.both) are refused when the arms' centre lines would come closer than this
+#: on the way - the hands are 17 cm wide -, or closer than they start, where that is less.
+ARMS_APART_M = 0.08
+#: A hand that closes within this distance of the other one, which holds a thing with named points, takes that thing over.
+HAND_OVER_M = 0.35
+#: and one that closes this near the measured box of what the other one holds has that thing's size from then on.
+HANDED_M = 0.02
+#: A motion is refused when a point of the hand would be deeper than this in something fixed (Rig.fixed), or a point of the
+#: measured thing it holds deeper than HELD_INTO_FIXED_M.  In the simulator a hand pressed against one of them reads up to 5 mm.
+INTO_FIXED_M = 0.006
+HELD_INTO_FIXED_M = 0.01
+#: No part of the hand is farther than this from the grasp point.
+HAND_REACH_M = 0.20
+#: What a hand caught is surely the measured thing it closed in when that is at most this much wider than the pads are apart.
+FITS_M = 0.04
 #: Refused dry runs that still look for poses "reachable instead" in one turn: that takes most of a
 #: refusal's time, and a cell that tries one pose after another does not read it (Driver.reach answers
 #: such a search in one call).
@@ -130,6 +146,25 @@ class Solid:
         return bool(over) and self.bottom - grow <= point[2] <= self.top + grow
 
 
+@dataclass
+class Plan:
+    """A motion of one arm that can be done: where it goes, and the joint targets of its actions one by one."""
+
+    arm: str
+    point: np.ndarray  # what was asked: the grasp point,
+    want: tuple[float, float, float]  # its angles,
+    goal_grip: float | None  # and the gripper's opening on the way
+    start: np.ndarray  # the joints it starts at
+    target: np.ndarray  # the grasp pose it ends at
+    way: ik.Path
+    actions: list[np.ndarray]
+    notes: list[str]
+
+    @property
+    def final_q(self) -> np.ndarray:
+        return self.way.waypoints[-1]
+
+
 def parse_opening(opening) -> float:
     if isinstance(opening, str):
         word = opening.strip().lower()
@@ -183,12 +218,27 @@ class Driver:
         self.trail = {arm: [first.arms[arm].joints.copy()] for arm in arms}
         # per arm, the grasp pose and the step of the latest close that caught something
         self.caught: dict[str, tuple[np.ndarray, int | None] | None] = {arm: None for arm in arms}
+        # per arm, its grasp pose at its latest close, whatever that caught, and the points named on what it holds, in that
+        # hand's frame; and those named before the close that is to catch it, in the world (see mark)
+        self.closed_at: dict[str, np.ndarray | None] = {arm: None for arm in arms}
+        self.marks: dict[str, dict[str, np.ndarray]] = {arm: {} for arm in arms}
+        self.marks_next: dict[str, dict[str, np.ndarray]] = {arm: {} for arm in arms}
+        # per arm, the gap between its pads when its latest close caught something (m), and whether what it holds is surely
+        # the measured Thing of held_box (see _record_grasp)
+        self.caught_gap: dict[str, float] = {}
+        self.sure_load = {arm: False for arm in arms}
         # per arm, the label of the measured Thing it holds and that Thing's corners as the hand holds it (in the
         # grasp frame, see motion/hand.py)
         self.held_box: dict[str, tuple[str, np.ndarray] | None] = {arm: None for arm in arms}
         # per arm, whether its fingers, closed fully, may have something thin between them (cloth, a coin), by
-        # what the wrist picture shows (see RobotHost._look_at_tips); False where nobody looks
+        # what the wrist picture shows (see RobotHost._look_at_tips), and whether it plainly shows that; False where nobody looks
         self.maybe_thin = {arm: False for arm in arms}
+        self.sees_thin = {arm: False for arm in arms}
+        # per arm, whether a motion of the other one has already said that what it had caught is gone; the arms that the
+        # running motions move, and whether both of them close
+        self.said_lost = {arm: False for arm in arms}
+        self.moving: frozenset[str] = frozenset()
+        self.both_close = False
         # the dry runs refused with "reachable instead" in this turn (see ADVISED_DRY_RUNS)
         self.advised = 0
         self.actions = 0
@@ -242,6 +292,12 @@ class Driver:
         """Open, or closed fully with nothing thin suspected between the fingertips."""
         return self.holding(arm) is False and not (self.squeezing(arm) and self.maybe_thin[arm])
 
+    def keeps(self, arm: str, sure: bool = True) -> bool:
+        """It holds what its latest close caught, something thin included; ``sure`` False: or it may, where the wrist picture
+        does not show plainly whether there is something thin between the closed fingers."""
+        thin = self.sees_thin if sure else self.maybe_thin
+        return self.carrying(arm) or (self.squeezing(arm) and thin[arm])
+
     def carrying(self, arm: str) -> bool:
         """It holds what a close caught, and has neither let go of it nor dropped it since."""
         return self.grasped[arm] and self.holding(arm) is True
@@ -263,6 +319,16 @@ class Driver:
         is none, the swing.  Without a solution or a path nothing moves (``Move.moved`` False).  ``things``: the
         measured Things, only to know which of them a close caught (``Move.lowest`` counts it in); the path is not
         checked against them."""
+        plan = self._plan(arm, xyz, by=by, pitch=pitch, yaw=yaw, roll=roll, grip=grip, path=path, dry_run=dry_run)
+        if isinstance(plan, Move):
+            return plan
+        if dry_run:
+            return self._dry(plan, swing_too=path == "auto")
+        return self._run({plan.arm: self._go(plan, things)})[plan.arm]
+
+    def _plan(self, arm: str, xyz=None, *, by=None, pitch=None, yaw=None, roll=None, grip=None, path: str = "auto",
+              dry_run: bool = False) -> Plan | Move:
+        """How goto would go there from where the arm is, or the refused Move."""
         arm = check_arm(arm)
         if path not in ("auto", "line", "swing"):
             raise MotionError("path must be 'auto' (a straight line, else a joint swing), 'line' or 'swing'")
@@ -314,48 +380,119 @@ class Driver:
                              + _curve_note(*ik.swing_curve(chain, q_now, sol.q)))
         if plan is None:
             return self._refused(arm, point, want, pose_now, [why], dry_run=dry_run)
+        opens = goal_grip is not None and goal_grip > 0.05
+        met = self._meets(arm, plan, goal_grip if opens else None)
+        if met and plan.kind == "line" and path != "line":
+            swing, _ = ik.swing_path(self.chains[arm], q_now, sol.q)
+            if swing is not None and not self._meets(arm, swing, goal_grip if opens else None):
+                notes.append(f"on the straight line {met}; a joint swing: " + _curve_note(*ik.swing_curve(chain, q_now, sol.q)))
+                plan, met = swing, ""
+        if met:
+            return self._refused(arm, point, want, pose_now, [f"on the way {met}"], dry_run=dry_run)
+        return Plan(arm, point, want, goal_grip, q_now, target, plan, ik.to_actions(plan), notes)
+
+    def _meets(self, arm: str, plan: ik.Path, opening: float | None = None) -> str:
+        """What ``arm``'s hand, or the measured thing it holds, would run into on the way: something that stands fixed on the
+        table (Rig.fixed), and how far along; "" when it passes.  ``opening``: what the gripper opens to on the way."""
+        rig, chain = self.rig, self.chains[arm]
+        if rig.hand_model is None or not rig.fixed:
+            return ""
+        reading, carries = self.now.arms[arm].gripper, opening is None and self.carrying(arm)
+        gap = rig.gripper.gap(float(reading if opening is None else opening), opening is None and self.squeezing(arm))
+        skin = load_skin(rig.hand_model, rig.grasp_reach)
+        held = filled(self.held_box[arm][1]) if carries and self.held_box[arm] is not None and self.sure_load[arm] else None
+        reach = HAND_REACH_M if held is None else max(HAND_REACH_M, float(np.linalg.norm(held, axis=1).max()))
         actions = ik.to_actions(plan)
-        final_q = plan.waypoints[-1]
-        final_pose = chain.grasp_pose(final_q)
+        poses = [chain.grasp_pose(q) for q in [plan.waypoints[0], *actions]]
+        for name, boxes in rig.fixed.items():
+            boxes = np.asarray(boxes, float)
+            low, high = boxes[:, 0].min(axis=0), boxes[:, 1].max(axis=0)
+            free = False  # a hand that touches it at the start may leave
+            for i, pose in enumerate(poses):
+                if np.linalg.norm(np.maximum(np.maximum(low - pose[:3, 3], pose[:3, 3] - high), 0.0)) > reach:
+                    free = True
+                    continue
+                what = ""
+                if depth_in(skin.at(pose, gap), boxes) > INTO_FIXED_M:
+                    what = f"the {arm} hand"
+                elif held is not None and depth_in(put(held, pose), boxes) > HELD_INTO_FIXED_M:
+                    what = f"'{self.held_box[arm][0]}' in the {arm} hand"
+                if what and (free or i == len(poses) - 1):
+                    return f"{what} would run into {name}, {100 * i / (len(poses) - 1):.0f}% of the way"
+                free = free or not what
+        return ""
+
+    def _dry(self, plan: Plan, swing_too: bool = False) -> Move:
+        """The dry run of a motion that can be done.  ``swing_too``: say when a joint swing would take fewer steps."""
+        arm, chain, goal_grip, notes = plan.arm, self.chains[plan.arm], plan.goal_grip, list(plan.notes)
+        final_pose = chain.grasp_pose(plan.final_q)
         closing = goal_grip is not None and goal_grip <= 0.05 and not self.squeezing(arm)
         opens = goal_grip is not None and goal_grip > 0.05
-        if dry_run:
-            gap = self.rig.gripper.gap(goal_grip, False) if opens else 0.0 if goal_grip is not None else \
-                self.rig.gripper.gap(float(self.now.arms[arm].gripper), self.squeezing(arm))
-            low = self._lowest(arm, final_pose, gap, keeps=not opens)
-            if low.under:
-                notes.append(low.under)
-            if plan.kind == "line" and path == "auto" and self.empty(arm) and not closing:
-                swing, _ = ik.swing_path(self.chains[arm], q_now, final_q)
-                n = len(ik.to_actions(swing)) if swing is not None else len(actions)
-                if n <= len(actions) - SWING_SAVES:
-                    notes.append(f"path='swing' takes {n + 2} steps: {_curve_note(*ik.swing_curve(chain, q_now, final_q))}")
-            caught, down = self.caught[arm], None
-            if caught is not None and self.carrying(arm) and not opens:
-                down = down_at_grasp(caught[0][:3, :3], final_pose[:3, :3])
-            # where the dry run leaves the arm, for a chained dry run after it (see chain_goto)
-            self.dry_end = (final_q.copy(), target[:3, :3].copy(), want, goal_grip)
-            return Move(arm=arm, reached=True, moved=False, target=tuple(point), target_angles=want,
-                        at=tuple(final_pose[:3, 3]), angles=display_angles(final_pose[:3, :3]),
-                        steps=len(actions) + 2, path=plan.kind, dry_run=True, notes=notes, down_at_grasp=down,
-                        lowest=low.z, lowest_part=low.part, steps_used=self.steps_used())
+        gap = self.rig.gripper.gap(goal_grip, False) if opens else 0.0 if goal_grip is not None else \
+            self.rig.gripper.gap(float(self.now.arms[arm].gripper), self.squeezing(arm))
+        low = self._lowest(arm, final_pose, gap, keeps=not opens)
+        if low.under:
+            notes.append(low.under)
+        if plan.way.kind == "line" and swing_too and self.empty(arm) and not closing:
+            swing, _ = ik.swing_path(chain, plan.start, plan.final_q)
+            n = len(ik.to_actions(swing)) if swing is not None else len(plan.actions)
+            if n <= len(plan.actions) - SWING_SAVES and not self._meets(arm, swing, goal_grip if opens else None):
+                notes.append(f"path='swing' takes {n + 2} steps: "
+                             f"{_curve_note(*ik.swing_curve(chain, plan.start, plan.final_q))}")
+        caught, down = self.caught[arm], None
+        if caught is not None and self.carrying(arm) and not opens:
+            down = down_at_grasp(caught[0][:3, :3], final_pose[:3, :3])
+        # where the dry run leaves the arm, for a chained dry run after it (see chain_goto)
+        self.dry_end = (plan.final_q.copy(), plan.target[:3, :3].copy(), plan.want, goal_grip)
+        over, marks = (None, {}) if opens else self._since_close(arm, final_pose)
+        return Move(turned=over, marks=marks, arm=arm, reached=True, moved=False, target=tuple(plan.point), target_angles=plan.want,
+                    at=tuple(final_pose[:3, 3]), angles=display_angles(final_pose[:3, :3]),
+                    steps=len(plan.actions) + 2, path=plan.way.kind, dry_run=True, notes=notes, down_at_grasp=down,
+                    lowest=low.z, lowest_part=low.part, lowest_hand=low.hand_z, lowest_hand_part=low.hand_part,
+                    steps_used=self.steps_used())
 
+    def _run(self, motions: dict[str, Iterator[dict]]) -> dict:
+        """Carry out one motion per arm (:meth:`_go`, :meth:`_grip`), all in the same actions: each yields the joint
+        targets of its arm's next action, or none, and returns its result once it is done."""
+        results, going = {}, dict(motions)
+        self.moving = frozenset(motions)
+        while True:
+            targets = {}
+            for arm, motion in list(going.items()):
+                try:
+                    targets |= next(motion)
+                except StopIteration as done:
+                    results[arm] = done.value
+                    del going[arm]
+            if not going:
+                return results
+            self.send(targets)
+
+    def _go(self, plan: Plan, things: Sequence[Solid] = ()) -> Iterator[dict]:
+        """A planned motion, action by action (see :meth:`_run`); its result is a Move."""
+        arm, want, goal_grip, notes = plan.arm, plan.want, plan.goal_grip, list(plan.notes)
+        point, target, final_q = plan.point, plan.target, plan.final_q
+        final_pose = self.chains[arm].grasp_pose(final_q)
+        closing = goal_grip is not None and goal_grip <= 0.05 and not self.squeezing(arm)
+        opens = goal_grip is not None and goal_grip > 0.05
         start_actions = self.actions
         if goal_grip is not None:
             self.grip_goal[arm] = goal_grip
             if opens:
                 self.grasped[arm] = False  # it lets go
+                self.marks[arm] = {}
         self.asked[arm] = want
         self.aim[arm] = target[:3, :3].copy()
         self.grip_low[arm] = float(self.now.arms[arm].gripper)
-        for q in actions:
-            self.send({arm: q})
-        self._settle({arm: final_q}, grip_arms=[arm] if goal_grip is not None else [])
+        for q in plan.actions:
+            yield {arm: q}
+        yield from self._settling({arm: final_q}, grip_arms=[arm] if goal_grip is not None else [])
 
         if closing:
             # closed on the way: a grasp when the fingers stopped on something, not when they shut and
             # were then pried apart (pressing down with closed fingers)
             self.grasped[arm] = self.holding(arm) is True and self.grip_low[arm] > self.rig.gripper.closed
+            notes += self._closed(arm, things)
             if self.grasped[arm]:
                 self._record_grasp(arm, things)
         dropped = self._emptied(arm)
@@ -367,22 +504,29 @@ class Driver:
         lag = float(np.linalg.norm(final_pose[:3, 3] - pose[:3, 3]))
         blocked = lag > BLOCK_LAG_M
         if blocked:
-            notes.append(f"the grasp point ended {1000 * lag:.0f} mm behind its command")
+            notes.append(f"the grasp point ended {1000 * lag:.0f} mm behind its command: something holds it back; that alone does "
+                         "not show that what it presses or puts in is at the end of its way")
+        other = other_arm(arm)
+        if other not in self.moving and self._has_lost(other) and not self.said_lost[other]:
+            self.said_lost[other] = True  # (the other arm's own next motion reports it as dropped)
+            notes.append(f"meanwhile the {other} gripper closed fully: what it had caught is gone")
         gap = self.rig.gripper.gap(float(self.now.arms[arm].gripper), self.squeezing(arm))
         low = self._lowest(arm, pose, gap)
         if low.by_held and not blocked:
             # it got there, so what it holds does not reach as far down as it was measured to
             self.held_box[arm] = None
             low = self._lowest(arm, pose, gap)
-        move = Move(arm=arm, reached=err_m <= REACH_M and err_deg <= REACH_DEG, moved=True,
+        over, marks = (None, {}) if closing else self._since_close(arm, pose)
+        move = Move(arm=arm, reached=err_m <= REACH_M and err_deg <= REACH_DEG, moved=True, turned=over, marks=marks,
                     target=tuple(round(float(v), 4) for v in point), target_angles=want,
                     at=tuple(round(float(v), 4) for v in pose[:3, 3]), angles=display_angles(pose[:3, :3]),
                     err_mm=1000 * err_m, err_deg=err_deg, steps=self.actions - start_actions,
-                    path=plan.kind, blocked=blocked, dropped=dropped, lag_mm=1000 * lag, notes=notes,
-                    lowest=low.z, lowest_part=low.part, steps_used=self.steps_used())
+                    path=plan.way.kind, blocked=blocked, dropped=dropped, lag_mm=1000 * lag, notes=notes,
+                    lowest=low.z, lowest_part=low.part, lowest_hand=low.hand_z, lowest_hand_part=low.hand_part,
+                    steps_used=self.steps_used())
         self.log({"kind": "goto", "arm": arm, "target": list(map(float, point)), "angles": list(want),
                   "steps": move.steps, "err_mm": round(move.err_mm, 1), "err_deg": round(err_deg, 1),
-                  "lag_mm": round(1000 * lag, 1), "path": plan.kind, "planned": len(actions),
+                  "lag_mm": round(1000 * lag, 1), "path": plan.way.kind, "planned": len(plan.actions),
                   **({"dropped": True} if dropped else {})})
         return move
 
@@ -402,7 +546,7 @@ class Driver:
         or planned gripper change ``after`` (its ``chain``) leaves it, as though that had run: a planned close
         there holds what it is supposed to catch.  Nothing moves, no step is used and the driver's state is as
         before.  A reachable one gets a ``chain`` of its own, for the next one to go on from."""
-        real = self._chain_state()
+        real, end = self._chain_state(), self.dry_end
         outer = self.log
         try:
             if after is not None:
@@ -416,6 +560,7 @@ class Driver:
             move.after = after is not None
         finally:
             self._chain_restore(real)
+            self.log, self.dry_end = outer, end
         return move
 
     def chain_gripper(self, arm: str, opening, after: int | None = None, things: Sequence[Solid] = ()) -> PlannedGrip:
@@ -436,13 +581,17 @@ class Driver:
         self.log({"kind": "gripper_planned", "arm": arm, "goal": goal, **({"after": after} if after is not None else {})})
         return grip
 
-    def _chain_state(self) -> tuple:
-        return (self.now, dict(self.asked), dict(self.aim), dict(self.grip_goal), dict(self.grasped),
-                dict(self.caught), dict(self.held_box), self.log, self.dry_end)
+    #: what a dry run may change per arm, besides ``now``: it gets a copy, and the driver gets its own back
+    SUPPOSED = ("asked", "aim", "grip_goal", "grasped", "caught", "caught_gap", "held_box", "sure_load", "closed_at", "marks",
+                "marks_next", "said_lost")
 
-    def _chain_restore(self, state: tuple) -> None:
-        (self.now, self.asked, self.aim, self.grip_goal, self.grasped, self.caught, self.held_box, self.log,
-         self.dry_end) = state
+    def _chain_state(self) -> dict:
+        return {"now": self.now, **{name: dict(getattr(self, name)) for name in self.SUPPOSED}}
+
+    def _chain_restore(self, state: dict) -> None:
+        self.now = state["now"]
+        for name in self.SUPPOSED:
+            setattr(self, name, dict(state[name]))
 
     def _chain_keep(self) -> int:
         """Keep the state the dry run just made supposes; its id.  Those made before the robot last moved go."""
@@ -451,7 +600,7 @@ class Driver:
         while len(self.chained) >= CHAIN_KEEP:
             del self.chained[next(iter(self.chained))]
         self.chain_ids += 1
-        self.chained[self.chain_ids] = (self.actions, self._chain_state()[:-2])
+        self.chained[self.chain_ids] = (self.actions, self._chain_state())
         return self.chain_ids
 
     def _chain_put(self, after: int) -> None:
@@ -461,9 +610,7 @@ class Driver:
             raise MotionError("the robot has moved since that dry run (or it is too old): check again from where "
                               "it is now" if kept is not None or 0 < after <= self.chain_ids else
                               "dry_run takes True or the result of an earlier dry run")
-        (self.now, asked, aim, grip_goal, grasped, caught, held_box) = kept[1]
-        self.asked, self.aim, self.grip_goal = dict(asked), dict(aim), dict(grip_goal)
-        self.grasped, self.caught, self.held_box = dict(grasped), dict(caught), dict(held_box)
+        self._chain_restore(kept[1])
 
     def _imagine_at(self, arm: str, q, reading: float) -> None:
         """Put ``arm`` at joints ``q`` with that gripper reading in ``self.now`` (a chained dry run only)."""
@@ -479,6 +626,7 @@ class Driver:
             self.grip_goal[arm] = goal_grip
             if goal_grip > 0.05:
                 self.grasped[arm] = False
+                self.marks[arm] = {}
                 reading = goal_grip
         self.asked[arm] = want
         self.aim[arm] = np.asarray(rot).copy()
@@ -490,6 +638,7 @@ class Driver:
         """A close supposed to catch what is between the fingers (a chained dry run only)."""
         self.grip_goal[arm] = 0.0
         self._imagine_at(arm, self.now.arms[arm].joints, CHAIN_HELD_READING)
+        self._closed(arm, things)
         self.grasped[arm] = True
         self._record_grasp(arm, things)
 
@@ -500,14 +649,77 @@ class Driver:
             return PlannedGrip(arm=arm, opening=goal, steps=CHAIN_GRIP_STEPS)
         self.grip_goal[arm] = goal
         self.grasped[arm] = False
+        self.marks[arm] = {}
         self._imagine_at(arm, self.now.arms[arm].joints, goal)
         return PlannedGrip(arm=arm, opening=goal, steps=CHAIN_GRIP_STEPS)
 
     # -- what a motion leaves --------------------------------------------------------------------
+    def mark(self, arm: str, points: dict[str, np.ndarray]) -> bool | None:
+        """Name points (world) on what ``arm`` holds, or on what its next close is to catch: from then on they go with that
+        hand (:meth:`_since_close`), and with the other one when that takes the thing over.  No points: none are kept.
+        True: they are on what it holds now; None: on what it may hold (see keeps); False: on what it is to catch."""
+        arm = check_arm(arm)
+        self.marks[arm], self.marks_next[arm] = {}, {}
+        points = {name: _vec3(p, name) for name, p in points.items()}
+        now = True if self.keeps(arm) else None if self.keeps(arm, sure=False) else False
+        if now is not False:
+            self.marks[arm] = self._in_frame(self.grasp_pose(arm), points)
+        else:
+            self.marks_next[arm] = points
+        return now
+
+    @staticmethod
+    def _in_frame(pose: np.ndarray, points: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        return {name: pose[:3, :3].T @ (p - pose[:3, 3]) for name, p in points.items()}
+
+    def _closed(self, arm: str, things: Sequence[Solid] = ()) -> list[str]:
+        """A close has ended here: the points named for it are on what it caught, or those of the thing the other hand holds,
+        which changes hands; a note says so."""
+        pose, other = self.grasp_pose(arm), other_arm(arm)
+        self.closed_at[arm] = pose
+        points, notes = self.marks_next[arm], []
+        if not points and self.marks[other] and self._takes_over(arm, things):
+            there = self.grasp_pose(other)
+            points = {name: there[:3, :3] @ p + there[:3, 3] for name, p in self.marks[other].items()}
+            notes = [f"{', '.join(map(repr, points))}: taken to go with the {arm} hand too, which has closed on what the {other} "
+                     "one holds"]
+        self.marks[arm] = self._in_frame(pose, points)
+        self.marks_next = {**self.marks_next, arm: {}}
+        return notes
+
+    def _takes_over(self, arm: str, things: Sequence[Solid] = ()) -> bool:
+        """Whether what ``arm`` has closed on is the thing the other hand holds: at the box of one that was measured; else near
+        that hand, where no other measured thing is.  Two hands that close in the same motion close on two things."""
+        other = other_arm(arm)
+        if self.both_close or not self.keeps(other, sure=False):
+            return False
+        if self.held_box[other] is not None and self.carrying(other):
+            return self._handed_over(arm) is not None
+        pose, there = self.grasp_pose(arm), self.grasp_pose(other)
+        return (float(np.linalg.norm(there[:3, 3] - pose[:3, 3])) <= HAND_OVER_M
+                and self._picked(pose[:3, 3], self.now.step, things) is None)
+
+    def _since_close(self, arm: str, pose: np.ndarray) -> tuple[tuple | None, dict[str, tuple[float, float, float]]]:
+        """What ``arm`` holds at grasp pose ``pose``, supposing it has not moved in the hand since the close: how it is turned
+        (pose.turned), and where its named points are.  Nothing for a hand that holds nothing; one that may be empty has to
+        have points named on what it holds."""
+        at, points = self.closed_at[arm], self.marks[arm]
+        if at is None or not self.keeps(arm, sure=not points):
+            return None, {}
+        return turned(at[:3, :3], pose[:3, :3]), {name: tuple(round(float(v), 4) for v in pose[:3, :3] @ p + pose[:3, 3])
+                                                  for name, p in points.items()}
+
     def _record_grasp(self, arm: str, things: Sequence[Solid] = ()) -> None:
         pose = self.grasp_pose(arm)
         self.caught[arm] = (pose, self.now.step)
-        self.held_box[arm] = self._in_hand(arm, self._picked(pose[:3, 3], self.now.step, things))
+        self.caught_gap = {**self.caught_gap, arm: self.rig.gripper.gap(float(self.now.arms[arm].gripper), True)}
+        self.said_lost[arm] = False
+        held = self._picked(pose[:3, 3], self.now.step, things)
+        self.held_box[arm] = self._in_hand(arm, held)
+        self.sure_load[arm] = self.held_box[arm] is not None and self._fits(arm, held)
+        if self.held_box[arm] is None:
+            self.held_box[arm] = self._handed_over(arm)
+            self.sure_load[arm] = self.held_box[arm] is not None and self.sure_load[other_arm(arm)]
 
     @staticmethod
     def _picked(point, step, things: Sequence[Solid]) -> Solid | None:
@@ -521,6 +733,25 @@ class Driver:
             return None
         pose = self.grasp_pose(arm)
         return held.label, (box_points(held) - pose[:3, 3]) @ pose[:3, :3]
+
+    def _fits(self, arm: str, held: Solid) -> bool:
+        """Whether ``held`` is about as wide between the pads as they stand apart: what is picked out of a measured tray lies in
+        the tray's box, but is not the tray."""
+        a, along = math.radians(held.heading), self.grasp_pose(arm)[:3, 1]
+        sides = (((math.cos(a), math.sin(a), 0.0), 2 * held.half[0]), ((-math.sin(a), math.cos(a), 0.0), 2 * held.half[1]),
+                 ((0.0, 0.0, 1.0), held.top - held.bottom))
+        across = min(size for axis, size in sides if abs(float(np.dot(axis, along))) > 0.57)  # (one of three is always that near)
+        return across <= self.caught_gap[arm] + FITS_M
+
+    def _handed_over(self, arm: str) -> tuple[str, np.ndarray] | None:
+        """The measured thing the other hand holds, for ``held_box``, when ``arm`` has closed on it as well."""
+        other = other_arm(arm)
+        held = self.held_box[other]
+        if held is None or not self.carrying(other):
+            return None
+        pose, points = self.grasp_pose(arm), put(held[1], self.grasp_pose(other))
+        off = float(np.min(np.linalg.norm(filled(points) - pose[:3, 3], axis=1)))
+        return (held[0], (points - pose[:3, 3]) @ pose[:3, :3]) if off <= HANDED_M else None
 
     def _lowest(self, arm: str, pose: np.ndarray, gap: float, keeps: bool = True) -> Lowest:
         """How low the hand comes at grasp pose ``pose`` with its pads ``gap`` apart, with what it holds when it
@@ -546,15 +777,23 @@ class Driver:
         if over[j] and under > UNDER_TABLE_M:
             note = f"at this pose the {names[part[j]]} would be {1000 * under:.0f} mm below the table top"
             by_held = held is not None and bool(part[j] == len(names) - 1)
-        return Lowest(float(points[i, 2]), what, note, by_held)
+        own = part < len(names) - 1 if held is not None else np.ones(len(part), bool)
+        k = int(np.argmin(np.where(own, points[:, 2], np.inf)))
+        if own[i]:
+            return Lowest(float(points[i, 2]), what, note, by_held)
+        return Lowest(float(points[i, 2]), what, note, by_held, float(points[k, 2]), names[part[k]])
 
+
+    def _has_lost(self, arm: str) -> bool:
+        """Whether the gripper, which held what a close caught, has closed fully since."""
+        return self.grasped[arm] and self.squeezing(arm) and self.now.arms[arm].gripper <= self.rig.gripper.closed
 
     def _emptied(self, arm: str) -> bool:
-        """Whether the gripper, which held what a close caught, has closed fully since."""
-        if self.grasped[arm] and self.squeezing(arm) and self.now.arms[arm].gripper <= self.rig.gripper.closed:
-            self.grasped[arm] = False
-            return True
-        return False
+        """The same at the end of the arm's own motion, which reports it: then it is known."""
+        lost = self._has_lost(arm)
+        if lost:
+            self.grasped[arm] = self.said_lost[arm] = False
+        return lost
 
     def _refused(self, arm, point, want, pose_now, notes, alternatives=(), dry_run=False) -> Move:
         move = Move(arm=arm, reached=False, moved=False, target=tuple(float(v) for v in point),
@@ -739,7 +978,7 @@ class Driver:
                 out.append((low / 1000.0, (edge(mm, tried[i + 1]) if i + 1 < len(tried) else mm) / 1000.0))
         return out
 
-    def _settle(self, finals: dict[str, np.ndarray], grip_arms=()) -> None:
+    def _settling(self, finals: dict[str, np.ndarray], grip_arms=()) -> Iterator[dict]:
         """Hold the final joint targets until the arms have arrived or stand still (at most SETTLE_ACTIONS), and any
         changing gripper (at most 4 actions more) has."""
         history = {arm: [self.now.arms[arm].gripper] for arm in grip_arms}
@@ -751,7 +990,7 @@ class Driver:
             grip_done = all(_grip_still(history[a], self.grip_goal[a]) for a in grip_arms)
             if (joints_done or still or i >= SETTLE_ACTIONS) and grip_done:
                 break
-            self.send(finals)
+            yield finals
             for a in grip_arms:
                 history[a].append(self.now.arms[a].gripper)
 
@@ -759,29 +998,36 @@ class Driver:
     def gripper(self, arm: str, opening, things: Sequence[Solid] = ()) -> Grip:
         """``things``: the measured Things, to know which of them a close caught."""
         arm = check_arm(arm)
-        goal = parse_opening(opening)
+        return self._run({arm: self._grip(arm, parse_opening(opening), things)})[arm]
+
+    def _grip(self, arm: str, goal: float, things: Sequence[Solid] = ()) -> Iterator[dict]:
+        """A gripper's change, action by action (see :meth:`_run`); its result is a Grip."""
         before = self.now.arms[arm].gripper
         was_squeezing = self.squeezing(arm)
         self.grip_goal[arm] = goal
         start = self.actions
         history = [before]
         while self.actions - start < GRIP_ACTIONS:
-            self.send()
+            yield {}
             history.append(self.now.arms[arm].gripper)
             if self.actions - start >= 2 and _grip_still(history, goal):
                 break
         if self.rig.gripper.leads and goal > before + 0.05:  # opening: the reading leads the fingers; let them arrive
-            self.send()
-            self.send()
+            yield {}
+            yield {}
         reading = self.now.arms[arm].gripper
         squeezing = goal <= 0.05
         holding = self.holding(arm) if squeezing else False
+        notes = []
+        if not squeezing:
+            self.marks[arm] = {}
+        elif not was_squeezing:
+            notes += self._closed(arm, things)
         if not squeezing or holding is not True:
             self.grasped[arm] = False
         elif not was_squeezing:
             self.grasped[arm] = True  # a new close that stopped on something (closing again changes nothing)
             self._record_grasp(arm, things)
-        notes = []
         if holding is None:
             notes.append(f"told to close, the gripper still reads {reading:.2f}")
         elif goal > 0.05 and abs(reading - goal) > 0.05:
@@ -793,60 +1039,143 @@ class Driver:
                   "holding": grip.holding})
         return grip
 
+    # -- both arms at once -----------------------------------------------------------------------
+    def both(self, left: dict | str, right: dict | str,
+             things: Sequence[Solid] = ()) -> dict[str, Move | Grip | PlannedGrip | Homing]:
+        """A motion of each arm in the same actions: it takes the steps of the longer one.  ``left`` and ``right`` are
+        goto's arguments, only ``grip`` for the gripper alone, or "home".  When either cannot be done, or the arms would come too
+        close to each other on the way (ARMS_APART_M), neither moves: the results are what dry runs of them give."""
+        asked = {"left": left, "right": right}
+        homes = {arm: self._way_home(arm) for arm, spec in asked.items() if spec == "home"}
+        grips = {arm: parse_opening(spec["grip"]) for arm, spec in asked.items() if arm not in homes and set(spec) == {"grip"}}
+        plans = {arm: homes[arm] if arm in homes else self._plan(arm, **spec) for arm, spec in asked.items() if arm not in grips}
+        refused = [arm for arm, plan in plans.items() if isinstance(plan, Move)]
+        apart = "" if refused or len(homes) == 2 else self._too_close(plans)  # (home is never refused)
+        if refused or apart:
+            out = {arm: plan if isinstance(plan, Move) else self._dry(plan) for arm, plan in plans.items() if arm not in homes}
+            out |= {arm: Homing(arms={arm: self._from_home(arm)}, planned=True) for arm in homes}
+            for move in out.values() if apart else ():
+                move.notes.insert(0, apart)
+            return out | {arm: PlannedGrip(arm=arm, opening=goal, steps=CHAIN_GRIP_STEPS) for arm, goal in grips.items()}
+        start = self.actions
+        goals = [grips[arm] if arm in grips else plans[arm].goal_grip for arm in ("left", "right")]
+        self.both_close = all(goal is not None and goal <= 0.05 for goal in goals)
+        try:
+            done = self._run({arm: self._homing(arm, homes[arm]) if arm in homes else self._go(plans[arm], things)
+                              if arm in plans else self._grip(arm, grips[arm], things) for arm in ("left", "right")})
+        finally:
+            self.both_close = False
+        self._arrive(homes)
+        for arm, part in done.items():
+            self._since_done(arm, part)
+        self.log({"kind": "both", "steps": self.actions - start})
+        return done
+
+    def _arrive(self, homes: Iterable[str]) -> None:
+        """An arm that was held back on its way home, and stood still when it was done, may be on its way again."""
+        self._run({arm: self._settling({arm: self.start_q[arm]}) for arm in homes})
+
+    def _since_done(self, arm: str, part: Move | Grip | Homing) -> None:
+        """Bring the result of an arm that was done before the other one up to date: an arm on its way home may have arrived
+        since, and what a hand held may have gone."""
+        if isinstance(part, Homing):
+            part.arms = {arm: self._from_home(arm)}
+        if self._emptied(arm):
+            part.notes.append(EMPTIED)
+            if isinstance(part, Grip):
+                reading = self.now.arms[arm].gripper
+                part.holding, part.opening, part.width_m = False, round(reading, 3), self.rig.gripper.gap(reading, True)
+            else:
+                part.dropped = True
+
+    def _from_home(self, arm: str) -> tuple[float, float]:
+        """(mm, degrees) of the grasp point from its start pose."""
+        off, turn = self.home_offset(arm)
+        return 1000 * off, turn
+
+    def _too_close(self, plans: dict[str, Plan]) -> str:
+        """Why the motions cannot run in the same actions: how close the arms' centre lines would come; "" when they can.  An
+        arm without a plan stays where it is."""
+        def gap(q_left, q_right) -> float:
+            return arm_gap(link_points(self.chains["left"], q_left), link_points(self.chains["right"], q_right))
+
+        ways = [[plans[arm].start, *plans[arm].actions] if arm in plans else [self.now.arms[arm].joints] for arm in ("left", "right")]
+        limit = min(gap(ways[0][0], ways[1][0]) - 0.005, ARMS_APART_M)
+        n = max(map(len, ways))
+        closest = min(gap(*(way[min(i, len(way) - 1)] for way in ways)) for i in range(n))
+        return (f"the arms would come within {100 * closest:.0f} cm of each other on the way: move one after the other"
+                if closest < limit else "")
+
     # -- home and wait ---------------------------------------------------------------------------
     def home(self, arm: str = "both") -> Homing:
         arms = list(self.rig.arms) if arm in ("both", None, "all") else [check_arm(arm)]
         start = self.actions
-        notes = []
-        # (an arm held back at its start pose still has its last target: it is sent home too)
-        moving = [a for a in arms if self.home_offset(a)[0] > 0.005 or self.home_offset(a)[1] > 2.0
-                  or float(np.max(np.abs(self.command[a] - self.start_q[a]))) > SETTLE_TOL]
-        # lift first when below the start height, so the swing home does not drag along the table; the swing goes on from
-        # the lift's last target, not from where the arm is behind it: from there its first action would add that lag
-        begin = {a: self.now.arms[a].joints.copy() for a in moving}
-        for a in moving:
-            pose, q = self.grasp_pose(a), self.now.arms[a].joints
-            if pose[2, 3] >= self.start_pose[a][2, 3] - 0.02:
-                continue
-            for lift in (0.06, 0.04, 0.02):
-                goal = pose.copy()
-                goal[2, 3] += lift
-                sol = ik.refine(self.chains[a], goal, q)
-                plan = self._line(a, q, sol, goal)[0] if sol.reached and sol.clear else None
-                if plan is not None:
-                    for step in ik.to_actions(plan):
-                        self.send({a: step})
-                    begin[a] = plan.waypoints[-1].copy()
-                    break
-            else:
-                notes.append(f"{a}: no straight lift from here at these angles; it swung home directly")
+        done = self._run({a: self._homing(a, self._way_home(a)) for a in arms})
+        self._arrive(arms)
         for a in arms:
-            self.asked[a] = display_angles(self.start_pose[a][:3, :3])
-            self.aim[a] = self.start_pose[a][:3, :3].copy()
-        for a in moving:
-            _, why = ik.swing_path(self.chains[a], begin[a], self.start_q[a])
-            if why:
-                notes.append(f"{a}: the way home was not clear of the table: {why}")
-        if moving:
-            paths = {a: ik.to_actions(ik.Path([begin[a], self.start_q[a].copy()], "swing")) for a in moving}
-            for i in range(max(len(p) for p in paths.values())):
-                self.send({a: p[min(i, len(p) - 1)] for a, p in paths.items()})
-            self._settle({a: self.start_q[a] for a in moving})
-        drops = [f"{a}: {EMPTIED}" for a in arms if self._emptied(a)]
-        result = Homing(arms={a: (1000 * self.home_offset(a)[0], self.home_offset(a)[1]) for a in arms},
-                        steps=self.actions - start, steps_used=self.steps_used(), notes=drops + notes,
-                        dropped=bool(drops))
-        self.log({"kind": "home", "arms": arms, "steps": result.steps, **({"dropped": True} if drops else {})})
+            self._since_done(a, done[a])
+        result = Homing(arms={a: done[a].arms[a] for a in arms}, steps=self.actions - start,
+                        steps_used=self.steps_used(), dropped=any(done[a].dropped for a in arms),
+                        notes=[n for a in arms for n in done[a].notes])
+        self.log({"kind": "home", "arms": arms, "steps": result.steps, **({"dropped": True} if result.dropped else {})})
         return result
 
-    def wait(self, n: int) -> int:
+    def _way_home(self, a: str) -> Plan:
+        """The way of arm ``a`` to its start pose: a straight lift when it is below the start height, so that the swing does
+        not drag along the table, then a swing of the joints from the lift's last target (from where the arm is behind it
+        the first action would add that lag).  No actions when it is there."""
+        start_q, pose, q, notes, actions = self.start_q[a], self.grasp_pose(a), self.now.arms[a].joints.copy(), [], []
+        begin, want = q, display_angles(self.start_pose[a][:3, :3])
+        # (an arm held back at its start pose still has its last target: it is sent home too)
+        if (self.home_offset(a)[0] > 0.005 or self.home_offset(a)[1] > 2.0
+                or float(np.max(np.abs(self.command[a] - start_q))) > SETTLE_TOL):
+            if pose[2, 3] < self.start_pose[a][2, 3] - 0.02:
+                for lift in (0.06, 0.04, 0.02):
+                    goal = pose.copy()
+                    goal[2, 3] += lift
+                    sol = ik.refine(self.chains[a], goal, q)
+                    plan = self._line(a, q, sol, goal)[0] if sol.reached and sol.clear else None
+                    if plan is not None:
+                        actions = ik.to_actions(plan)
+                        begin = plan.waypoints[-1].copy()
+                        break
+                else:
+                    notes.append(f"{a}: no straight lift from here at these angles; it swung home directly")
+            _, why = ik.swing_path(self.chains[a], begin, start_q)
+            if why:
+                notes.append(f"{a}: the way home was not clear of the table: {why}")
+            swing = ik.Path([begin, start_q.copy()], "swing")
+            met = self._meets(a, swing)
+            if met:
+                notes.append(f"{a}: on the way home {met}")
+            actions = actions + ik.to_actions(swing)
+        return Plan(a, self.start_pose[a][:3, 3], want, None, q, self.start_pose[a], ik.Path([begin, start_q.copy()], "swing"),
+                    actions, notes)
+
+    def _homing(self, a: str, plan: Plan) -> Iterator[dict]:
+        """The way home, action by action (see :meth:`_run`); its result is a Homing of this arm."""
+        start = self.actions
+        self.asked[a] = plan.want
+        self.aim[a] = self.start_pose[a][:3, :3].copy()
+        for q in plan.actions:
+            yield {a: q}
+        if plan.actions:
+            yield from self._settling({a: self.start_q[a]})
+        dropped = self._emptied(a)
+        return Homing(arms={a: self._from_home(a)}, steps=self.actions - start,
+                      steps_used=self.steps_used(), dropped=dropped, notes=[f"{a}: {EMPTIED}"] * dropped + plan.notes)
+
+    def wait(self, n: int) -> float:
+        """Hold still for n steps; how far a hand moved meanwhile (m)."""
         n = int(n)
         if n < 1 or n > 200:
             raise MotionError(f"wait(n): n is a number of steps, 1..200 (one step is {self.rig.step_s:g} s)")
+        before = {arm: self.grasp_pose(arm)[:3, 3] for arm in self.rig.arms}
         for _ in range(n):
             self.send()
-        self.log({"kind": "wait", "steps": n})
-        return n
+        moved = max(float(np.linalg.norm(self.grasp_pose(arm)[:3, 3] - point)) for arm, point in before.items())
+        self.log({"kind": "wait", "steps": n, "moved_mm": round(1000 * moved, 1)})
+        return moved
 
 
 def other_arm(arm: str) -> str:

@@ -88,9 +88,11 @@ class Conversation:
         self.compacted = 0  # pictures that left with a compaction
 
     # -- building ----------------------------------------------------------------------------------
-    def picture(self, image: np.ndarray, caption: str, *, pinned: bool = False, kind: str = "look") -> Picture:
+    def picture(self, image: np.ndarray | bytes, caption: str, *, pinned: bool = False, kind: str = "look") -> Picture:
+        """``image``: RGB, or a JPEG that goes in as it is."""
         self._count += 1
-        data = self._jpeg(np.asarray(image, dtype=np.uint8).tobytes(), image.shape, self.quality)
+        data = (image if isinstance(image, bytes) else
+                self._jpeg(np.asarray(image, dtype=np.uint8).tobytes(), image.shape, self.quality))
         pic = Picture(self._count, caption, data, pinned=pinned, kind=kind)
         self.pictures[pic.number] = pic
         return pic

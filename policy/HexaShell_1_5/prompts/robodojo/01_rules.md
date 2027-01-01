@@ -16,7 +16,8 @@ How the episode runs and ends:
 - The benchmark limits the steps of an episode; the limit is not shown to you. Once the episode is
   over, the call that is running stops with `EpisodeOver`.
 - Whether the task is done is yours to judge, from the pictures and your measurements: compare the
-  scene with every condition of the description and correct what does not match.
+  scene with every condition of the description, and with the end state in your skill where you have
+  written one, and correct what does not match.
 - `finish(status, summary)` ends your work on the episode: from then on the robot holds still, and
   the scene is judged as it is. Call it when the scene matches the description, or when you cannot
   get any further. Until then, every reply needs a tool call: the fourth one without ends your work

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,8 +40,23 @@ TILE = (426, 320)
 PAIRS = 4
 PAIR_SIDE = 480
 PAIRS_PER_SHEET = 2
+#: a place that changed is also shown through the video: at most this many of its states at rest, 3 to a row, when it is
+#: smaller than this share of the picture's height (a larger one is no larger in them than in the key frames)
+STATES = 6
+STATES_BELOW = 0.6
+#: and each wrist camera at the moments its hand stood still, at most this many
+STILL_VIEWS = 9
+#: side of the small grey squares and pictures in which rest is looked for; the mean change of grey (of 255) from one picture
+#: to the next below which a place is at rest, and how long; the difference that makes a new state (of the tenth of
+#: its pixels that differ most)
+REST_SIDE = 48
+REST_CHANGE = 2.0
+REST_PICTURES = 4
+NEW_STATE = 27.0
 #: a pixel differs between start and end when a colour channel does by more than this (of 255, after blurring)
 DIFFERENT = 30
+#: the time in the video is also given in steps of the robot, of this many seconds each
+STEP_S = 0.04
 #: requests for the skill at most: a reply without text is asked for once more
 ATTEMPTS = 2
 
@@ -48,7 +64,11 @@ ATTEMPTS = 2
 HEADER = ("# Your skill for this episode\n\n"
           "You wrote it before the first move, from a demonstration video of this task in another scene; the video's "
           "pictures are not shown again. Where it differs from the task card, the task card counts. Take every "
-          "position from this scene, and depart from the skill where this scene shows something else.\n\n")
+          "position from this scene. Where this scene asks for it, do a stage in another way, but keep the end state: "
+          "before you grasp, carry or hand over otherwise than written here, or leave a stage out, work out which side "
+          "will be up and which way it will face at the end, and compare that with the end state. The video took "
+          "{steps} steps; the results of your motions say how many you have used. When you fall behind your timetable, "
+          "leave out what does not bring the task forward.\n\n")
 
 
 @dataclass(frozen=True)
@@ -135,6 +155,15 @@ def _rate(path: Path) -> float:
         video.release()
 
 
+def steps_in(path: Path) -> int:
+    """How many steps of the robot the video lasts."""
+    video = cv2.VideoCapture(str(path))
+    try:
+        return max(1, round((video.get(cv2.CAP_PROP_FRAME_COUNT) - 1) / _rate(path) / STEP_S))
+    finally:
+        video.release()
+
+
 def key_frames(small: np.ndarray, count: int = KEY_FRAMES) -> list[int]:
     """The numbers of ``count`` pictures that show how the work went, the first and the last among them.
 
@@ -156,6 +185,70 @@ def key_frames(small: np.ndarray, count: int = KEY_FRAMES) -> list[int]:
         if low <= high:
             out.append(low + int(np.argmin(motion[low:high + 1])))
     return out + [n - 1]
+
+
+def compared(first: np.ndarray, last: np.ndarray, whose: str, count: int = PAIRS) -> list[Sheet]:
+    """What differs between two pictures of the head camera, enlarged: a sheet per PAIRS_PER_SHEET places, one place per
+    row, ``first`` on the left.  ``whose``: the scene they show, for the caption."""
+    sheets, places = [], changed_places(first, last, count)
+    for i in range(0, len(places), PAIRS_PER_SHEET):
+        rows = [np.hstack([_labelled(image[y:y + s, x:x + s], (PAIR_SIDE, PAIR_SIDE), f"{'ABCDEFGH'[i + k]} {which}")
+                           for image, which in ((first, "first"), (last, "last"))])
+                for k, (x, y, s) in enumerate(places[i:i + PAIRS_PER_SHEET])]
+        sheets.append(Sheet(f"changed_{i // PAIRS_PER_SHEET + 1}",
+                            f"{whose} first (left) and last picture (right) enlarged where they differ, one place per row",
+                            np.vstack(rows)))
+    return sheets
+
+
+def _difference(a: np.ndarray, b: np.ndarray) -> float:
+    """How much two small grey pictures differ, by the tenth of their pixels that differ most."""
+    off = np.abs(cv2.GaussianBlur(a, (3, 3), 0).astype(np.float32) - cv2.GaussianBlur(b, (3, 3), 0).astype(np.float32))
+    return float(np.sort(off, axis=None)[-max(off.size // 10, 1):].mean())
+
+
+def _thinned(numbers: list[int], small: np.ndarray, count: int, ends: int) -> list[int]:
+    """``numbers`` without those that differ least from the one before them, until ``count`` are left; ``ends`` 1: the first
+    and the last stay."""
+    out = list(numbers)
+    while len(out) > count:
+        del out[min(range(1, len(out) - ends), key=lambda k: _difference(small[out[k - 1]], small[out[k]]))]
+    return out
+
+
+def states(small: np.ndarray, count: int = STATES) -> list[int]:
+    """The numbers of up to ``count`` pictures of one place (small and grey: n, h, w) that show its states at rest, one after
+    the other, the first and the last picture among them: what a later stage covers or takes away is in one of them."""
+    n = len(small)
+    change = np.r_[0.0, np.abs(np.diff(small.astype(np.int16), axis=0)).mean(axis=(1, 2))]
+    out, begin = [0], 0
+    for i in range(1, n + 1):
+        if i < n and change[i] < REST_CHANGE:
+            continue
+        if i - begin >= REST_PICTURES and _difference(small[out[-1]], small[i - 1]) > NEW_STATE:
+            out.append(i - 1)
+        begin = i
+    if out[-1] != n - 1:
+        if len(out) > 1 and _difference(small[out[-1]], small[n - 1]) <= NEW_STATE:
+            out.pop()
+        out.append(n - 1)
+    return _thinned(out, small, count, ends=1)
+
+
+def still_moments(small: np.ndarray, count: int = STILL_VIEWS) -> list[int]:
+    """The numbers of up to ``count`` pictures of a wrist camera (small and grey: n, h, w) at which its hand stood still - it
+    looks, grips, hands over or lets go -, those at its start pose left out."""
+    n = len(small)
+    change = np.r_[0.0, np.abs(np.diff(small.astype(np.int16), axis=0)).mean(axis=(1, 2))]
+    motion = np.convolve(np.pad(change, 1, mode="edge"), np.ones(3) / 3, "valid")
+    away = [k for k in range(n) if _difference(small[0], small[k]) > NEW_STATE]
+    out: list[int] = []
+    for k in sorted(away, key=lambda k: motion[k])[:max(int(0.6 * len(away)), 1)]:
+        # a rest of its own: apart from those found, with a quicker stretch between them
+        if all(abs(k - o) >= 2 * REST_PICTURES
+               and motion[min(k, o):max(k, o) + 1].max() > 2.5 * max(motion[k], motion[o], 0.4) for o in out):
+            out.append(k)
+    return _thinned(sorted(out), small, count, ends=0)
 
 
 def changed_places(first: np.ndarray, last: np.ndarray, count: int = PAIRS) -> list[tuple[int, int, int]]:
@@ -188,10 +281,55 @@ def _labelled(image: np.ndarray, size: tuple[int, int], label: str) -> np.ndarra
     return out
 
 
+def _small(image: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    return cv2.resize(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY), size, interpolation=cv2.INTER_AREA)
+
+
+def _grid(tiles: list[np.ndarray], columns: int = 3) -> np.ndarray:
+    tiles = tiles + [np.zeros_like(tiles[0])] * (-len(tiles) % columns)
+    return np.vstack([np.hstack(tiles[r:r + columns]) for r in range(0, len(tiles), columns)])
+
+
+def histories(path: Path, places: list[tuple[int, int, int]], when) -> list[Sheet]:
+    """Per changed place its states at rest through the video, enlarged.  ``when``: a picture's number as a label."""
+    places = [(k, place) for k, place in enumerate(places)]
+    small: dict[int, list[np.ndarray]] = {k: [] for k, _ in places}
+    height = 0
+    for image in _frames(path):
+        height = image.shape[0]
+        for k, (x, y, s) in places:
+            small[k].append(_small(image[y:y + s, x:x + s], (REST_SIDE, REST_SIDE)))
+    places = [(k, place) for k, place in places if place[2] < STATES_BELOW * height]
+    chosen = {k: states(np.stack(small[k])) for k, _ in places}
+    wanted = {n for numbers in chosen.values() for n in numbers}
+    kept = {n: image for n, image in enumerate(_frames(path)) if n in wanted}
+    return [Sheet(f"place_{'ABCDEFGH'[k]}", f"the demonstration's place {'ABCDEFGH'[k]} through the video, enlarged: its states at "
+                  "rest one after the other, also those that a later stage covers",
+                  _grid([_labelled(kept[n][y:y + s, x:x + s], (TILE[0], TILE[0]), f"{'ABCDEFGH'[k]}{i + 1}  {when(n)}")
+                         for i, n in enumerate(chosen[k])]))
+            for k, (x, y, s) in places]
+
+
+def wrist_views(path: Path, when) -> list[Sheet]:
+    """Each wrist camera at the moments its hand stood still, from the videos beside the head camera's (those there are)."""
+    sheets = []
+    for arm in ("left", "right"):
+        video = path.with_name(f"{path.stem}.{arm}_wrist.mp4")
+        if not video.is_file():
+            continue
+        small = [_small(image, (4 * REST_SIDE // 3, REST_SIDE)) for image in _frames(video)]
+        chosen = still_moments(np.stack(small)) if len(small) > 1 else []  # (one that cannot be read is left out)
+        if chosen:
+            kept = {n: image for n, image in enumerate(_frames(video)) if n in set(chosen)}
+            sheets.append(Sheet(f"{arm}_wrist", f"the demonstration's {arm} wrist camera at moments its hand stood still: where the pads "
+                                "sit on a thing, and how it lies in the hand",
+                                _grid([_labelled(kept[n], TILE, f"{arm} wrist  {when(n)}") for n in chosen])))
+    return sheets
+
+
 def pictures(path: Path) -> list[Sheet]:
     """What the model is shown of the video."""
-    small = [cv2.resize(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY), (160, 120), interpolation=cv2.INTER_AREA)
-             for f in _frames(path)]
+    small = [_small(image, (160, 120)) for image in _frames(path)]
     if len(small) < 2:
         raise RuntimeError(f"cannot read the demonstration video {path}")
     numbers, rate = key_frames(np.stack(small)), _rate(path)
@@ -199,41 +337,53 @@ def pictures(path: Path) -> list[Sheet]:
     kept = {i: f for i, f in enumerate(_frames(path)) if i in wanted}
     first, last = kept[0], kept[numbers[-1]]
     height, width = first.shape[:2]
-    end = f"{numbers[-1] / rate:.1f} s"
+    when = lambda n: f"{n / rate:.1f} s  step {n / rate / STEP_S:.0f}"  # noqa: E731
 
-    ends = np.hstack([_labelled(first, (width, height), "first, 0.0 s"),
-                      _labelled(last, (width, height), f"last, {end}")])
-    sheets = [Sheet("first_and_last", "the demonstration's first picture (left) and its last (right)", ends)]
-
-    places = changed_places(first, last)
-    for i in range(0, len(places), PAIRS_PER_SHEET):
-        rows = [np.hstack([_labelled(image[y:y + s, x:x + s], (PAIR_SIDE, PAIR_SIDE), f"{'ABCDEFGH'[i + k]} {when}")
-                           for image, when in ((first, "first"), (last, "last"))])
-                for k, (x, y, s) in enumerate(places[i:i + PAIRS_PER_SHEET])]
-        sheets.append(Sheet(f"changed_{i // PAIRS_PER_SHEET + 1}",
-                            "the demonstration's first (left) and last picture (right) enlarged where they differ, one "
-                            "place per row", np.vstack(rows)))
+    ends = np.hstack([_labelled(first, (width, height), f"first  {when(0)}"),
+                      _labelled(last, (width, height), f"last  {when(numbers[-1])}")])
+    sheets = [Sheet("first_and_last", "the demonstration's first picture (left) and its last (right)", ends),
+              *compared(first, last, "the demonstration's"), *histories(path, changed_places(first, last), when),
+              *wrist_views(path, when)]
 
     columns, per_sheet = GRID[0], GRID[0] * GRID[1]
     for i in range(0, len(numbers), per_sheet):
-        tiles = [_labelled(kept[n], TILE, f"#{i + k + 1}  {n / rate:.1f} s")
+        tiles = [_labelled(kept[n], TILE, f"#{i + k + 1}  {when(n)}")
                  for k, n in enumerate(numbers[i:i + per_sheet])]
-        tiles += [np.zeros_like(tiles[0])] * (-len(tiles) % columns)
         shown = f"{i + 1} to {min(i + per_sheet, len(numbers))} of {len(numbers)}"
         sheets.append(Sheet(f"key_frames_{i // per_sheet + 1}",
-                            f"the demonstration's key frames {shown}, row by row, with the time in the video",
-                            np.vstack([np.hstack(tiles[r:r + columns]) for r in range(0, len(tiles), columns)])))
+                            f"the demonstration's key frames {shown}, row by row, with the time in the video and in steps",
+                            _grid(tiles, columns)))
     return sheets
 
 
+# -- once more at the end ------------------------------------------------------------------------------------
+def last_check(start: np.ndarray | None, now: np.ndarray | None, demonstration: list[tuple[str, bytes]]) -> tuple[str, list[Sheet]]:
+    """What the model is told and shown when it first calls finish("done"): the text, and the head camera's pictures at the
+    ``start`` and ``now``.  ``demonstration``: the sheets of the video's end that follow them, if any."""
+    text = (PROMPTS / "finish.md").read_text(encoding="utf-8").strip()
+    text = re.sub(r"\{demo:([^}]*)\}", r"\1" if demonstration else "", text)
+    if start is None or now is None:
+        return text, []
+    height, width = now.shape[:2]
+    both = np.hstack([_labelled(start, (width, height), "at the start"), _labelled(now, (width, height), "now")])
+    return text, [Sheet("start_and_now", "this scene at the start (left) and now (right)", both), *compared(start, now, "this scene's")]
+
+
+def end_state(skill: str) -> str:
+    """The skill's part on the end state, as one paragraph ("" when it has none under that heading)."""
+    part = re.search(r"^#+[^\n]*end state[^\n]*\n(.*?)(?=^#+ |\Z)", skill, re.IGNORECASE | re.MULTILINE | re.DOTALL)
+    return " ".join(part[1].split()) if part else ""
+
+
 # -- the request -------------------------------------------------------------------------------------------
-def prompt() -> str:
-    return (PROMPTS / "demo.md").read_text(encoding="utf-8").strip()
+def prompt(steps: int) -> str:
+    """``steps``: how many the video lasts."""
+    return (PROMPTS / "demo.md").read_text(encoding="utf-8").strip().replace("{steps}", str(steps))
 
 
-def request(sheets: list[Sheet], urls: list[str]) -> dict:
+def request(sheets: list[Sheet], urls: list[str], steps: int) -> dict:
     """The message that follows the task card in the one request that shows the video."""
-    parts: list[dict] = [{"type": "text", "text": prompt()}]
+    parts: list[dict] = [{"type": "text", "text": prompt(steps)}]
     for sheet, url in zip(sheets, urls):
         parts += [{"type": "text", "text": f"[{sheet.caption}]"}, {"type": "image_url", "image_url": {"url": url}}]
     return {"role": "user", "content": parts}

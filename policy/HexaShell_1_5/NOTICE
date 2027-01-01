@@ -54,6 +54,9 @@ Apache License 2.0, Copyright 2026 Galbot-RUA Contributors
   - idea: before the first move the model sees key frames of one official demonstration in a request without
     tools, and only the text it writes from them stays for the episode (hexashell/runtime/demo.py). The code is
     our own; prompts/demo.md asks for the same points as its synthesis prompt, reorganised and reworded.
+  - idea: the first time the model says that it is done, it is shown the scene at the start and now, enlarged where
+    the two differ, and goes through the result once more before the episode ends (hexashell/runtime/demo.py,
+    last_check, and prompts/finish.md). Code and text are our own.
 
 OpenAI Codex (https://github.com/openai/codex)
 Apache License 2.0, Copyright 2025 OpenAI

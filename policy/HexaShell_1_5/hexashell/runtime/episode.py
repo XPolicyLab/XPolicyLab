@@ -86,7 +86,10 @@ class Settings:
     #: the model first writes the episode's own skill from one official demonstration of its task (runtime/demo.py,
     #: prompts/demo.md): on or off for every task alike
     demonstration: bool = False
-    max_turns: int = 100
+    #: the first finish("done") of an episode does not end it yet: the model is shown the scene at the start and now, and
+    #: how the demonstration ended, and asked to go through the result once more (prompts/finish.md)
+    last_check: bool = False
+    max_turns: int = 150
     budget_s: float = 5400.0
     nudges: int = 3
     #: the picture window (runtime/conversation.py): at most images_max pictures and images_bytes_max bytes of
@@ -194,6 +197,10 @@ class Episode:
         self.robot_calls: dict[str, int] = {}
         self.end = "unknown"
         self.finish: dict[str, str] | None = None
+        #: the demonstration's sheets that show how it ended, as sent: (caption, JPEG)
+        self.demo_end: list[tuple[str, bytes]] = []
+        self.checked: int | None = None  # the turn in which the last check was made,
+        self.claimed: dict[str, str] | None = None  # and the finish("done") that it answered
         self.errors: list[str] = []
         self.used: dict[str, Any] = {}
         # context compaction (runtime/compaction.py): the estimated request size that sets it off (0: never),
@@ -273,12 +280,14 @@ class Episode:
         if video is None:
             return True
         t0 = time.monotonic()
-        sheets = demo.pictures(video)
+        sheets, steps = demo.pictures(video), demo.steps_in(video)
         images = [jpeg(sheet.image, s.jpeg_quality) for sheet in sheets]
         files = [self.rec.demo(f"{n:02d}_{sheet.name}.jpg", data)
                  for n, (sheet, data) in enumerate(zip(sheets, images), 1)]
-        self.rec.demo("prompt.md", demo.prompt() + "\n")
-        request = conv.wire() + [demo.request(sheets, [data_url(data) for data in images])]
+        self.demo_end = [(sheet.caption, data) for sheet, data in zip(sheets, images)
+                         if sheet.name.startswith(("first_and_last", "changed"))]
+        self.rec.demo("prompt.md", demo.prompt(steps) + "\n")
+        request = conv.wire() + [demo.request(sheets, [data_url(data) for data in images], steps)]
         skill, problem, attempts, usage, reasoning, ended = "", None, 0, {}, None, False
         while not skill and attempts < demo.ATTEMPTS:
             attempts += 1
@@ -297,15 +306,16 @@ class Episode:
             problem = None if skill else (f"the reply had no text (finish_reason {reply.finish_reason}, "
                                           f"{len(reply.calls)} tool calls)")
         if skill:
-            text = demo.HEADER + skill
+            text = demo.HEADER.format(steps=steps) + skill
             conv.user(text)
             conv.head = len(conv.messages)
+            self.session.end_state(demo.end_state(skill))
             self.rec.demo("skill.md", skill + "\n")
             self.rec.write_text("prompt.md",
                                 (self.rec.dir / "prompt.md").read_text(encoding="utf-8") + "\n" + text + "\n")
         elif not ended:
             self.errors.append(f"no skill from the demonstration: {problem}")
-        self.used["demo"] = {"video": video.name, "skill": bool(skill), "words": len(skill.split())}
+        self.used["demo"] = {"video": video.name, "steps": steps, "skill": bool(skill), "words": len(skill.split())}
         self.rec.event({"kind": "demo_skill", "video": video.name, "pictures": files, "skill": skill or None,
                         "reasoning": reasoning, "problem": problem, "attempts": attempts, "usage": usage,
                         "seconds": round(time.monotonic() - t0, 2)})
@@ -393,7 +403,7 @@ class Episode:
 
     def _answer(self, call: dict[str, Any]) -> str:
         name = call["function"]["name"]
-        if self.finish is not None:
+        if self.finish is not None or self.checked == self.turns:
             return "Not run: finish was called earlier in this reply."
         if self.session.over:
             return "Not run: " + self._over_text()
@@ -410,10 +420,24 @@ class Episode:
             return self._cell(code)
         if name == "finish":
             status = str(args.get("status") or "")
+            if status == "done" and self.s.last_check and self.checked is None and self.turns < self.s.max_turns:
+                return self._last_check(str(args.get("summary") or ""))
             self.finish = {"status": status, "summary": str(args.get("summary") or "")}
             self.rec.event({"kind": "finish", **self.finish})
             return "Finishing: the robot holds still from now on, and the scene is judged as it stands."
         return f"There is no tool named {name!r}; use python or finish."
+
+    def _last_check(self, summary: str) -> str:
+        """The first finish("done"): not the end yet, but the pictures to check the result by (runtime/demo.py)."""
+        self.checked, self.claimed = self.turns, {"status": "done", "summary": summary}
+        start = dict(self.session.start_pictures()).get("head")
+        text, sheets = demo.last_check(start, self.session.frames().get("head"), self.demo_end)
+        for sheet in sheets:
+            self._attach("check", sheet.image, sheet.caption)
+        for caption, data in self.demo_end:
+            self.turn_pictures.append(self._keep(self.conv.picture(data, caption, kind="check_demo")))
+        self.rec.event({"kind": "last_check", "summary": summary, "pictures": len(self.turn_pictures)})
+        return text
 
     # -- context compaction (runtime/compaction.py) ----------------------------------------------
     def _count(self, reply) -> None:
@@ -598,7 +622,7 @@ class Episode:
         result = {
             **head,
             "step": steps, "verdict": v,
-            "end": self.end, "finish": self.finish,
+            "end": self.end, "finish": self.finish or self.claimed,
             "turns": self.turns, "cells": self.cells, "robot_calls": self.robot_calls,
             "tokens": self.tokens, "compactions": self.compactions,
             # the share of the prompt tokens the gateway served from its cache (None: none counted)

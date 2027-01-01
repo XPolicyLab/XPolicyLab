@@ -62,6 +62,8 @@ class Rig:
     arms: tuple = ("left", "right")
     #: the meshes of the arm and hand (see motion/hand.py), to say how low the hand comes (None: not known)
     hand_model: Path | None = None
+    #: what stands fixed on the table: name -> upright boxes (lower corner, upper corner)
+    fixed: dict = dataclasses.field(default_factory=dict)
 
     def on_table(self, z: float, x: tuple | None = None, y: tuple | None = None) -> "Rig":
         """The same rig with the table top at height ``z`` (and, given, another extent)."""
@@ -89,4 +91,5 @@ ROBODOJO = Rig(
     step_s=W.SECONDS_PER_ACTION,
     arms=W.ARMS,
     hand_model=ASSETS / "robot_model.npz",
+    fixed=dict(W.FIXED),
 )

@@ -3,6 +3,8 @@
 The values come from these files of the RoboDojo repository (JOINT_RANGES excepted, see there):
 
 - ``env_cfg/scene/default.yml``: the table, a box of scale [1.4, 1.1, 0.05] centred at [0, -0.05, 0.74];
+- the same file's ``camera_stand`` and ``Assets/Object/RoboDojo/Geometry/camera_stand/00000/object.usd``: the stand of
+  the head camera, whose meshes collide;
 - ``env_cfg/robot/dual_x5.yml``: the arm bases (``default_root_pos``, ``default_root_rot``);
 - ``Assets/Robots/x5/robot_config.yml``: the grasp point (``gripper_bias``) and the finger joint
   positions for gripper readings 0 and 1 (``gripper_scale``);
@@ -31,6 +33,22 @@ _BASE_HEADING = 2.0 * math.atan2(0.707, 0.707)
 ARM_BASES = {
     "left": ((-0.30, -0.45, 0.765), _BASE_HEADING),
     "right": ((0.30, -0.45, 0.765), _BASE_HEADING),
+}
+
+#: What stands fixed on the table, as upright boxes (lower corner, upper corner): the stand of the head camera - its base
+#: plate, the block that holds the post, the post, the camera - and each arm's own foot with its shoulder joint (from
+#: the meshes of ``base_link`` and ``link1``, which turns about z).  The plate is a centimetre thick; its box goes on down into
+#: the table, so that how deep a point is in it is counted from its top.
+FIXED = {
+    "the stand of the head camera": (
+        ((-0.150, -0.515, 0.735), (0.150, -0.425, 0.775)),
+        ((-0.033, -0.503, 0.765), (0.033, -0.437, 0.818)),
+        ((-0.015, -0.485, 0.765), (0.015, -0.455, 1.353)),
+        ((-0.041, -0.490, 1.298), (0.089, -0.405, 1.353))),
+    **{f"the foot of the {arm} arm": (
+        ((x - 0.030, y - 0.030, z), (x + 0.030, y + 0.030, z + 0.063)),
+        ((x - 0.038, y - 0.038, z + 0.061), (x + 0.038, y + 0.038, z + 0.118)))
+       for arm, ((x, y, z), _) in ARM_BASES.items()},
 }
 
 #: Joint ranges the motions keep to (radians), joint1..joint6: those of the open-source RoboDojo

@@ -108,6 +108,7 @@ class Watch:
         self.held: bool | None = None  # None: not seen clearly
         self.looks = 0
         self.first: np.ndarray | None = None  # where the hand was when something first showed
+        self.slipped = False  # what they held went while the other arm moved, and no motion of this arm has said so yet
 
     def take(self, seen: str, at: np.ndarray, closing: bool = False) -> tuple[str, bool]:
         """One look (``seen``, by :func:`read`) with the grasp point at ``at``; ``closing``: at the end of a close there,

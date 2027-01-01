@@ -38,6 +38,8 @@ class Lowest:
     part: str = ""
     under: str = ""  # a note, when something that is over the table would be inside it
     by_held: bool = False  # that is the measured Thing it holds
+    hand_z: float | None = None  # where the lowest point is the held Thing's: the hand's own,
+    hand_part: str = ""  # and which part of it
 
 
 def put(points: np.ndarray, pose: np.ndarray) -> np.ndarray:
@@ -64,6 +66,66 @@ def load_hand(path: Path, grasp_reach: float) -> Hand:
         slides.append(np.tile(slide, (count, 1)))
         part.append(np.full(count, names.index(PARTS[str(name)])))
     return Hand(np.concatenate(points), np.concatenate(slides), names, np.concatenate(part))
+
+
+@dataclass(frozen=True, eq=False)
+class Skin:
+    """Points all over the surface of the hand, at most about a centimetre apart: nothing wider than that passes between them."""
+
+    points: np.ndarray  # as in Hand
+    slide: np.ndarray
+
+    at = Hand.at
+
+
+@lru_cache(maxsize=4)
+def load_skin(path: Path, grasp_reach: float, apart: float = 0.01) -> Skin:
+    data, hand = np.load(path, allow_pickle=False), load_hand(path, grasp_reach)
+    points, slides, first = [], [], 0
+    for i, name in enumerate(data["part_names"]):
+        if str(name) not in PARTS:
+            continue
+        count = int(data["vertex_count"][i])
+        p, slide = hand.points[first:first + count], hand.slide[first]
+        first += count
+        start, faces = int(data["face_start"][i]), int(data["face_count"][i])
+        corners = data["faces"][start:start + faces].astype(int)
+        triangles = p[corners]
+        found = [p]
+        cuts = np.ceil(np.linalg.norm(triangles - np.roll(triangles, 1, axis=1), axis=2).max(axis=1) / apart).astype(int)
+        for n in np.unique(cuts[cuts > 1]):
+            u, v = np.meshgrid(np.arange(n + 1) / n, np.arange(n + 1) / n, indexing="ij")
+            u, v = u[u + v <= 1.0 + 1e-9][:, None], v[u + v <= 1.0 + 1e-9][:, None]
+            t = triangles[cuts == n][:, None]
+            found.append((t[:, :, 0] * (1 - u - v) + t[:, :, 1] * u + t[:, :, 2] * v).reshape(-1, 3))
+        found = np.concatenate(found)
+        found = found[np.unique(np.round(found / (0.6 * apart)).astype(int), axis=0, return_index=True)[1]]
+        points.append(found)
+        slides.append(np.tile(slide, (len(found), 1)))
+    return Skin(np.concatenate(points), np.concatenate(slides))
+
+
+def depth_in(points: np.ndarray, boxes: np.ndarray) -> float:
+    """How deep the deepest of ``points`` lies inside one of the upright ``boxes`` (n, 2, 3) (m; negative: outside all)."""
+    inside = np.minimum(points[:, None] - boxes[None, :, 0], boxes[None, :, 1] - points[:, None]).min(axis=2)
+    return float(inside.max())
+
+
+def filled(corners: np.ndarray, apart: float = 0.015) -> np.ndarray:
+    """Points through the volume of a box given by its corners as :func:`box_points` gives them (of a round thing, between
+    its top and bottom)."""
+    half = len(corners) // 2
+    low, high = corners[:half], corners[half:]
+    n = max(2, math.ceil(float(np.linalg.norm(high[0] - low[0])) / apart) + 1)
+    if half == 4:
+        a = max(2, math.ceil(float(np.linalg.norm(low[2] - low[0])) / apart) + 1)
+        b = max(2, math.ceil(float(np.linalg.norm(low[1] - low[0])) / apart) + 1)
+        u, v = (g.reshape(-1, 1) for g in np.meshgrid(np.linspace(0, 1, a), np.linspace(0, 1, b), indexing="ij"))
+        flat = low[0] + u * (low[2] - low[0]) + v * (low[1] - low[0])
+    else:
+        middle = low.mean(axis=0)
+        flat = np.concatenate([middle + r * (low - middle) for r in (0.0, 0.33, 0.67, 1.0)])
+    return np.concatenate([flat + t * (high[0] - low[0]) for t in np.linspace(0.0, 1.0, n)])
 
 
 def box_points(solid) -> np.ndarray:
