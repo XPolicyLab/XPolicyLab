@@ -31,8 +31,8 @@ api: openai
 api_base: https://api.openai.com/v1
 api_key_file: ~/.config/hexashell/api-key
 ca_file: ""
-model: gpt-6.2-astra
-reasoning_effort: xhigh
+model: gpt-6.3-astra
+reasoning_effort: max
 thinking_display: summarized
 max_tokens: 32000
 stream: true
@@ -42,7 +42,7 @@ stream_exec: true
 # every request of an episode carries one prompt_cache_key, so that a hosted endpoint finds the cached prefix
 prompt_cache_key: true
 # only for a self-hosted model on vLLM: send each reply's reasoning back with it in the history
-# (on for a Qwen model trained on whole conversations with their thinking). Keep it off for gpt-6.2-astra.
+# (on for a Qwen model trained on whole conversations with their thinking). Keep it off for gpt-6.3-astra.
 history_reasoning: false
 # a vLLM server started with --data-parallel-size N behind one URL: N, and each episode's requests carry
 # X-data-parallel-rank so they reach one engine (vLLM's own balancer places them by load); 0: not sent

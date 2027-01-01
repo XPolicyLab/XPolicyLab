@@ -78,8 +78,8 @@ class Settings:
     api_key_file: str = "~/.config/hexashell/api-key"
     #: a private CA for the gateway's certificate (empty: the usual ones)
     ca_file: str = ""
-    model: str = "gpt-6.2-astra"
-    reasoning_effort: str = "xhigh"
+    model: str = "gpt-6.3-astra"
+    reasoning_effort: str = "max"
     #: Anthropic only: what the thinking blocks show ("summarized" or "omitted")
     thinking_display: str = "summarized"
     max_tokens: int = 32000
@@ -128,7 +128,7 @@ class Settings:
     #: only for a self-hosted Qwen on vLLM (api openai): send each reply's reasoning back with it in the
     #: history (a "reasoning" key, which vLLM hands to the chat template as reasoning_content), as a model
     #: trained on whole conversations with their thinking expects.  Off by default; keep it off for
-    #: gpt-6.2-astra and other hosted models (only short reasoning titles, unused; a gateway may refuse the key).
+    #: gpt-6.3-astra and other hosted models (only short reasoning titles, unused; a gateway may refuse the key).
     history_reasoning: bool = False
     #: a vLLM server started with --data-parallel-size N behind one URL: N, and each episode's requests go
     #: to one of its engines (X-data-parallel-rank); 0: the header is not sent
