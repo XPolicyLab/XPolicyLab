@@ -1,0 +1,82 @@
+GigaBrain-Harness
+RoboDojo policy for XPolicyLab
+
+GigaBrain-Harness is licensed under the Apache License, Version 2.0 (see
+LICENSE). The RoboDojo files listed below retain their MIT license.
+All paths are relative to policy/GigaBrain-Harness/.
+
+RoboDojo (https://github.com/RoboDojo-Benchmark/RoboDojo)
+MIT License, Copyright (c) 2026 RoboDojo Contributors
+  - RAASC/assets/x5/X5A.urdf and the 11 files in RAASC/assets/x5/meshes/
+    are unmodified copies from RoboDojo's Assets/Robots/x5/ (2026.12.01).
+    The meshes are base_link.STL, link1.STL through link8.STL, camera_base.glb
+    and camera.glb. At startup, RAASC/arms/robot_files.py builds the geometry
+    used to mask the arms in camera images and check for collisions.
+  - RAASC/core/spec.py uses RoboDojo's control and robot settings, including
+    the 25 Hz observation rate and the 0.145 m grasp offset. The arm mounts,
+    table geometry and camera calibration in RAASC/core/scene_facts.py and
+    RAASC/sight/cameras.py come from the published scene and camera settings.
+    THRESHOLDS.md identifies the source files in RoboDojo revision a2bf7a7e.
+  The full MIT license appears at the end of this file.
+
+XPolicyLab (https://github.com/XPolicyLab/XPolicyLab)
+Apache License 2.0
+  - model.py implements XPolicyLab's ModelTemplate. The evaluation client in
+    deploy.py and the configuration in deploy.yml follow XPolicyLab's policy
+    interface.
+
+Design references
+
+RAASC implements the following ideas locally. Running this policy does not
+require PyRUA-Lean or HexaShell.
+
+PyRUA-Lean (https://github.com/DAGroup-PKU/PyRUA-Lean)
+Apache License 2.0, Copyright 2026 PyRUA-Lean Contributors
+  - In RAASC/cells/runner.py and RAASC/calls/assembly.py, the model controls
+    the robot by writing Python cells that call methods on a robot object.
+  - RAASC/sight/solids.py estimates an object's size and pose from its outlines
+    in multiple camera views. RAASC/sight/silhouette.py masks the robot and
+    RAASC/sight/memory.py retains measurements across observations.
+  - PyRUA-Lean credits RPent (https://github.com/RLinf/RPent, Apache License
+    2.0, Copyright 2026 The RPent Authors) for its tool schemas and guides.
+
+HexaShell (https://github.com/HexaFuture/HexaShell)
+Apache License 2.0
+  - RAASC/calls/moving.py supports checking whether a pose is reachable
+    before moving the arm. RAASC/sight/points.py can locate a point by
+    intersecting a camera ray with a plane or by matching two views.
+    These ideas and the mesh-based robot mask are described in HexaShell's
+    NOTICE under HexaShell-Preview.
+
+Separate installation
+
+SAM 3 (Meta, https://github.com/facebookresearch/sam3)
+  - This directory includes the service wrapper services/sam3_server.py.
+    The SAM 3 package and model weights are distributed separately under
+    their own terms. With --sam3, install.sh defaults to the RLinf fork
+    (https://github.com/RLinf/sam3) and the facebook/sam3 checkpoint.
+
+-------------------------------------------------------------------------------
+RoboDojo's license
+
+MIT License
+
+Copyright (c) 2026 RoboDojo Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
