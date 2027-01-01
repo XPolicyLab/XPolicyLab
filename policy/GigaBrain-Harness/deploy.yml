@@ -1,0 +1,87 @@
+# GigaBrain-Harness's settings for a RoboDojo run (read by deploy.py; the first block is XPolicyLab's own).
+# Every setting from api on can be overridden per run by a GIGABRAIN_RAASC_<NAME> environment
+# variable, e.g. GIGABRAIN_RAASC_MAX_TURNS=6 (booleans: 1, true,
+# yes or on), also given in the environment file gigabrain_raasc.env next to this one (gigabrain_raasc.env.example; the real
+# environment wins). Two more are left at their defaults here: request_timeout_s (900) and script (a file of
+# cells run instead of asking the model, for offline tests; RAASC/episode/scripted.py).
+policy_name: GigaBrain-Harness
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+
+# -- the agent ----------------------------------------------------------------------------------
+# api_base/model: tested on ModelVerse (the default: https://api.modelverse.cn/v1, gpt-6.3-astra; also gpt-6.2-astra) and DMX
+# (https://www.dmxapi.cn/v1, gpt-6.2-astra-ssvip); both take at most 50 pictures per request.
+# api: responses = an OpenAI-compatible Responses endpoint (<api_base>/responses; the reasoning comes back
+# encrypted and goes back with every later request); openai = a chat endpoint
+# (<api_base>/chat/completions); anthropic = an Anthropic Messages endpoint for Claude (<api_base>/messages,
+# streamed; adaptive thinking whose depth is reasoning_effort and whose summary is shown unless
+# thinking_display is omitted).
+# The key: from api_key_file when it is set and exists, else from the environment variable named by
+# api_key_env, which GigaBrain-Harness removes from its own environment once read (the model's cells and any child
+# process do not see it).  ca_file: a private CA for the endpoint's certificate.
+api: responses
+api_base: https://api.modelverse.cn/v1
+api_key_file: ""
+api_key_env: OPENAI_API_KEY
+# responses only: the system prompt as the first input message (developer role; the gateways cache it) or in the
+# instructions field (never cached there: an uncached system prompt on every request)
+system_in: developer
+ca_file: ""
+model: gpt-6.3-astra
+reasoning_effort: xhigh
+thinking_display: summarized
+max_tokens: 32000
+# stream the replies (gateways often rate-limit non-streaming requests)
+stream: true
+# only for a self-hosted Qwen on vLLM (api openai): send each reply's reasoning back with it in the
+# history (a "reasoning" key, which vLLM renders into the chat template's <think> block), for a model
+# trained on conversations that kept it.  Keep it off for gpt-6-astra and other hosted models: they send
+# back only short reasoning titles, do not use them, and the gateway may refuse the extra key.
+history_reasoning: false
+
+# -- limits of one episode ----------------------------------------------------------------------
+# loop_profile: unbounded = no limit on replies (max_turns 0), the time left after each
+# call (clock_texts), images_bytes_max 30000000.  Without a profile: max_turns 100, images_bytes_max 10000000.
+# Pictures: a request carries the 3 start pictures and the newest ones, at most images_max (50, the gateways' limit) and
+# images_bytes_max bytes (a window over them is cut to half at once, for the prompt cache); recall_pictures brings a left-out one back.  A reply that calls no tool is answered once; a second
+# one right after it ends the episode.  Each setting can be given here or by GIGABRAIN_RAASC_<NAME>, which wins over the
+# profile: they are left out below for that reason.
+loop_profile: unbounded
+budget_s: 5400
+jpeg_quality: 90
+# time limits of one cell (a watchdog stops a cell past any of them; not a sandbox): CPU seconds, seconds without a
+# robot call, seconds in all
+cell_cpu_s: 120
+cell_idle_s: 150
+cell_total_s: 1800
+# motion pace: one, derived from the simulator (no joint moves more than velocity limit x action period =
+# 0.2 rad per action; RAASC/core/spec.py); there is no setting for it
+
+# -- perception ---------------------------------------------------------------------------------
+# sam3_url: "" = managed: the policy server starts its own SAM3 service (services/sam3_server.py) on a free port of
+# 127.0.0.1 when it starts, waits until it answers (sam3_start_s, 600 s) and does not come up if it cannot start; it
+# restarts the service once at an episode's start if it died, and stops it on exit.  A URL = a service that is already
+# running (used as it is, never started or stopped).  none = no perception (offline tests).
+# Also settable (here or GIGABRAIN_RAASC_<NAME>): sam3_python (the interpreter or wrapper that runs the server; default the policy
+# server's), sam3_checkpoint (default <policy dir>/checkpoints/sam3.pt, see install.sh --sam3), sam3_gpu (its
+# CUDA_VISIBLE_DEVICES; default the policy's), sam3_args (more server arguments).
+# require_perception: without perception at an episode's start the episode ends with an error saying why.
+sam3_url: ""
+require_perception: true
+
+# -- plumbing -----------------------------------------------------------------------------------
+# get_action answers "wait" after poll_s seconds without an action (deploy.py asks again)
+poll_s: 20.0
+# on_trial_end waits at most this long for the episode's record (below the client's 120 s timeout)
+wrap_up_s: 30.0
+# per-episode records, relative to this directory ($GIGABRAIN_RAASC_RESULT_DIR overrides)
+result_dir: results

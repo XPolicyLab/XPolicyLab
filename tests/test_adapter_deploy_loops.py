@@ -18,6 +18,7 @@ POLICIES = Path(__file__).resolve().parents[1] / "policy"
 
 # These use agent RPCs, a separate runtime, or checkpoint-specific action/history formats.
 CUSTOM_LOOPS = {
+    "GigaBrain-Harness",
     "claude_code_harness_robodojo_llm", "codex_harness_robodojo_llm", "Galbot_RUA", "GPT_6_Astra_Direct_EEF",
     "JoyAI_VL", "ME_Brain_1", "Mem_0", "Mibot_RUA", "PhysicalRSI", "WallX", "Meituan_Robotics_0",
 }
