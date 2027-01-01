@@ -1,0 +1,109 @@
+{
+  "schema": "bagel-submission-v1",
+  "display_name": "Bagel-Robotics-1.5-Preview",
+  "repo_id": "bageldotcom/Bagel-Robotics-2-T6-SpotAug",
+  "revision": "0dd9386af03d25bc8d7073ef7ae1a45b46c62e12",
+  "subfolder": "update_002500",
+  "private": true,
+  "checkpoint_identity": "0e12b8559e3dabcdb5364dcd623a8f54e61f4f5cb459eaa64e7e61fe833d8680",
+  "files": {
+    "COMPLETE.json": {
+      "sha256": "89654db41f7481925c4bc61fd15293ca1a3167d309bdf719c76eef3d57a9e719",
+      "size": 967
+    },
+    "action.pt": {
+      "sha256": "fa8cd78e9e5ab31b91b63477b70a3877f025fe5953fad9783849b3cef266a423",
+      "size": 4057916577
+    },
+    "compact_architecture.json": {
+      "sha256": "a7f6696ab9a9beca785531c2402b81ccd1550745cb6e9ccaad67f658630f6b32",
+      "size": 6563270
+    },
+    "dataset_stats.json": {
+      "sha256": "2649d4e3ff3d6d400c9953b7c20c79541474f9c38a8a9916b9caacecd8578f16",
+      "size": 100256
+    },
+    "video.pt": {
+      "sha256": "26cbf697a5a5ee26ac140bfc6848ca097b800cacd1dc6eec84fa456c936811a3",
+      "size": 24937213978
+    }
+  },
+  "update": 2500,
+  "video_parameters": 12468409664,
+  "wan": {
+    "repo": "Haodong082399/VPP2",
+    "revision": "04824ddb3aae11f13db50984ed7d540c3b77dd9f",
+    "files": [
+      {
+        "blobId": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
+        "rfilename": "checkpoints/Wan2.1-I2V-14B-480P/LICENSE.txt",
+        "size": 11357
+      },
+      {
+        "blobId": "5897fba405232a6b07a947d6188d19a8e050ccfb",
+        "lfs": {
+          "pointerSize": 134,
+          "sha256": "38071ab59bd94681c686fa51d75a1968f64e470262043be31f7a094e442fd981",
+          "size": 507609880
+        },
+        "rfilename": "checkpoints/Wan2.1-I2V-14B-480P/Wan2.1_VAE.pth",
+        "size": 507609880
+      },
+      {
+        "blobId": "f5a12b285ec9c2497cafc4a4443fc6ba61b1a30b",
+        "rfilename": "checkpoints/Wan2.1-I2V-14B-480P/config.json",
+        "size": 250
+      },
+      {
+        "blobId": "14855e7052ffbb595057dfd791d293c1c940db2c",
+        "rfilename": "checkpoints/Wan2.1-I2V-14B-480P/google/umt5-xxl/special_tokens_map.json",
+        "size": 6623
+      },
+      {
+        "blobId": "2fe5f347e9f9367585589ae89e997dfbd5cf802c",
+        "lfs": {
+          "pointerSize": 132,
+          "sha256": "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458",
+          "size": 4548313
+        },
+        "rfilename": "checkpoints/Wan2.1-I2V-14B-480P/google/umt5-xxl/spiece.model",
+        "size": 4548313
+      },
+      {
+        "blobId": "7bd4ee3cf5633e49c0e06a3aac2a621559e6222a",
+        "lfs": {
+          "pointerSize": 133,
+          "sha256": "6e197b4d3dbd71da14b4eb255f4fa91c9c1f2068b20a2de2472967ca3d22602b",
+          "size": 16837417
+        },
+        "rfilename": "checkpoints/Wan2.1-I2V-14B-480P/google/umt5-xxl/tokenizer.json",
+        "size": 16837417
+      },
+      {
+        "blobId": "4e1cc1cd85599ce0b47fd0a746af188fe4043ff2",
+        "rfilename": "checkpoints/Wan2.1-I2V-14B-480P/google/umt5-xxl/tokenizer_config.json",
+        "size": 61728
+      },
+      {
+        "blobId": "cbdd1a5bd944b2b4c47e21435106316971ac76d8",
+        "lfs": {
+          "pointerSize": 135,
+          "sha256": "628c9998b613391f193eb67ff68da9667d75f492911e4eb3decf23460a158c38",
+          "size": 4772359047
+        },
+        "rfilename": "checkpoints/Wan2.1-I2V-14B-480P/models_clip_open-clip-xlm-roberta-large-vit-huge-14.pth",
+        "size": 4772359047
+      },
+      {
+        "blobId": "d5dad910304ab4b909a2c8a225a71840606e6de4",
+        "lfs": {
+          "pointerSize": 136,
+          "sha256": "7cace0da2b446bbbbc57d031ab6cf163a3d59b366da94e5afe36745b746fd81d",
+          "size": 11361920418
+        },
+        "rfilename": "checkpoints/Wan2.1-I2V-14B-480P/models_t5_umt5-xxl-enc-bf16.pth",
+        "size": 11361920418
+      }
+    ]
+  }
+}
