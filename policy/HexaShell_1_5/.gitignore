@@ -1,0 +1,9 @@
+# machine settings (config.env.example), per-episode records, SAM3 service logs
+config.env
+results/
+# the demonstration videos (install.sh downloads them; demos/robodojo/manifest.json)
+demos/**/*.mp4
+demos/**/*.part
+logs/
+__pycache__/
+*.pyc

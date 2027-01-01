@@ -1,0 +1,105 @@
+# XPolicyLab's standard keys first, then HexaShell-1.5's own settings (read by hexashell/runtime).
+# Every setting from api to cell_total_s can be overridden by a HEXASHELL_<NAME> environment variable,
+# e.g. HEXASHELL_API_BASE=..., HEXASHELL_MODEL=... (booleans: 1, true, yes or on); config.env is the
+# place for them, and wins over the caller's environment. sam3_url is set from its SAM3_PORT. One more
+# setting is left at its default here: request_timeout_s (900).
+# The task-specific content the model gets is the instruction and RoboDojo's official Description and Scoring
+# (obs["extra_info"]["detailed_instruction"], RoboDojo fbfbbcb or later), verbatim in the task card, and one
+# official demonstration of the task (demonstration, below).
+policy_name: HexaShell_1_5
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: arx_x5
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+
+# -- the agent ----------------------------------------------------------------------------------
+# api: openai = an OpenAI-compatible chat endpoint (<api_base>/chat/completions); anthropic = an
+# Anthropic Messages endpoint (<api_base>/messages, streamed).
+# The key is read from api_key_file when it exists, else from $OPENAI_API_KEY; it never reaches the
+# process that runs the model's code.  ca_file: a private CA for the endpoint's certificate.
+# api_base: one endpoint, or several replicas of the same model separated by commas (a self-hosted
+# model): each episode stays on one replica, so its prefix cache holds the conversation, and moves to
+# the next one only after a failure.
+api: openai
+api_base: https://api.openai.com/v1
+api_key_file: ~/.config/hexashell/api-key
+ca_file: ""
+model: gpt-6.3-astra
+reasoning_effort: max
+thinking_display: summarized
+max_tokens: 32000
+stream: true
+# run the complete statements of a reply's first python call while the rest still arrives (api openai with
+# stream; hexashell/runtime/stream_exec.py); false: wait for the complete reply
+stream_exec: true
+# every request of an episode carries one prompt_cache_key, so that a hosted endpoint finds the cached prefix
+prompt_cache_key: true
+# only for a self-hosted model on vLLM: send each reply's reasoning back with it in the history
+# (on for a Qwen model trained on whole conversations with their thinking). Keep it off for gpt-6.3-astra.
+history_reasoning: false
+# a vLLM server started with --data-parallel-size N behind one URL: N, and each episode's requests carry
+# X-data-parallel-rank so they reach one engine (vLLM's own balancer places them by load); 0: not sent
+data_parallel_size: 0
+# only for a self-hosted model behind a router: every request names its episode in an X-Session-Id
+# header, so that the router keeps the episode on one replica; false: the header is not sent
+session_header: false
+
+# -- the demonstration --------------------------------------------------------------------------
+# before its first move the model watches one official demonstration of the task (demos/robodojo/<task>.mp4, which
+# install.sh downloads from the RoboDojo-Benchmark/RoboDojo dataset) and writes the episode's own skill from it
+# (hexashell/runtime/demo.py, prompts/demo.md). A task's _random variant shares its video. On or off for every task
+# alike: false, or HEXASHELL_DEMONSTRATION=0, turns it off
+demonstration: true
+# the first finish("done") of an episode does not end it yet: the model is shown the scene at the start and now, and how
+# the demonstration ended, and goes through the result once more (prompts/finish.md); the next finish ends it
+last_check: true
+
+# -- limits of one episode ----------------------------------------------------------------------
+max_turns: 150
+budget_s: 5400
+nudges: 3
+# the conversation keeps at most images_max pictures and images_bytes_max bytes of them as sent
+# (base64, 4/3 of the JPEG; keep it under the endpoint's request size limit); beyond either they are
+# sampled evenly, the latest kept, down to images_low and 70% of the bytes. The 3 start pictures stay.
+# images_max: 0 disables both limits (context_window is independent).
+images_max: 20
+images_low: 10
+images_bytes_max: 10000000
+jpeg_quality: 90
+# the model's context window in tokens, request and reply together. Before the conversation would outgrow it,
+# the model writes a summary that takes its place after the system prompt and the task card, as in OpenAI's
+# Codex (hexashell/runtime/compaction.py): at 90% of the window, or at compact_limit tokens when that is set
+# and lower. 0 turns compaction off.
+context_window: 262144
+compact_limit: 0
+# one cell: CPU seconds, seconds without a robot call, seconds in all
+cell_cpu_s: 120
+cell_idle_s: 150
+cell_total_s: 1800
+
+# -- the robot API ------------------------------------------------------------------------------
+# a Move that ends holding something, and robot.state(), say how wide the hand holds (the gap between the pads)
+held_width: true
+# a gripper that reads closed fully is looked at in its wrist picture: empty, something thin between the
+# fingertips, or unclear (hexashell/vision/fingertips.py)
+fingertips: true
+
+# -- perception ---------------------------------------------------------------------------------
+# the local SAM3 service (services/sam3_server.py); setup_eval_policy_server.sh starts it when nothing
+# answers here (port from SAM3_PORT in config.env, default 18300)
+sam3_url: http://127.0.0.1:18300
+
+# -- plumbing -----------------------------------------------------------------------------------
+# get_action answers "wait" after poll_s seconds without an action (deploy.py asks again)
+poll_s: 20.0
+# on_trial_end waits at most this long for the episode's record (below the client's 120 s timeout)
+wrap_up_s: 30.0
+# per-episode records, relative to this directory ($HEXASHELL_RESULT_DIR overrides)
+result_dir: results

@@ -1,0 +1,96 @@
+HexaShell_1_5: files, values and ideas of other projects in this directory
+(the part of the NOTICE of HexaShell, https://github.com/HexaFuture/HexaShell, that concerns it)
+
+RoboDojo (https://github.com/RoboDojo-Benchmark/RoboDojo)
+MIT License, Copyright (c) 2026 RoboDojo Contributors; the text is at the end of this file
+  - hexashell/assets/X5A.urdf is a copy of the ARX X5 robot description in RoboDojo's assets (only the
+    line endings differ).
+  - hexashell/assets/robot_model.npz holds triangles derived from RoboDojo's ARX X5 meshes.
+
+RoboDojo's dataset (https://huggingface.co/datasets/RoboDojo-Benchmark/RoboDojo)
+Apache License 2.0
+  - the demonstration videos that hexashell/runtime/demo.py shows the model are files of this dataset. They are
+    not part of this directory: install.sh downloads them; demos/robodojo/manifest.json lists them.
+
+PyRUA-Lean (https://github.com/DAGroup-PKU/PyRUA-Lean)
+Apache License 2.0, Copyright 2026 PyRUA-Lean Contributors
+  These have the values of its RoboDojo tools (src/pyrualean/hosts/robodojo_kinematics.py,
+  robodojo_tools.py and robodojo_sight.py). By the comments there, three were set from runs in RoboDojo's
+  simulator: the joint ranges, the reading of a gripper that has closed fully, and the lift before going
+  home.
+  - hexashell/world.py: JOINT_RANGES;
+  - hexashell/motion/ik.py: POS_TOL, ROT_TOL, TRAVEL_WEIGHTS, JOINT_CLEARANCE, TIP_CLEARANCE, LINE_STEP_RAD,
+    LINE_JUMP_RAD;
+  - hexashell/motion/driver.py: SETTLE_ACTIONS, SETTLE_TOL, REACH_M, REACH_DEG, BLOCK_LAG_M, the change below
+    which a gripper counts as still (0.004), the lift before going home (0.06 m, else 0.04 or 0.02), and the
+    flatter pitches tried for a pose out of reach (60, 45, 30, 0);
+  - hexashell/motion/rig.py: a gripper told to close that reads at most 0.01 has closed fully;
+  - hexashell/vision/matching.py: SEED_HEIGHTS, MIN_PIXELS, MAX_PICTURE_SHARE, MAX_ROBOT_SHARE, INSIDE_MIN,
+    CLICK_SPACING;
+  - hexashell/vision/hull.py: LEVEL, TOP_SHARE, HANG_MARGIN;
+  - hexashell/vision/scene.py: ON_ROBOT, ROBOT_SCORE.
+  These parts are adapted from it, with changes:
+  - hexashell/motion/pose.py: angles_of (from robodojo_kinematics.angles);
+  - hexashell/motion/ik.py: the solver's starting configurations (the current one, its wrist half a turn
+    round, the start pose, random ones near it) and the choice of the solution with the least weighted
+    travel (from robodojo_kinematics.best_solution);
+  - prompts/robodojo/02_world.md: the description of the grasp point, the angles and the reach (from
+    src/pyrualean/knowledge/robodojo_xpl_rgb.md; the reach is computed anew). PyRUA-Lean's NOTICE says that
+    its knowledge files distil the prompts and guides of RPent (https://github.com/RLinf/RPent, Apache
+    License 2.0, Copyright 2026 The RPent Authors).
+  These ideas were first worked out there:
+  - the model works the robot by writing Python cells against a robot object;
+  - objects are measured in 3-D from several RGB cameras as the shape that agrees with all their outlines,
+    with the robot's own pixels left out and measured heights remembered;
+  - a bowl's reading from its rim, kept only where it explains the views clearly better;
+  - with one camera, the height read from how far the outline's upright sides reach out on the table plane;
+  - in the prompt: coming down over an upright object with one finger on either side, and reaching with the
+    other arm or a tilted or level hand where one arm pointing down cannot.
+
+Galbot-RUA (policy/Galbot_RUA in XPolicyLab, https://github.com/XPolicyLab/XPolicyLab/pull/332)
+Apache License 2.0, Copyright 2026 Galbot-RUA Contributors
+  - hexashell/motion/ik.py: JOINT_STEP and LINE_STEP_M have the values of its RoboDojo tools
+    (galbot_rua/runtime/hosts/robodojo_tools.py: JOINT_STEP_RAD, LINE_STEP_M).
+  - idea: before the first move the model sees key frames of one official demonstration in a request without
+    tools, and only the text it writes from them stays for the episode (hexashell/runtime/demo.py). The code is
+    our own; prompts/demo.md asks for the same points as its synthesis prompt, reorganised and reworded.
+  - idea: the first time the model says that it is done, it is shown the scene at the start and now, enlarged where
+    the two differ, and goes through the result once more before the episode ends (hexashell/runtime/demo.py,
+    last_check, and prompts/finish.md). Code and text are our own.
+
+OpenAI Codex (https://github.com/openai/codex)
+Apache License 2.0, Copyright 2025 OpenAI
+  - hexashell/runtime/compaction.py follows its local compaction of a long conversation. The prompt that asks
+    for the summary is adapted from its compaction prompt, with changes; the text put before the summary is its
+    summary prefix, word for word; the limit (90% of the window), the token estimates and the tokens kept
+    without a summary are its values.
+
+The text of the Apache License 2.0 is in the LICENSE file at the root of XPolicyLab.
+
+SAM3 (Meta) runs as a separate local service (services/sam3_server.py). Its code and weights are not part of
+this directory; install.sh downloads them.
+
+------------------------------------------------------------------------------------------------------------
+RoboDojo's license:
+
+MIT License
+
+Copyright (c) 2026 RoboDojo Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
