@@ -1,0 +1,56 @@
+Bagel Labs Research License 1.0
+
+Copyright (c) 2026 The Bagel-Robotics-1 Authors
+Copyright (c) 2026 BR-1 Task Adaptation contributors
+
+Research grant
+--------------
+
+Bagel Labs grants independent researchers, universities, nonprofit
+organizations, public research institutions, and researchers acting for them a
+worldwide, nonexclusive, royalty-free license to download, copy, run, and
+evaluate the covered materials, modify the covered software and documentation,
+and fine-tune the covered weights for noncommercial research. You may publish
+your methods, benchmark results, and findings.
+
+These terms cover original material in the Bagel-Robotics-1 repository,
+including its software, documentation, and BR-1 Task Adaptation package,
+as well as contributions to the Bagel-Robotics-1 checkpoint. They apply to
+material Bagel Labs owns or is authorized to license under these terms. The
+conditions below also apply when you use those contributions in modified
+materials, including fine-tuned weights. By exercising the permissions granted
+here, you agree to these terms.
+
+Company research and commercial use
+-----------------------------------
+
+You must obtain a separate paid written agreement from Bagel Labs before any
+commercial use of the covered materials or any use by or on behalf of a
+for-profit organization. This includes internal research, benchmarking, and
+prototyping, even if the work earns no revenue or the results will be published.
+It also includes work a company commissions from a university or an independent
+researcher. Contact Bagel Labs at https://www.bagel.com/partner
+
+Training and evaluation
+-----------------------
+
+You may fine-tune the covered weights on your own or other lawfully obtained
+research data and compare the model with other policies. You may not use the
+covered materials or a modified version to distill Bagel-Robotics-1 or a
+modified version of the model, or enable anyone else to do so. Distillation
+means training another model to imitate the behavior or internal
+representations of Bagel-Robotics-1 or a modified version, including through
+activations, predicted actions, robot trajectories, or synthetic
+demonstrations. This restriction applies to both research and paid commercial
+use.
+
+Other components and terms
+--------------------------
+
+Upstream and other third-party components retain their own terms.
+
+Rights you hold independently under those terms or applicable law are preserved.
+Your permission under this license ends if you breach its terms. To the extent
+permitted by law, Bagel Labs provides the covered materials as is, without
+warranties, and disclaims liability for damages arising from their use. Bagel
+Labs reserves all rights it has not expressly granted.

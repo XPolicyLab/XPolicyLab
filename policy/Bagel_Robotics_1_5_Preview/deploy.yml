@@ -1,0 +1,34 @@
+policy_name: Bagel_Robotics_1_5_Preview
+protocol: ws
+host: localhost
+port: null
+bench_name: RoboDojo
+task_name: null
+ckpt_name: default
+env_cfg_type: arx_x5
+seed: 0
+action_type: ee
+gpu_id: null
+eval_batch: false
+
+# Bagel-Robotics-1.5-Preview runtime settings
+bundle_path: null
+wan_model_dir: null
+artifact_manifest: artifact_manifest.json
+deployment_adapter: robodojo_ee16
+device: cuda
+mixed_precision: bf16
+action_horizon: 32
+replan_steps: 16
+num_inference_steps: 10
+sigma_shift: 1.0
+clip_condition_mode: anchor
+clip_current_weight: 0.0
+normalize_chunk0_quat: false
+sharp_gripper: false
+default_instruction: follow the instruction
+temporal_ensemble:
+  enabled: true
+  mode: two_chunk
+  new_weight: 0.9
+  old_weight: 0.1

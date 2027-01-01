@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bagel-robotics"
+version = "0.3.0"
+description = "Bagel-Robotics-1.5-Preview inference for RoboDojo and XPolicyLab"
+authors = [{name = "Bagel Labs Robotics Team"}]
+readme = "README.md"
+license = "LicenseRef-Bagel-Labs-Research-1.0 AND MIT AND Apache-2.0"
+license-files = ["LICENSE", "licenses/*"]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Homepage = "https://www.bagel.com/"
+Repository = "https://github.com/XPolicyLab/XPolicyLab"
+
+[project.optional-dependencies]
+inference = [
+  "torch==2.11.0",
+  "torchvision==0.26.0",
+  "numpy==1.26.4",
+  "transformers==4.49.0",
+  "huggingface-hub==0.36.0",
+  "hydra-core==1.3.2",
+  "omegaconf==2.3.0",
+  "einops==0.8.1",
+  "Pillow==12.0.0",
+  "rich==14.2.0",
+  "tqdm>=4.66.0",
+  "safetensors==0.5.3",
+  "ftfy==6.3.1",
+  "regex>=2024.11",
+  "sentencepiece>=0.2",
+  "opencv-python-headless==4.11.0.86",
+  "websockets==16.1.1",
+  "h5py==3.16.0",
+  "PyYAML==6.0.3",
+  "msgpack==1.2.3",
+  "msgpack-numpy>=0.4.8",
+  "pydantic>=2.5",
+]
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["bagel_robotics*"]
+
+[tool.setuptools.package-data]
+bagel_robotics = ["resources/artifacts.json"]
