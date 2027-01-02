@@ -1,0 +1,28 @@
+# Policy
+policy_name: SYNWorld_V1_Duo
+protocol: ws
+host: localhost
+port: null
+
+# Evaluation
+bench_name: RoboDojo
+task_name: null
+ckpt_name: null
+env_cfg_type: arx_x5
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+
+# Checkpoint
+# An explicit local path takes precedence over ckpt_name.
+checkpoint_path: null
+# Use this Hugging Face ID when neither path nor ckpt_name is set.
+hf_repo_id: null
+hf_revision: null
+
+# VLM Server
+# With VLM_GPU_ID set, the policy starts SGLang on a free local port instead.
+vlm_endpoint: http://127.0.0.1:30000/v1/chat/completions
+vlm_model: SYNWorld-V1-Duo-VLM
+vlm_timeout_s: 120

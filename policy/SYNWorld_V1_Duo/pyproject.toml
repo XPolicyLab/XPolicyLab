@@ -1,0 +1,44 @@
+[project]
+name = "synworld-v1-duo"
+version = "1.0.0"
+description = "SYNWorld-V1-Duo inference adapter for XPolicyLab"
+requires-python = ">=3.14,<3.15"
+
+dependencies = [
+    # XPolicyLab
+    "xpolicylab",
+
+    # Model
+    "torch==2.14.1",
+    "transformers",
+    "tokenizers",
+    "safetensors",
+    "huggingface-hub",
+
+    # CUDA kernels
+    "triton",
+    "flash-attn-4[cu13]==4.0.0b36",
+    "cuda-toolkit[cccl,nvcc]",
+
+    # VLM client
+    "httpx",
+    "pillow",
+
+    # Processing
+    "numpy",
+    "scipy",
+    "opencv-python-headless",
+    "pydantic",
+    "ftfy",
+    "regex",
+]
+
+[project.optional-dependencies]
+cpu-fallback = ["diffusers"]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+xpolicylab = { path = "../..", editable = true }
