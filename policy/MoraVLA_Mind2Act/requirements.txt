@@ -1,0 +1,18 @@
+# Install torch and torchvision with the CUDA wheels described in README.md first.
+accelerate==1.13.0
+einops==0.8.2
+msgpack==1.1.0
+msgpack-numpy==0.4.8
+numpy==2.2.6
+Pillow==12.2.0
+pydantic==2.13.4
+PyYAML==6.0.3
+safetensors==0.8.0
+scipy==1.17.1
+tokenizers==0.23.1
+torch==2.7.1
+torchvision==0.22.1
+transformers==5.19.0
+websockets==15.0.1
+h5py>=3.8
+opencv-python-headless>=4.8
