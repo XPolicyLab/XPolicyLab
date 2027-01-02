@@ -1,0 +1,93 @@
+{
+  "coap": {
+    "file": "capabilities/control/robot.py",
+    "resource": "resources/organize_table/coap/__init__.py",
+    "package": true,
+    "sha256": "0d5ab17fdb679b7515310cbf23a56079be09c65016ddcc46a3e1a7c44a05926e",
+    "resource_identity": true
+  },
+  "coap.context": {
+    "file": "capabilities/control/organize_table_coap_context.py",
+    "resource": "resources/organize_table/coap/context.py",
+    "package": false,
+    "sha256": "da43d74436c83e3c67fdc35b02ccfecd32b705c0ae4d04a97b3fb773e4dafd46",
+    "resource_identity": true
+  },
+  "coap.kinematics": {
+    "file": "capabilities/motion/kinematics_for_pack_objects_into_box.py",
+    "resource": "resources/organize_table/coap/kinematics.py",
+    "package": false,
+    "sha256": "3b22a8f022cdad5a92e302f4054917bee6b450a0baeb03e7673b874a349ba002",
+    "resource_identity": true
+  },
+  "coap.motion": {
+    "file": "capabilities/motion/organize_table_coap_motion.py",
+    "resource": "resources/organize_table/coap/motion.py",
+    "package": false,
+    "sha256": "e17ebe8a08d74af13708279682a64b7b0c1ceef65031c4c7f069eaa0043b70e3",
+    "resource_identity": true
+  },
+  "coap.perception": {
+    "file": "capabilities/perception/perception_for_pack_objects_into_box.py",
+    "resource": "resources/organize_table/coap/perception.py",
+    "package": false,
+    "sha256": "1f67abb7a89cc94b94a2d7f53e7dd8560ce40f3b954228660c4e7a3255137f93",
+    "resource_identity": true
+  },
+  "coap.robot_collision": {
+    "file": "capabilities/motion/robot_collision.py",
+    "resource": "resources/organize_table/coap/robot_collision.py",
+    "package": false,
+    "sha256": "179d4a220b38a8bfb0d360d0d724bd7da1a5882af0e996a0d834e27ebb05257a",
+    "resource_identity": true
+  },
+  "coap.tasks": {
+    "file": "capabilities/control/deposit_coin_package.py",
+    "resource": "resources/organize_table/coap/tasks/__init__.py",
+    "package": true,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "resource_identity": true
+  },
+  "coap.tasks.organize": {
+    "file": "capabilities/control/organize_table_coap_tasks_organize.py",
+    "resource": "resources/organize_table/coap/tasks/organize.py",
+    "package": false,
+    "sha256": "d45190cb790fa541821054e72e612ff96f0c487da9a9a77de828838176c3dea4",
+    "resource_identity": true
+  },
+  "coap.tasks.organize_vision": {
+    "file": "capabilities/perception/organize_table_coap_tasks_organize_vision.py",
+    "resource": "resources/organize_table/coap/tasks/organize_vision.py",
+    "package": false,
+    "sha256": "1d5ccd22d308d71ef82a81151d835a7a0ff5ceda4da68648501ac5ab0424c7a0",
+    "resource_identity": true
+  },
+  "coap.tasks.containers_vision": {
+    "file": "capabilities/perception/containers_vision_for_pack_objects_into_box.py",
+    "resource": "resources/organize_table/coap/tasks/containers_vision.py",
+    "package": false,
+    "sha256": "e04949d14ae4f5a2338fa1d911e47229df964f8234320d755b4572c2ce32db7c",
+    "resource_identity": true
+  },
+  "model": {
+    "file": "capabilities/control/organize_table_model.py",
+    "resource": "resources/organize_table/model.py",
+    "package": false,
+    "sha256": "da291486fca825e7ad9290ceecf6e6104e7982ec6f5a2ae226d611a2a8bd5370",
+    "resource_identity": true
+  },
+  "deploy": {
+    "file": "capabilities/control/organize_table_deploy.py",
+    "resource": "resources/organize_table/deploy.py",
+    "package": false,
+    "sha256": "61d4d3876b6b116e5be803196dd8fca4ec0952dfa60cbe02cb3092e58189b919",
+    "resource_identity": true
+  },
+  "coap.policy": {
+    "file": "capabilities/control/organize_table_coap_policy.py",
+    "resource": "resources/organize_table/coap/policy.py",
+    "package": false,
+    "sha256": "d695388a6917384ce5ee5ffb224c9d40aedcbfbf04cb6cc7a49d391ec51a4977",
+    "resource_identity": true
+  }
+}
